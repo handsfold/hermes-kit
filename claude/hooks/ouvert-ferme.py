@@ -62,6 +62,19 @@ def ancetres():
     return res
 
 
+def cgroup(pid):
+    try:
+        return open(f"/proc/{pid}/cgroup").read().strip()
+    except OSError:
+        return ""
+
+
+def est_autre_service(pid):
+    """Vrai si le processus vit dans une unite .service autre que celle de cette session."""
+    c = cgroup(pid)
+    return c.endswith(".service") and c != cgroup("self")
+
+
 def ferme(e):
     sid = e.get("session_id", "")
     chemin = os.path.join(DOSSIER, sid + ".jsonl")
@@ -78,6 +91,8 @@ def ferme(e):
             continue
         pid, age, args = int(p[0]), int(p[1]), p[2]
         if pid in garde or "ouvert-ferme" in args or "systemd" in args[:40]:
+            continue
+        if est_autre_service(pid):  # un service systemd n'est pas un essai (creance-page tue le 2026-11-25)
             continue
         nes = maintenant - age
         for n in notes:

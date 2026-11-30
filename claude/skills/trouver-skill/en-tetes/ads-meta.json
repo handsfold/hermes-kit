@@ -1,0 +1,12 @@
+{
+  "accroche": "Audit Meta Ads : contrôle pixel, CAPI et comptes pub.",
+  "fait": "Audite un compte Meta Ads en lecture seule : Pixel, Events Manager, attribution, créas, audiences, budgets, structure et règles.",
+  "pas_pour": "Pas pour lancer ou modifier une campagne (voir ads), ni pour poser l'envoi serveur (voir ads-server-side-tracking).",
+  "quand": "USER dit « audite Meta Ads », « vérifie le pixel Facebook », « Events Manager ». Aussi avant de confier le compte Meta à une agence.",
+  "motifs": [
+    "audit.*(meta|facebook) ?ads|(meta|facebook) ?ads.*audit|events manager|pixel (meta|facebook)"
+  ],
+  "categorie": "marketing",
+  "origine_sha": "93f6fbdfcf0a584a",
+  "date": "2026-11-25"
+}

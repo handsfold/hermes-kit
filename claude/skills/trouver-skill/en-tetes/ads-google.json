@@ -1,0 +1,12 @@
+{
+  "accroche": "Audit Google Ads : contrôle conversions et compte pub.",
+  "fait": "Audite un compte Google Ads en lecture seule : conversions, termes de recherche, structure, mots clés, enchères, Performance Max, avec notes GAQL.",
+  "pas_pour": "Pas pour créer une campagne ou un budget (voir ads).",
+  "quand": "USER dit « audite Google Ads », « vérifie les conversions Google Ads ». Aussi avant de confier le compte Google à une agence.",
+  "motifs": [
+    "audit.*google ?ads|google ?ads.*audit|gaql"
+  ],
+  "categorie": "marketing",
+  "origine_sha": "ff8df5b2522da07a",
+  "date": "2026-11-25"
+}

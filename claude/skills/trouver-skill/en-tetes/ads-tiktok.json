@@ -1,0 +1,12 @@
+{
+  "accroche": "Audit TikTok Ads : contrôle pixel et compte pub.",
+  "fait": "Audite un compte TikTok Ads en lecture seule : pixel, Events API, créas, audiences, enchères et structure.",
+  "pas_pour": "Pas pour publier une vidéo TikTok organique ni TikTok Shop (voir ads).",
+  "quand": "USER dit « audite TikTok Ads », « vérifie le pixel TikTok ». Aussi avant de lancer des pubs TikTok.",
+  "motifs": [
+    "audit.*tiktok ?ads|tiktok ?ads.*audit|pixel tiktok|tiktok events api"
+  ],
+  "categorie": "marketing",
+  "origine_sha": "b744b76c1a0222b9",
+  "date": "2026-11-25"
+}

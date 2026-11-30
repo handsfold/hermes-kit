@@ -12,19 +12,22 @@ Exit 2 + message sur stderr = l'appel est bloqué, et Claude lit le message.
 Chaque message porte le remède, pas seulement l'interdit : un garde-fou qui dit
 « non » sans dire « fais plutôt ceci » se fait contourner.
 
-Socle de départ. Ce qui suit est ce qui
-vaut pour n'importe quel projet. Tout ce qui est propre à CELUI-CI (adresse de
-prod, nom d'unité systemd, pile docker, migrations) s'ajoute dans le bloc
-« Règles propres au projet », avec sa date et son incident.
+Version GLOBALE (~/.claude/hooks) : un seul exemplaire pour tous les projets.
+Tout ce qui est propre à un projet (adresse de prod, unité systemd, pile docker,
+migrations) va dans <projet>/.claude/hooks/bash_guard_projet.py, avec sa date
+et son incident. Source du socle : contexte/methodes/kit-garde-fous/hooks/.
 """
 
+import ast
+import io
 import json
 import os
 import re
 import sys
 
 try:
-    data = json.load(sys.stdin)
+    _raw = sys.stdin.read()
+    data = json.loads(_raw)
 except Exception:
     sys.exit(0)
 
@@ -42,9 +45,49 @@ if tool != "Bash":
 
 cmd = inp.get("command", "")
 
+# ── Fichier de règles du projet ──────────────────────────────────────────────
+# Base GLOBALE (~/.claude/hooks/bash_guard.py) + un petit fichier par projet :
+# $CLAUDE_PROJECT_DIR/.claude/hooks/bash_guard_projet.py. Absent = rien.
+# Le fichier est exécuté dans CET espace de noms (data, tool, inp, cmd, deny,
+# re, os, sys, json) à l'emplacement du marqueur « Règles propres au projet ».
+# Constantes littérales lues en tête du fichier (ast, sans l'exécuter) :
+#   GARDE_COMPLETE = True       le fichier EST la garde entière (copie
+#                               historique d'un projet qui modifie aussi les
+#                               règles communes) ; la base globale s'efface.
+#   SORTIE_ANTICIPEE = "regex"  commandes qui passent sans aucune règle, en plus
+#                               des scripts canoniques ci-dessous.
+#   ECHAPPEMENT = "GARDE_OFF=1" texte qui, dans la commande, désactive tout.
+_PF = os.path.join(
+    os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or "",
+    ".claude", "hooks", "bash_guard_projet.py",
+)
+_SRC = ""
+_CONF = {}
+if os.path.isfile(_PF):
+    try:
+        _SRC = open(_PF, encoding="utf-8").read()
+        for _n in ast.parse(_SRC).body:
+            if isinstance(_n, ast.Assign) and len(_n.targets) == 1 and isinstance(_n.targets[0], ast.Name):
+                try:
+                    _CONF[_n.targets[0].id] = ast.literal_eval(_n.value)
+                except Exception:
+                    pass
+    except Exception:
+        _SRC = ""
+
+if _CONF.get("GARDE_COMPLETE") and _SRC:
+    sys.stdin = io.StringIO(_raw)
+    exec(compile(_SRC, _PF, "exec"), {"__name__": "__main__", "__file__": _PF})
+    sys.exit(0)
+
+if _CONF.get("ECHAPPEMENT") and _CONF["ECHAPPEMENT"] in cmd:
+    sys.exit(0)
+
 # Les scripts canoniques ont le droit de faire ce qu'ils font : ils portent
 # déjà les garde-fous (santé, retour arrière, transfert ciblé).
 if re.search(r"scripts/(deploy|check_prod_parity|check)[a-z_]*\.sh", cmd):
+    sys.exit(0)
+if _CONF.get("SORTIE_ANTICIPEE") and re.search(_CONF["SORTIE_ANTICIPEE"], cmd):
     sys.exit(0)
 
 # ── pkill ────────────────────────────────────────────────────────────────────
@@ -85,7 +128,7 @@ for _seg in re.split(r"&&|\|\||;|\n|\|", cmd):
         continue
     for _brut in [a for a in _m.group(1).split() if not a.startswith("-")]:
         _a = _brut.strip("\"'").rstrip("/")
-        if _a in (os.path.expanduser("~"), "", "/", "~", "$HOME", "/home", "/*", "~/*", "$HOME/*"):
+        if _a in ("", "/", "~", "$HOME", "/home", "$HOME", "/*", "~/*", "$HOME/*"):
             deny(
                 f"« {_seg[:60]} » vise la racine ou tout le dossier personnel. "
                 "Si l'intention est un dossier précis, l'écrire en entier ; si une "
@@ -104,6 +147,32 @@ for _seg in re.split(r"&&|\|\||;|\n|\|", cmd):
                 f"« {_seg[:60]} » efface un dossier de premier niveau ({_a}). "
                 "Si une variable devait le préfixer, elle est vide."
             )
+
+        # ── Variable non protégée en TÊTE de chemin ──────────────────────────
+        # VARIABLE_NUE_EN_TETE. Posé dans le kit le 2026-08-27, après mesure :
+        # « rm -rf "$D"/ » est le cas que methodes/socle-projet.md cite comme
+        # CIBLE VISÉE de tout ce bloc, et il passait sur les 10 projets qui
+        # portent la copie générique du kit. La règle existait dans DJ,
+        # projet-a, projet-b et keep depuis le 2026-08-26, mais n'était
+        # jamais remontée ici : une correction posée dans les copies et pas
+        # dans la source ne se propage pas, c'est le principe 14 pris en défaut.
+        #
+        # Le hook voit la commande AVANT substitution : « $D » n'est qu'un
+        # texte, donc aucune liste de chemins ne peut le reconnaître.
+        # On ne vise que la TÊTE du chemin, là où une variable vide fait
+        # remonter l'effacement vers la racine. « rm -rf ./build/$NOM » passe :
+        # une variable vide n'y élargit rien, et un garde-fou qui crie pour
+        # rien apprend à être ignoré.
+        _tete = re.match(r"^\$\{?([A-Za-z_][A-Za-z0-9_]*)", _a)
+        if _tete and _tete.group(1) not in ("HOME", "PWD", "TMPDIR", "CLAUDE_PROJECT_DIR"):
+            if not re.match(r"^\$\{[A-Za-z_][A-Za-z0-9_]*:[?+-]", _a):
+                deny(
+                    f"« {_seg[:60]} » commence son chemin par une variable non "
+                    f"protégée ({_brut}). Si elle est vide, rm remonte à la racine.\n"
+                    "  Remède : écrire ${VAR:?} au lieu de $VAR. bash refuse alors "
+                    "de lancer la commande quand la variable est vide ou absente, "
+                    "au lieu d'effacer depuis /."
+                )
 
 # ── Chaîne de dépendances npm ────────────────────────────────────────────────
 # Un `npm install` exécute les scripts preinstall/install/postinstall de TOUTE
@@ -147,23 +216,8 @@ for _seg in re.split(r"&&|\|\||;|\n|\|", cmd):
         )
 
 # ── Règles propres au projet ─────────────────────────────────────────────────
-# À remplir dès que la prod existe. Modèles éprouvés, à adapter puis décommenter :
-#
-#   systemctl restart/stop d'un service de production
-#       -> remède : la bascule bleu-vert de scripts/deploy_*.sh
-#   docker compose down sur la machine de prod
-#       -> coupe aussi le tunnel, donc le site entier ; restart <service> suffit
-#   docker compose sans -f <fichier de prod> sur la machine de prod
-#       -> applique la pile de développement, ports exposés, pas de durcissement
-#   alembic downgrade en prod
-#       -> détruit des colonnes ; faire un dump puis décider
-#   rsync --delete vers la prod
-#       -> la prod porte des fichiers que le poste n'a pas (.env, volumes)
-#   une ancienne adresse IP de serveur, réattribuée depuis
-#       -> y envoyer quoi que ce soit livre le code à un tiers
-#   lancer le serveur à la main / npm run dev sur un port déjà pris
-#       -> 411 relances mesurées, et on teste un VIEUX build sans le savoir
-#
-# Chaque règle ajoutée porte sa DATE et son INCIDENT. Rien pour le style.
+# Exécutées depuis bash_guard_projet.py (voir plus haut). Rien à écrire ici.
+if _SRC:
+    exec(compile(_SRC, _PF, "exec"), globals())
 
 sys.exit(0)

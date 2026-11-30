@@ -11,6 +11,11 @@ La consigne existait deja, ecrite deux fois dans contexte/projets/hermes.md.
 Elle n'a pas tenu : une fiche lue a la demande ne protege pas un reflexe.
 Ce hook la rend structurelle. Il ne conseille pas, il refuse.
 
+2026-11-30 : `systemctl --user restart hermes-gateway` n'est plus refuse. Pendant
+l'arret, gateway_state.json vaut « draining » : claude-proxy garde le tour en
+orphelin et le nouveau gateway le reprend (essai USER : 159 car. rejoues, aucun
+doublon). Restent refuses : stop, kill, pkill, killall, sans redemarrage ni reprise.
+
 Sortie d'urgence, quand le redemarrage immediat est reellement voulu :
 prefixer la commande de `REDEMARRAGE_ASSUME=1 `.
 """
@@ -21,34 +26,35 @@ import sys
 # Ce qui decapite le gateway, sous toutes ses formes.
 DANGER = re.compile(
     r"""(
-        systemctl\s+(--user\s+)?(restart|stop|kill)\s+\S*hermes-gateway
+        systemctl\s+(--user\s+)?(stop|kill)\s+\S*hermes-gateway
       | p''kill\s+.*hermes[-_]?gateway
       | killall\s+.*hermes[-_]?gateway
       | kill\s+.*gateway\.pid
-      | hermes\s+(restart|stop)\b
+      | hermes\s+stop\b
     )""".replace("''", ""),
     re.X | re.I,
 )
 
 # Le geste correct, et les fichiers qui ont le droit de parler du geste interdit.
 EXEMPT = re.compile(
-    r"(redem-sur\.sh|redemarrer-gateway-au-calme\.sh|REDEMARRAGE_ASSUME=1"
+    r"(relance-tout|hermes-relance|redem-sur\.sh|REDEMARRAGE_ASSUME=1"
     r"|garde-gateway\.py|hermes\.md|JOURNAL\.md)",
     re.I,
 )
 
-MOTIF = """Refus : cette commande tue le gateway dans lequel tu es en train de parler.
+MOTIF = """Refus : cette commande arrete le gateway sans le relancer : les tours en cours sont perdus.
+Pour appliquer un changement, `systemctl --user restart hermes-gateway` est sur (30/11).
 
 Mesure du 2026-08-31 : 64 tours coupes en 7 jours par ce geste. Le gateway met
 60 a 90 s a s'arreter, il attend le `claude` qui redige, et finit au SIGKILL :
 la reponse en cours est perdue, et celles des autres topics avec elle.
 
-Le geste correct, le SEUL script : il attend la fin de TOUS les tours en
-cours, sans limite de temps, puis redemarre (alerte au QG apres 45 min) :
+Le geste correct, la commande unique (01/12) : proxy puis gateway, sans attente.
+Les tours et sous-taches survivent et reprennent seuls :
 
-  setsid nohup ~/.hermes/scripts/redem-sur.sh >/dev/null 2>&1 </dev/null &
+  ~/.local/bin/relance-tout          (gateway seul : ~/.local/bin/hermes-relance)
 
-Journal : /tmp/redem-sur.log. Detail : contexte/projets/hermes.md.
+Journal : ~/.hermes/cache/scratch/relance-tout.log. Detail : contexte/projets/hermes.md.
 
 Avant meme ca, verifie que le redemarrage est necessaire : `agent.reasoning_effort`,
 `gateway_model_overrides.json` et les settings de `claude -p` se lisent a chaud.

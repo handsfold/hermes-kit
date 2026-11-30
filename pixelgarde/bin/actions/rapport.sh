@@ -119,6 +119,18 @@ if [ -z "$IDS" ]; then
   exit 0
 fi
 
+# Destination du rapport : un rapport venant d'un topic declare cyber repart
+# dans le topic QG cyber, comme qg-facteur.py le fait deja pour le texte
+# (USER, 2026-11-16 : « meme comportement que dans les autres channel »).
+QG_DB="${QG_DB:-$HOME/.hermes/qg.db}"
+THREAD_DEFAUT="$THREAD"
+if [ -n "$CIBLE_ID" ]; then
+  CIBLE_RAPPORT="$(sqlite3 "$QG_DB" "select cible from attente where id=$CIBLE_ID" 2>/dev/null || true)"
+  THREAD_CYBER="$(python3 "$HOME/.hermes/scripts/qg-thread-rapport.py" "$CIBLE_RAPPORT" "$THREAD_DEFAUT" 2>/dev/null || true)"
+  [ -n "$THREAD_CYBER" ] && THREAD="$THREAD_CYBER"
+  echo "destination rapport $CIBLE_ID : topic $THREAD (cible ${CIBLE_RAPPORT:-inconnue})" >&2
+fi
+
 vibre 120
 if [ -n "$CIBLE_ID" ]; then
   # Le rapport RESUME, pas son texte brut. USER a tranche deux fois le
@@ -169,6 +181,30 @@ trap 'rm -rf "$TMP"' EXIT
 # etaient recopies dans /tmp/pixel-voix-choix, que le rapport suivant
 # ecrasait avant que USER ait touche le bouton du premier.
 CHOIX_RAP=()
+BOUTONS_ETAT=""
+# Filet (2026-10-28) : le prefabricant lance les boutons des l'arrivee du
+# rapport, mais le mp3 pouvait partir avant eux (5474, 5480, 5487 : Detail
+# seul, 138 des 148 cas du 26 au 28/10). On attend le .choix 5 s au plus, et
+# seulement tant que le prefabricant tient son verrou : sans lui, rien ne vient.
+if [ -n "$CIBLE_ID" ] && [ ! -s "$CACHE/$CIBLE_ID.choix" ]; then
+  VERROU_RAP="${PIXEL_TMP:-/tmp}/qg-prevoix-$CIBLE_ID.lock"
+  DEBUT_RAP="$(date +%s%3N)"
+  for _ in $(seq 25); do
+    [ -s "$CACHE/$CIBLE_ID.choix" ] && break
+    ( flock -n 9 ) 9>"$VERROU_RAP" 2>/dev/null && break
+    sleep 0.2
+  done
+  ATTENTE_RAP="$(( $(date +%s%3N) - DEBUT_RAP ))"
+  if [ -s "$CACHE/$CIBLE_ID.choix" ]; then
+    BOUTONS_ETAT="boutons prets avant l'envoi (attente ${ATTENTE_RAP} ms)"
+  elif ( flock -n 9 ) 9>"$VERROU_RAP" 2>/dev/null; then
+    BOUTONS_ETAT="boutons absents (aucun calcul en cours, attente ${ATTENTE_RAP} ms)"
+  else
+    BOUTONS_ETAT="boutons en retard (${ATTENTE_RAP} ms)"
+  fi
+elif [ -n "$CIBLE_ID" ]; then
+  BOUTONS_ETAT="boutons prets avant l'envoi (attente 0 ms)"
+fi
 if [ -n "$CIBLE_ID" ] && [ -s "$CACHE/$CIBLE_ID.choix" ]; then
   MOTS_RAP="$(head -1 "$CACHE/$CIBLE_ID.choix" | tr -d "'\n")"
   CHOIX_RAP=(--es choix "'$MOTS_RAP'")
@@ -176,8 +212,11 @@ elif printf '%s' "$TXT" | grep -qi "rien à décider"; then
   # Boutons non calcules : le telephone montrerait Oui Non Detail. Rien a
   # valider ici, Oui n'a pas de sens (2026-10-03, 10:41).
   CHOIX_RAP=(--es choix "'detail:Détail'")
+elif [ -n "$CIBLE_ID" ] && printf '%s' "$TXT" | tail -c 240 | grep -q '?'; then
+  # Boutons perdus mais le rapport pose une question : Oui et Non par defaut.
+  CHOIX_RAP=(--es choix "'oui:Oui|non:Non'")
 fi
-echo "$(date '+%F %T') boutons ${CIBLE_ID:-?} : ${CHOIX_RAP[*]:-aucun, Detail seul}" >> "$HOME/.hermes/logs/rapport.log"
+echo "$(date '+%F %T') boutons ${CIBLE_ID:-?} : ${CHOIX_RAP[*]:-aucun, Detail seul}${BOUTONS_ETAT:+ | $BOUTONS_ETAT}" >> "$HOME/.hermes/logs/rapport.log"
 
 # La voix : la paire du cache si elle est faite d'avance, sinon on fabrique,
 # comme avant : le mp3 du telephone ici, la bulle Telegram par
@@ -320,18 +359,23 @@ if [ "$VOIX_OK" = "1" ]; then
     -F voice="@$TMP/r.ogg" | dire sendVoice || true
   echo "voix envoyee ($(stat -c%s "$TMP/r.ogg") octets)" >&2
 
-  if [ "${QG_SANS_VOIX:-0}" = "1" ]; then
-    # Le telephone se tait, mais il previent. USER a rapproche les deux lui-meme
+  # Avis dans le panneau de notifications : en mode silencieux ET en mode voix.
+  # USER, 2026-11-24 : en « lire a haute voix » l'avis ne s'affichait plus ; il le
+  # veut aussi la, pour balayer les rapports un a un. Le mp3 de l'avis a son
+  # propre nom (qg-<ms>.mp3), distinct de qg-pre-<id>.mp3 : Voix.consommer()
+  # annule l'avis du fichier joue, et la lecture auto effacerait sinon l'avis.
+  {
+    # Le telephone se tait (silencieux), mais il previent. Pas de test ici. USER a rapproche les deux lui-meme
     # le 2026-08-30 : « comme si j'avais desactive lire a haute voix, ca met
     # une notification ». Le mp3 part quand meme sur l'appareil, sinon l'appui
     # sur l'avis n'aurait rien a jouer.
     NOM="qg-$(date +%s%3N).mp3"
     if "$ADB" -s "$ADDR" push "$TMP/r.mp3" "$TEL_VOIX/$NOM" >/dev/null 2>&1; then
-      "$ADB" -s "$ADDR" shell "ls -1t $TEL_VOIX/qg-*.mp3 2>/dev/null | tail -n +11 | xargs -r rm -f" >/dev/null 2>&1 || true
+      "$ADB" -s "$ADDR" shell "ls -1t $TEL_VOIX/qg-[0-9]*.mp3 2>/dev/null | tail -n +11 | xargs -r rm -f" >/dev/null 2>&1 || true
       avis "$NOM" "$SUJETS" "$TXT_VOIX"
     fi
-    echo "sans lecture : la bulle vocale est dans le QG, le telephone se tait" >&2
-  fi
+  }
+  [ "${QG_SANS_VOIX:-0}" = "1" ] && echo "sans lecture : la bulle vocale est dans le QG, le telephone se tait" >&2
 else
   echo "synthese vocale indisponible, texte seul" >&2
 fi

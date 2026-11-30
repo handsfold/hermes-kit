@@ -76,7 +76,7 @@ config = CrawlerRunConfig(
 
 Ajouter/modifier un serveur MCP nécessite un restart du gateway :
 ```bash
-systemctl --user restart hermes-gateway
+hermes-relance   # reload doux : drain + reprise des tours
 ```
 Le reload ne suffit pas : les MCP sont découverts au démarrage.
 

@@ -23,6 +23,7 @@ import urllib.parse
 import urllib.request
 
 DB = os.path.expanduser("~/.hermes/qg.db")
+STATE_DB = os.path.expanduser("~/.hermes/state.db")
 ERRLOG = os.path.expanduser("~/.hermes/logs/errors.log")
 ETAT = os.path.expanduser("~/.hermes/veilleur-etat.json")
 ENV = os.path.expanduser("~/.hermes/.env")
@@ -304,6 +305,25 @@ def a_repondu(sid, debut):
         return False
 
 
+def session_activity(sid):
+    """Dernier battement Hermes, y compris pendant un appel API sans outil."""
+    c = None
+    try:
+        c = sqlite3.connect(f"file:{STATE_DB}?mode=ro", uri=True, timeout=1)
+        row = c.execute(
+            "SELECT MAX(COALESCE(s.last_activity_at, 0), "
+            "COALESCE((SELECT MAX(m.timestamp) FROM messages m "
+            "WHERE m.session_id = s.id AND m.role IN ('assistant', 'tool')), 0)) "
+            "FROM sessions s WHERE s.id = ?",
+            (sid,)).fetchone()
+        return row[0] if row and row[0] else None
+    except (sqlite3.Error, OSError, ValueError):
+        return None
+    finally:
+        if c is not None:
+            c.close()
+
+
 def tours_bloques(now, e_liens=None, vivants=None):
     """Un tour parti et jamais rendu.
 
@@ -351,6 +371,9 @@ def tours_bloques(now, e_liens=None, vivants=None):
                         "DELETE FROM tours_actifs WHERE session_id = ?", (sid,))
                     c.commit()
                     continue
+                activite = session_activity(sid)
+                if activite and activite >= (debut or 0) and now - activite < SEUIL_MUET:
+                    continue
                 if age >= SEUIL_MUET:
                     out.append((sid, age, None, debut))
                 continue
@@ -363,6 +386,26 @@ def tours_bloques(now, e_liens=None, vivants=None):
     except Exception:
         pass
     return out
+
+
+def _demarrages():
+    """Heures de demarrage du proxy et du gateway (ctime de leur MainPID)."""
+    t = []
+    for u in ("claude-proxy", "hermes-gateway"):
+        try:
+            out = subprocess.run(["systemctl", "--user", "show", "-p", "MainPID",
+                                  "--value", u], capture_output=True, text=True, timeout=3)
+            pid = int(out.stdout.strip())
+            if pid > 0:
+                t.append(os.stat("/proc/%d" % pid).st_ctime)
+        except Exception:
+            pass
+    return t
+
+
+# Coupure de transport a moins de 2 min d'une relance du proxy ou du gateway :
+# Hermes reessaie et le tour survit (orphelin repris). Alerte fausse du 30/11 23:15.
+COUPURES_DE_RELANCE = ("connexion coupee en plein flux", "delai depasse")
 
 
 def erreurs_neuves(e):
@@ -388,6 +431,7 @@ def erreurs_neuves(e):
             e["offset"] = f.tell()
     except Exception:
         return trouve, e
+    demarrages = _demarrages()
     for l in lignes:
         if " ERROR " not in l and " CRITICAL " not in l:
             continue
@@ -395,6 +439,13 @@ def erreurs_neuves(e):
             m = re.search(motif, l, re.I)
             if not m:
                 continue
+            if cause in COUPURES_DE_RELANCE:
+                try:
+                    q = time.mktime(time.strptime(l[:19], "%Y-%m-%d %H:%M:%S"))
+                    if any(abs(d - q) <= 120 for d in demarrages):
+                        break
+                except ValueError:
+                    pass
             s = re.search(r"\[([^\]]+)\]", l)
             detail = ""
             if m.groups() and m.group(1):

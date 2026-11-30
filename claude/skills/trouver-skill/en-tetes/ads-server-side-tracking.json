@@ -1,0 +1,12 @@
+{
+  "accroche": "Tracking serveur : audite CAPI, sGTM et dédoublonnage.",
+  "fait": "Audite le suivi côté serveur : GTM serveur, Meta CAPI, TikTok Events API, dédoublonnage navigateur et serveur, consentement.",
+  "pas_pour": "Pas pour poser un simple tag navigateur (voir conversion-tracking).",
+  "quand": "USER dit « CAPI », « tracking serveur », « server-side », « dédoublonnage ». Aussi avant de lancer la pub d'un nouveau site.",
+  "motifs": [
+    "\\bcapi\\b|server.?side|tracking serveur|sgtm|d[ée]doublonn"
+  ],
+  "categorie": "marketing",
+  "origine_sha": "af4e4d3b0ec7351d",
+  "date": "2026-11-25"
+}

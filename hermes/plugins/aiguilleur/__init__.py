@@ -47,7 +47,9 @@ DEFAUT = {"actif": True, "timeout": 15, "min_mots": 3,
           # -notools: the proxy runs claude -p without tools, CLAUDE.md nor hooks.
           # Bench of 20 calls (2026-10-25): same choices, cache written 540
           # tokens instead of 24 900, 0.003 $ instead of 0.065 $, 3.9 s instead of 5.1 s.
-          "modele": "claude-sonnet-5-5-notools"}
+          "modele": "claude-sonnet-5-5-notools",
+          # Via le routeur 8010 (USER, 27/11) : ses redirections changent le fournisseur a chaud.
+          "url": "http://localhost:8010/anthropic/v1/messages"}
 
 _verrou = threading.Lock()
 _etat = {"mod": None, "idx": None, "t_idx": 0.0, "systeme": "", "cache": {}}
@@ -55,6 +57,10 @@ _etat = {"mod": None, "idx": None, "t_idx": 0.0, "systeme": "", "cache": {}}
 
 def reglages():
     r = dict(DEFAUT)
+    try:  # modele central : ~/.hermes/models-central.json (fond_gratuit)
+        r["modele"] = json.loads((HERMES / "models-central.json").read_text())["fond_gratuit"]["modele"]
+    except (OSError, ValueError, KeyError):
+        pass
     try:
         r.update(json.loads(REGLAGES.read_text()))
     except (OSError, ValueError):
@@ -160,7 +166,8 @@ def router(session_id="", user_message=None, conversation_history=None, platform
         else:
             try:
                 mod.LLM_MODELE = r["modele"]
-                txt, usage, _s = mod.appel_llm(systeme, mod.requete(texte, precedent), max_tokens=200, timeout=r["timeout"])
+                mod.LLM_URL = r["url"]
+                txt, usage, _s = mod.appel_llm(systeme, mod.requete(texte, precedent), max_tokens=500, timeout=r["timeout"])
                 choix = mod.lire_choix(txt, 1, idx.skills)[0]
                 ligne["voie"] = "llm"
                 if len(_etat["cache"]) < r["cache_max"]:
