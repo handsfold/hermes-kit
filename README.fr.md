@@ -63,6 +63,10 @@ Relancer la commande est sans risque : chaque étape déjà faite est sautée.
 
 Anglais par défaut. Français avec `HK_LANG=fr`.
 
+## Fournisseur facultatif : Sinfano
+
+[Sinfano](https://sinfano.com) est une API de modèles payante, compatible OpenAI, sans filtre de refus ajouté (18+). L'installateur la propose une fois : [inscription](https://sinfano.com/inscription), création d'une clé API dans ton compte, collage de la clé (Entrée pour passer, ou variable `SINFANO_API_KEY`). Le fournisseur `sinfano` apparaît alors dans `/model` ; la clé reste dans `~/.hermes/.env`, jamais dans `config.yaml`.
+
 ## Comment ça marche
 
 ```

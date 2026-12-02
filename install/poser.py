@@ -261,6 +261,11 @@ def retirer_bloc_coach(texte: str, marque: str = "__COACH_THREAD__") -> str:
     return "".join(out)
 
 
+def retirer_provider(texte: str, nom: str) -> str:
+    """Retire un fournisseur de providers: (bloc a 2 espaces d'indentation)."""
+    return re.sub(rf"(?m)^  {nom}:\n(?:(?:    .*)?\n)*", "", texte, count=1)
+
+
 def noter_sujets(texte: str) -> str:
     """Phase 2 : remet dans dm_topics les identifiants crees (sinon le coeur recree les sujets)."""
     connus = dict(_SUJETS)
@@ -299,6 +304,8 @@ def poser_config():
     if not COACH_THREAD or COACH_THREAD == QG_THREAD:
         texte = retirer_bloc_coach(texte)
     texte = noter_sujets(texte)
+    if not E.get("SINFANO_API_KEY"):
+        texte = retirer_provider(texte, "sinfano")
     # Hermes ne developpe pas $HOME dans command: et cwd: (crawl4ai introuvable).
     texte = substituer(texte).replace("$HOME/", f"{HOME}/")
     HA.mkdir(parents=True, exist_ok=True)
@@ -344,6 +351,8 @@ def poser_env():
     }
     if QG_THREAD:
         voulu["TELEGRAM_HOME_CHANNEL_THREAD_ID"] = QG_THREAD
+    if E.get("SINFANO_API_KEY"):
+        voulu["SINFANO_API_KEY"] = E["SINFANO_API_KEY"]
     if "HERMES_GATEWAY_TOKEN" not in actuel:
         voulu["HERMES_GATEWAY_TOKEN"] = secrets.token_hex(24)
     if "ANTHROPIC_API_KEY" not in actuel:

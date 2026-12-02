@@ -58,6 +58,7 @@ jobs:
       matrix: { patches: ['0', '1'] }
     env:
       HK_PATCHES: ${{ matrix.patches }}
+      SINFANO_API_KEY: ${{ matrix.patches == '1' && 'factice' || '' }}
     steps:
       - name: preparation du conteneur
         run: |

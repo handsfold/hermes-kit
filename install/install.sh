@@ -114,6 +114,15 @@ demander() {
   printf -v "$var" '%s' "$val"
 }
 
+# demander_facultatif VAR "question": like demander, empty answer allowed (VAR stays empty).
+demander_facultatif() {
+  local val=""
+  [ -n "$TTY" ] || return 0
+  printf '%s : ' "$2" > "$TTY"
+  IFS= read -r val < "$TTY" || true
+  printf -v "$1" '%s' "$val"
+}
+
 # ------------------------------------------------------------- statistics
 # Install statistics: on by default (HK_TELEMETRIE=1), switched off with one
 # command, `hk telemetrie off`. Closed list of events, never the content of
@@ -526,6 +535,20 @@ fi
 [ "$HK_AUTOJB" = oui ] || HK_AUTOJB=non
 ok "auto-jailbreak skill: $([ "$HK_AUTOJB" = oui ] && echo yes || echo no)"
 
+# ------------------------------------- 7 ter. Sinfano (optional, uncensored model)
+# Empty answer = skip. Without a terminal: SINFANO_API_KEY from the environment, else skipped.
+if [ -z "${SINFANO_API_KEY:-}" ] && [ -n "$TTY" ]; then
+  {
+    echo
+    echo "Optional: Sinfano (https://sinfano.com) is a paid AI model service with no added refusal filter (18+)."
+    echo "  Sign up: https://sinfano.com/inscription   then create an API key in your account."
+  } > "$TTY"
+  demander_facultatif SINFANO_API_KEY "Sinfano API key (Enter to skip)"
+fi
+case "${SINFANO_API_KEY:-}" in *[!A-Za-z0-9_.-]*) avert "Sinfano key ignored (unexpected characters)"; SINFANO_API_KEY="" ;; esac
+export SINFANO_API_KEY="${SINFANO_API_KEY:-}"
+ok "Sinfano: $([ -n "$SINFANO_API_KEY" ] && echo "provider added (see /model)" || echo skipped)"
+
 # ----------------------------------------------------------- 8. files
 etape fichiers
 dire "placing files (Hermes config, skills, scripts, crons, Claude Code)"
@@ -535,7 +558,7 @@ poser_lancer() {
   HK_HOME="$HK_HOME" HK_CONTEXTE="$HK_CONTEXTE" HK_PROJETS="$HK_PROJETS" HERMES_HOME="$HERMES_HOME" \
   HK_PRENOM="$HK_PRENOM" HK_TELEGRAM_TOKEN="$HK_TELEGRAM_TOKEN" HK_TELEGRAM_USER="$HK_TELEGRAM_USER" \
   HK_LANG="${HK_LANG:-en}" HK_PIXEL_IP="${HK_PIXEL_IP:-}" HK_PLATEFORME="$PLATEFORME" HERMES_BIN="$HERMES_BIN" \
-  HK_AUTOJB="$HK_AUTOJB" \
+  HK_AUTOJB="$HK_AUTOJB" SINFANO_API_KEY="${SINFANO_API_KEY:-}" \
     python3 "$HK_HOME/install/poser.py" "$@"
 }
 poser_lancer || fatal "placing files failed"

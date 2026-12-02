@@ -717,6 +717,22 @@ prefill_messages_file: ''
 privacy:
   redact_pii: false
 providers:
+  sinfano:
+    # Optionnel : retire par poser.py si SINFANO_API_KEY est vide a l'installation.
+    api_mode: chat_completions
+    base_url: https://sinfano.com/v1
+    discover_models: false
+    key_env: SINFANO_API_KEY
+    model: sinfano-flash
+    models:
+      sinfano-pro: {}
+      sinfano-flash: {}
+      sinfano-flux: {}
+      sinfano-eclair: {}
+      sinfano-max: {}
+      sinfano-recit: {}
+    name: Sinfano
+    stale_timeout_seconds: 150
   freellmapi:
     api_mode: chat_completions
     base_url: http://127.0.0.1:3001/v1

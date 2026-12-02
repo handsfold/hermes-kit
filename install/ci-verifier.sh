@@ -13,6 +13,14 @@ PY="$HERMES_HOME/hermes-agent/venv/bin/python"
 "$PY" -c "import yaml,sys; yaml.safe_load(open(sys.argv[1]))" "$HERMES_HOME/config.yaml"; verdict $? "config.yaml : yaml valide"
 sortie=$(hk doctor 2>&1); echo "$sortie"
 ! printf '%s' "$sortie" | grep -qiE 'command not found|syntax error|unbound variable|bad substitution|unexpected token'; verdict $? "hk doctor : aucune erreur de shell"
+# Sinfano : fournisseur declare seulement si SINFANO_API_KEY etait fourni (cle jamais dans config.yaml)
+decl=$("$PY" -c "import yaml,sys; print('sinfano' in (yaml.safe_load(open(sys.argv[1])).get('providers') or {}))" "$HERMES_HOME/config.yaml")
+cle=$(grep -c '^SINFANO_API_KEY=' "$HERMES_HOME/.env" 2>/dev/null)
+if [ -n "${SINFANO_API_KEY:-}" ]; then
+  [ "$decl" = True ] && [ "$cle" = 1 ] && ! grep -q "$SINFANO_API_KEY" "$HERMES_HOME/config.yaml"; verdict $? "Sinfano : fournisseur declare, cle dans .env seulement"
+else
+  [ "$decl" = False ] && [ "$cle" = 0 ]; verdict $? "Sinfano : sans cle, rien declare"
+fi
 command -v hermes-relance >/dev/null; verdict $? "hermes-relance installe (relance sans perte)"
 if [ "${HK_PATCHES:-0}" = 1 ]; then
   HA="$HERMES_HOME/hermes-agent"
