@@ -661,6 +661,10 @@ if [ "${HK_SANS_SERVICES:-0}" != 1 ]; then
         systemctl --user restart claude-proxy.service
         # sudo -n: never a password prompt here, a refusal is only a warning
         ${SUDO:+$SUDO -n} loginctl enable-linger "$USER" >>"$JOURNAL" 2>&1 || avert "enable-linger refused: services will stop at logout (sudo loginctl enable-linger $USER)"
+        # Restart without losing turns: drop-in kept across 'gateway install --force'.
+        mkdir -p "$HOME/.config/systemd/user/hermes-gateway.service.d"
+        cp "$HK_HOME/install/services/hermes-gateway-relance.conf" "$HOME/.config/systemd/user/hermes-gateway.service.d/hermes-kit-relance.conf"
+        systemctl --user daemon-reload
         "$HERMES_BIN" gateway install --force --start-now --start-on-login >>"$JOURNAL" 2>&1 || avert "hermes gateway install failed"
         "$HERMES_BIN" gateway restart >>"$JOURNAL" 2>&1 || true
         # Hermes update attempt every Monday: it never changes the service.

@@ -161,7 +161,11 @@ case "${1:-status}" in
   status)  proxy_status; gw_status ;;
   start)   proxy_start; gw_start; sleep 5; proxy_status; gw_status ;;
   stop)    gw_stop; proxy_stop; echo "stopped" ;;
-  restart) proxy_stop; gw_stop; sleep 2; proxy_start; gw_start; sleep 5; proxy_status; gw_status ;;
+  restart)
+    # systemd : relance sans perte (le proxy garde ses tours, hermes-relance draine le gateway). Jamais stop.
+    if [ "$SYSD" = 1 ]; then systemctl --user restart claude-proxy.service; sleep 2; hermes-relance || systemctl --user restart hermes-gateway.service
+    else proxy_stop; gw_stop; sleep 2; proxy_start; gw_start; fi
+    sleep 5; proxy_status; gw_status ;;
   logs)
     if [ "$SYSD" = 1 ]; then journalctl --user -u claude-proxy -u hermes-gateway -n 50 -f
     elif [ "$PLAT" = mac ]; then tail -n 50 -f "$HOME/Library/Logs/hermes-kit-proxy.log"

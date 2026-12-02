@@ -13,6 +13,7 @@ PY="$HERMES_HOME/hermes-agent/venv/bin/python"
 "$PY" -c "import yaml,sys; yaml.safe_load(open(sys.argv[1]))" "$HERMES_HOME/config.yaml"; verdict $? "config.yaml : yaml valide"
 sortie=$(hk doctor 2>&1); echo "$sortie"
 ! printf '%s' "$sortie" | grep -qiE 'command not found|syntax error|unbound variable|bad substitution|unexpected token'; verdict $? "hk doctor : aucune erreur de shell"
+command -v hermes-relance >/dev/null; verdict $? "hermes-relance installe (relance sans perte)"
 if [ "${HK_PATCHES:-0}" = 1 ]; then
   HA="$HERMES_HOME/hermes-agent"
   attendu=$(ls "$(dirname "$0")"/../hermes/patches/*.patch | wc -l)

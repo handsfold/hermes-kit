@@ -1,0 +1,35 @@
+#!/bin/bash
+# Relance douce du gateway Hermes : reload (SIGUSR1) = drain des tours, sortie, relance par systemd.
+# Jamais stop ni kill. Les tours coupes par le delai sont repris (resume_pending).
+set -u
+U=hermes-gateway.service
+H="${HERMES_HOME:-$HOME/.hermes}"
+ATTENTE="${1:-180}"   # secondes max : attente 20 + drain 20 + RestartSec 10 + demarrage (config.yaml agent.restart_*)
+# Marqueur lu par claude-proxy (RELANCE_MARQUEUR) : un client qui raccroche pendant
+# la relance ne tue plus le tour. Retire a la sortie, quelle qu'elle soit.
+MARQUEUR="${RELANCE_MARQUEUR:-$H/cache/relance-en-cours}"
+mkdir -p "$(dirname "$MARQUEUR")" && date +%s > "$MARQUEUR"
+trap 'rm -f "$MARQUEUR"' EXIT
+ident() { python3 - "$H" <<'PY'
+import socket,sys,json
+p=sys.argv[1]+"/gateway.sock"
+try:
+    s=socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect(p)
+    s.sendall(b'{"verb":"identify"}\n'); d=s.makefile().readline()
+    print(json.loads(d).get("pid") or json.loads(d).get("result",{}).get("pid",""))
+except Exception: pass
+PY
+}
+av=$(systemctl --user show -p MainPID --value $U)
+[ "$av" -gt 0 ] 2>/dev/null || { echo "gateway arrete (MainPID=$av) : rien a relancer doucement" >&2; exit 1; }
+echo "PID avant : $av"
+systemctl --user reload $U || { echo "reload refuse" >&2; exit 1; }
+d=$(date +%s)
+while [ $(( $(date +%s) - d )) -lt "$ATTENTE" ]; do
+  sleep 3; touch "$MARQUEUR"   # garde le marqueur frais pour claude-proxy (10 min)
+  ap=$(systemctl --user show -p MainPID --value $U)
+  if [ "$ap" -gt 0 ] 2>/dev/null && [ "$ap" != "$av" ] && [ "$(ident)" = "$ap" ]; then
+    echo "PID apres : $ap (repond sur gateway.sock, $(( $(date +%s) - d )) s)"; exit 0
+  fi
+done
+echo "delai $ATTENTE s depasse : pas de nouveau gateway sain (journalctl --user -u $U)" >&2; exit 2

@@ -604,7 +604,7 @@ def liens():
             lien.unlink()
         lien.symlink_to(cible)
         cible.chmod(cible.stat().st_mode | 0o111)
-    outils = (("hk", "hk"), ("hk-boite.py", "hk-boite"))
+    outils = (("hk", "hk"), ("hk-boite.py", "hk-boite"), ("hermes-relance", "hermes-relance"))
     for fichier, nom in outils:
         src = HK_HOME / "install" / fichier
         if src.exists():
