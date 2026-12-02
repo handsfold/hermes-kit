@@ -1,0 +1,6 @@
+[Unit]
+Description=Alerte Telegram si la fenetre de quota Claude depasse 80 % (aucun appel IA)
+
+[Service]
+Type=oneshot
+ExecStart=$HOME/.local/bin/bilan-tokens --check

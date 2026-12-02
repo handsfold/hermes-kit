@@ -1,0 +1,5 @@
+name: goal-preuve
+version: 1.0.0
+description: "Les 5 regles des /goal : preuve par commande, PROGRESS.md, verificateur neuf a la fin, juge Haiku seulement avec preuves, arret sur 2 tours sans changement et plafond de depense."
+author: hermes-kit
+kind: standalone

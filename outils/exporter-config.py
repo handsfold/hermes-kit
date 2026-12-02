@@ -32,7 +32,21 @@ REMPLACEMENTS = [
 CLE_TOPIC = re.compile(r"^(\s+)'?(\d+)'?\s*:")
 HOOK_CMD = re.compile(r"^\s*-\s*command:\s*~/\.hermes/agent-hooks/(\S+)")
 KIT_HOOKS = Path("hermes/agent-hooks")
-KIT_PLUGINS = {"telegram-menus", "mode-objectif", "aiguilleur"}
+KIT_PLUGINS = {
+    "telegram-menus",
+    "mode-objectif",
+    "aiguilleur",
+    "fallback-notifier",
+    "goal-preuve",
+    "groq-provider",
+    "menu-cmd",
+    "order-command",
+    "relance-bouton",
+    "steer-proxy",
+    "session-supp",
+    "rtk-rewrite",
+    "quota-bouton",
+}
 PLUGIN_TELEGRAM = re.compile(r"^telegram-\w+$")  # renomme telegram-menus par la desidentification
 
 

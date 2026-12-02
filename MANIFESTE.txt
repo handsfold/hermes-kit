@@ -104,3 +104,30 @@
 ~/Bureau/Projets/contexte/bin/qg/qg-standard.py  ->  pixelgarde/qg/qg-standard.py
 ~/.config/systemd/user/sentinelle-revue.service  ->  install/services/sentinelle-revue.service
 ~/.config/systemd/user/sentinelle-revue.timer  ->  install/services/sentinelle-revue.timer
+# 2026-12-02 : completude. Commandes ~/.local/bin, unites systemd user, hooks et plugins Hermes generiques.
+# Les liens symboliques de ~/.local/bin (bilan-tokens, focus, pieces) sont poses par install/poser.py, pas copies.
+~/.local/bin/relance-tout  ->  install/relance-tout
+~/.local/bin/hermes-relance  ->  install/hermes-relance
+~/.local/bin/hermes-relance-si-code-neuf  ->  install/hermes-relance-si-code-neuf
+~/.config/systemd/user/hermes-relance-si-code-neuf.service  ->  install/services/hermes-relance-si-code-neuf.service
+~/.config/systemd/user/hermes-relance-si-code-neuf.timer  ->  install/services/hermes-relance-si-code-neuf.timer
+~/.config/systemd/user/amorce-quota.service  ->  install/services/amorce-quota.service
+~/.config/systemd/user/amorce-quota.timer  ->  install/services/amorce-quota.timer
+~/.config/systemd/user/bilan-tokens-quota.service  ->  install/services/bilan-tokens-quota.service
+~/.config/systemd/user/bilan-tokens-quota.timer  ->  install/services/bilan-tokens-quota.timer
+~/.config/systemd/user/bilan-tokens-ledger.service  ->  install/services/bilan-tokens-ledger.service
+~/.config/systemd/user/bilan-tokens-ledger.timer  ->  install/services/bilan-tokens-ledger.timer
+~/.hermes/agent-hooks/stop-fond.py  ->  hermes/agent-hooks/stop-fond.py
+~/.hermes/agent-hooks/notifier-bascule.py  ->  hermes/agent-hooks/notifier-bascule.py
+~/.hermes/agent-hooks/rappel-fil.py  ->  hermes/agent-hooks/rappel-fil.py
+~/.hermes/agent-hooks/qg-collecter.py  ->  hermes/agent-hooks/qg-collecter.py
+~/.hermes/plugins/fallback-notifier/  ->  hermes/plugins/fallback-notifier/
+~/.hermes/plugins/goal-preuve/  ->  hermes/plugins/goal-preuve/
+~/.hermes/plugins/groq-provider/  ->  hermes/plugins/groq-provider/
+~/.hermes/plugins/menu-cmd/  ->  hermes/plugins/menu-cmd/
+~/.hermes/plugins/order-command/  ->  hermes/plugins/order-command/
+~/.hermes/plugins/relance-bouton/  ->  hermes/plugins/relance-bouton/
+~/.hermes/plugins/steer-proxy/  ->  hermes/plugins/steer-proxy/
+~/.hermes/plugins/session-supp/  ->  hermes/plugins/session-supp/
+~/.hermes/plugins/rtk-rewrite/  ->  hermes/plugins/rtk-rewrite/
+~/.hermes/plugins/quota-bouton/  ->  hermes/plugins/quota-bouton/

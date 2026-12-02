@@ -602,6 +602,7 @@ def liens():
     for nom, cible in (
         ("focus", HA / "scripts" / "focus.py"),
         ("pieces", HA / "scripts" / "pieces.py"),
+        ("bilan-tokens", HOME / ".claude" / "outils" / "bilan_tokens.py"),
     ):
         if not cible.exists():
             continue
@@ -613,7 +614,14 @@ def liens():
             lien.unlink()
         lien.symlink_to(cible)
         cible.chmod(cible.stat().st_mode | 0o111)
-    outils = (("hk", "hk"), ("hk-boite.py", "hk-boite"), ("hermes-relance", "hermes-relance"))
+    outils = (
+        ("hk", "hk"),
+        ("hk-boite.py", "hk-boite"),
+        ("hermes-relance", "hermes-relance"),
+        ("relance-tout", "relance-tout"),
+        ("hermes-relance-si-code-neuf", "hermes-relance-si-code-neuf"),
+    )
+    (HA / "cache" / "scratch").mkdir(parents=True, exist_ok=True)  # journal de relance-tout
     for fichier, nom in outils:
         src = HK_HOME / "install" / fichier
         if src.exists():

@@ -393,8 +393,18 @@ goals:
   max_turns: 40
 group_sessions_per_user: true
 hooks:
+  agent_loop_stopped:
+    - command: ~/.hermes/agent-hooks/stop-fond.py
+      timeout: 10
+  post_llm_call:
+    - command: ~/.hermes/agent-hooks/notifier-bascule.py
+      timeout: 8
+    - command: ~/.hermes/agent-hooks/qg-collecter.py
+      timeout: 5
   pre_llm_call:
     - command: ~/.hermes/agent-hooks/injecter-regles.py
+      timeout: 5
+    - command: ~/.hermes/agent-hooks/rappel-fil.py
       timeout: 5
 hooks_auto_accept: true
 human_delay:
@@ -705,9 +715,19 @@ plugins:
   disabled: []
   enabled:
     - aiguilleur
+    - goal-preuve
+    - groq-provider
     - mode-objectif
+    - order-command
+    - quota-bouton
+    - rtk-rewrite
+    - steer-proxy
     - telegram-menus
   entries:
+    menu-cmd:
+      allow_tool_override: false
+    session-supp:
+      allow_tool_override: false
   hermes-memory-store:
     auto_extract: false
     db_path: ~/.hermes/memory_store.db

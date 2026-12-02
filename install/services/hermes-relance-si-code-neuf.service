@@ -1,0 +1,6 @@
+[Unit]
+Description=Relance douce des gateways Hermes quand le code a change, seulement au repos (mesure: aucun-modele)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/bin/hermes-relance-si-code-neuf

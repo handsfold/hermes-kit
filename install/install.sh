@@ -829,6 +829,18 @@ if [ "${HK_SANS_SERVICES:-0}" != 1 ]; then
         done
         systemctl --user daemon-reload
         systemctl --user enable --now hermes-maj-hebdo.timer >>"$JOURNAL" 2>&1 || avert "timer hermes-maj-hebdo not enabled"
+        # Soft relaunch when Hermes code changed (idle only) + local token ledger; the quota alert needs a Telegram token.
+        # amorce-quota is copied but NOT enabled: it spends a model call at each quota window.
+        for u in hermes-relance-si-code-neuf bilan-tokens-ledger bilan-tokens-quota amorce-quota; do
+          for e in service timer; do
+            sed -e "s|\$HOME|$HOME|g" "$HK_HOME/install/services/$u.$e" > "$HOME/.config/systemd/user/$u.$e"
+          done
+        done
+        systemctl --user daemon-reload
+        systemctl --user enable --now hermes-relance-si-code-neuf.timer bilan-tokens-ledger.timer >>"$JOURNAL" 2>&1 || avert "timers relance-si-code-neuf/ledger not enabled"
+        if grep -qs '^TELEGRAM_BOT_TOKEN=.' "$HERMES_HOME/.env"; then
+          systemctl --user enable --now bilan-tokens-quota.timer >>"$JOURNAL" 2>&1 || avert "timer bilan-tokens-quota not enabled"
+        fi
         # Daily check: every routine that calls a model must name itself to the proxy (skill mesure-partout).
         if [ -f "$HK_HOME/install/services/controle-mesure.timer" ]; then
           cp "$HK_HOME/install/services/controle-mesure.service" "$HK_HOME/install/services/controle-mesure.timer" "$HOME/.config/systemd/user/"

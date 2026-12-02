@@ -17,6 +17,23 @@
       "enabled": true
     },
     {
+      "name": "Coach quotidien",
+      "prompt": "Routine Coach quotidien : le script focus-coach.py produit le texte et le QG le recoit a 07:52.",
+      "schedule": {
+        "kind": "cron",
+        "expr": "52 7 * * *",
+        "display": "52 7 * * *"
+      },
+      "schedule_display": "52 7 * * *",
+      "repeat": {
+        "times": null,
+        "completed": 3
+      },
+      "deliver": "telegram:__QG_CHAT__:__COACH_THREAD__",
+      "script": "focus-coach.py",
+      "enabled": false
+    },
+    {
       "name": "Veille IA et GitHub",
       "prompt": "Tu rédiges la veille IA et GitHub de USER, pour le topic Coach de son QG Telegram. Les données collectées sont dans le bloc ci-dessus (script veille-ia.py). Rends 6 puces max, en français, sans introduction, sans émoji, chaque puce avec sa source et sa date. Ne parle que de ce que le script a réellement trouvé. Termine par une ligne « Prochaine étape : ».",
       "schedule": {
@@ -27,11 +44,9 @@
       "schedule_display": "35 9,19 * * *",
       "repeat": {
         "times": null,
-        "completed": 133
+        "completed": 134
       },
       "deliver": "telegram:__QG_CHAT__:__COACH_THREAD__",
-      "model": "deepseek-flash",
-      "provider": "routeur",
       "skills": [
         "recherche"
       ],

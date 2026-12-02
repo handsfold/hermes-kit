@@ -616,7 +616,10 @@ def appeler_rapide(modele, systeme, phrase):
            "[prive]-minimax": "minimax-m3.1-flash",
            "[prive]-deepseek": "deepseek-v4.1-flash-abliterated"}.get(nom, nom)
     route = {"provider": "[prive]", "base_url": "https://api.[prive].com/v1",
-             "model": nom, "cles": cles_[prive]()}
+             "model": nom, "cles": cles_[prive](),
+             # 12 s : glm repond en 5-9 s ; un appel bloque coutait 25 s x 2 essais
+             # (56 s mesures le 2026-12-02 17:49), il est relance apres 12 s.
+             "timeout": 12}
     if not route["cles"]:
         raise RuntimeError("aucune cle [prive] dans auth.json")
     return appeler_direct(route, systeme, phrase)

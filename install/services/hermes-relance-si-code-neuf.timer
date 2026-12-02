@@ -1,0 +1,10 @@
+[Unit]
+Description=Chaque minute : un gateway Hermes sert-il un code perime ?
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

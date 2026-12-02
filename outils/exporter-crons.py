@@ -18,6 +18,7 @@ NOMS = {
     "Veilleur de pannes": True,
     "QG resume des topics": True,
     # poses desactives : ils ont besoin de focus.md ou d'un historique
+    "Coach quotidien": False,
     "Coach quotidien focus": False,
     "Coach relance midi": False,
     "Apprentissage quotidien": False,

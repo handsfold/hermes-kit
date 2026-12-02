@@ -26,6 +26,7 @@ for d in hermes/plugins/*/; do
   n=$(basename "$d")
   case "$n" in
     mode-objectif|telegram-menus|aiguilleur) ;;
+    fallback-notifier|goal-preuve|groq-provider|menu-cmd|order-command|relance-bouton|steer-proxy|session-supp|rtk-rewrite|quota-bouton) ;;
     telegram-*) rm -rf hermes/plugins/telegram-menus; mv "$d" hermes/plugins/telegram-menus ;;
     *) rm -rf "$d" ;;
   esac
@@ -34,6 +35,11 @@ done
 python3 outils/retirer-mwbot.py
 # hermes-verif.sh : pas de /mwbot attendu, registre des retouches optionnel
 python3 outils/adapter-scripts.py
+
+# Relance auto : la machine d'origine garde un second gateway (profil prive), absent du kit.
+perl -0pi -e 's/,\n\s*\("[^"]*", f"\{H\}\/profiles\/[^\n]*\)\]/]/' install/hermes-relance-si-code-neuf
+# Identifiants de chat en exemple dans les hooks : jamais publies
+sed -i -E 's/-100[0-9]{9,}/-100XXXXXXXXXX/g' hermes/agent-hooks/*.py
 
 # 2. PixelGarde : paquet Java renomme en com.hermeskit, artefacts de build et cle dehors,
 #    scripts du second telephone (a07-*) exclus : ils sont lies a un usage prive

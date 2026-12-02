@@ -1,0 +1,5 @@
+name: quota-bouton
+version: 1.0.0
+description: "Boutons de l'alerte quota au QG : Sonnet 5.5 medium, Sonnet 5.5 high, ou rester sur Opus. Le choix lance quota-veilleur.py sonnet <effort>. Retour sur Opus au nouveau jour."
+author: hermes-kit
+kind: standalone

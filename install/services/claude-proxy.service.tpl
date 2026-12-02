@@ -27,7 +27,8 @@ Restart=always
 RestartSec=3
 KillMode=process
 KillSignal=SIGTERM
-TimeoutStopSec=20
+# Drain des claude -p en vol (DRAIN_MS du proxy, 15 min) avant l'arret : 20 s couperait les tours longs.
+TimeoutStopSec=930
 
 [Install]
 WantedBy=default.target

@@ -1,0 +1,7 @@
+name: session-supp
+version: 1.0.0
+description: "Commande /supp : liste tes sessions numerotees et en supprime une par son numero, sans manipuler d'ID. Confirmation obligatoire."
+author: hermes-kit
+kind: standalone
+provides_commands:
+  - supp

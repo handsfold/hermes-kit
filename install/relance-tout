@@ -1,0 +1,13 @@
+#!/bin/bash
+# La commande unique de relance (USER, 01/12). Proxy puis gateway, sans attente du calme.
+# Sur : KillMode=process garde les CLI du proxy, le nouveau proxy reprend les tours ; hermes-relance draine le gateway.
+set -u
+LOG=$HOME/.hermes/cache/scratch/relance-tout.log; exec >>"$LOG" 2>&1
+echo "$(date '+%F %T') restart claude-proxy"
+systemctl --user restart claude-proxy
+for i in $(seq 1 30); do curl -sf -m 2 localhost:8000/encours >/dev/null && break; sleep 1; done
+echo "$(date '+%T') proxy $(systemctl --user is-active claude-proxy)"
+[ -n "${PROXY_SEUL:-}" ] && { echo "$(date '+%T') fini (PROXY_SEUL)"; exit 0; }
+echo "$(date '+%T') hermes-relance"
+hermes-relance 2>&1 | tail -3
+echo "$(date '+%T') fini"

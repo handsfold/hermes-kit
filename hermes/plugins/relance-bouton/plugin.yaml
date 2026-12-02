@@ -1,0 +1,5 @@
+name: relance-bouton
+version: 1.0.0
+description: "Garde-fous de relance du gateway (USER, 27/11) : bouton Relancer avant toute relance, bouton Annuler pendant l'attente, abandon sans couper les tours."
+author: hermes-kit
+kind: standalone

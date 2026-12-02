@@ -1,0 +1,6 @@
+name: "order-command"
+description: "Changer l'ordre des providers (fallback) via /order sur Telegram"
+version: "0.1.0"
+author: "Hermes"
+entry: "__init__.py"
+hooks: []

@@ -1,0 +1,12 @@
+[Unit]
+Description=Registre local de consommation et deltas Hermes (aucun modele)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 $HOME/.claude/outils/observabilite/collect.py
+WorkingDirectory=$HOME/.claude/outils/observabilite
+UMask=0077
+Nice=10
+CPUQuota=25%
+MemoryMax=256M
+TimeoutStartSec=180

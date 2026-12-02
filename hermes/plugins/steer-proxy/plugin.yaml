@@ -1,0 +1,5 @@
+name: steer-proxy
+version: 1.0.0
+description: "Message envoye pendant un tour : injecte tout de suite dans le CLI claude du proxy (POST /steer), au lieu d'attendre la fin du tour."
+author: hermes-kit
+kind: standalone

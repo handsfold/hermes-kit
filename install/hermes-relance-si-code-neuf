@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Relance douce un gateway Hermes quand son code a change sur disque, seulement au repos.
+
+Pourquoi : apres un commit dans ~/.hermes/hermes-agent, un gateway qui tourne encore
+l'ancien code refuse tout /model (garde gateway/code_skew.py). Le 30/11, le groupe
+Faith of the Ages est reste bloque sur Claude pendant 1 jour pour cette raison.
+
+Regle : relance (systemctl --user reload = drain puis relance par systemd) si
+  - le code_sha servi (verbe status du gateway.sock) differe de HEAD sur disque,
+  - HEAD n'a pas bouge depuis CALME s (une serie de commits se termine d'abord),
+  - aucun tour en cours (active_agents == 0, active_work vide) : aucun message refuse.
+Lance par hermes-relance-si-code-neuf.timer chaque minute. --essai : decide sans relancer.
+"""
+import json, os, socket, subprocess, sys, time
+
+H = os.path.expanduser("~/.hermes")
+DEPOT = f"{H}/hermes-agent"
+CALME = 120
+GATEWAYS = [("hermes-gateway.service", f"{H}/gateway.sock")]
+
+
+def statut(sock):
+    s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(sock)
+    s.sendall(b'{"verb":"status"}\n')
+    return json.loads(s.makefile().readline())["result"]
+
+
+def decision(st, head, head_age, relance_en_cours):
+    """Rend (relancer, raison)."""
+    sert = st.get("code_sha")
+    if not sert or sert == head:
+        return False, "a jour"
+    if head_age < CALME:
+        return False, f"HEAD bouge depuis {int(head_age)} s"
+    if relance_en_cours or st.get("gateway_state") != "running" or st.get("restart_requested"):
+        return False, "relance deja en cours"
+    if st.get("active_agents") or st.get("active_work"):
+        return False, f"{st.get('active_agents')} tour(s) en cours"
+    return True, f"sert {sert[:10]}, disque {head[:10]}"
+
+
+def _auto_test():
+    ok = {"code_sha": "a", "gateway_state": "running", "active_agents": 0}
+    assert decision(ok, "a", 999, False)[0] is False
+    assert decision(ok, "b", 999, False)[0] is True
+    assert decision(ok, "b", 30, False)[0] is False
+    assert decision({**ok, "active_agents": 1}, "b", 999, False)[0] is False
+    assert decision(ok, "b", 999, True)[0] is False
+
+
+def main():
+    _auto_test()
+    essai = "--essai" in sys.argv
+    head = subprocess.check_output(["git", "-C", DEPOT, "rev-parse", "HEAD"], text=True).strip()
+    reflog = subprocess.check_output(["git", "-C", DEPOT, "rev-parse", "--git-path", "logs/HEAD"], text=True).strip()
+    head_age = time.time() - os.path.getmtime(os.path.join(DEPOT, reflog))
+    relance_en_cours = os.path.exists(f"{H}/cache/relance-en-cours")
+    for unite, sock in GATEWAYS:
+        try:
+            st = statut(sock)
+        except Exception as e:  # gateway arrete ou en relance : systemd s'en charge
+            print(f"{unite} : injoignable ({e})"); continue
+        relancer, raison = decision(st, head, head_age, relance_en_cours)
+        print(f"{unite} : {'RELANCE' if relancer else 'rien'} ({raison})")
+        if relancer and not essai:
+            subprocess.run(["systemctl", "--user", "reload", unite], check=False)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,7 @@
+name: menu-cmd
+version: 1.0.0
+description: "Commande /menu : ouvre un menu a boutons pour naviguer dans les commandes par categorie."
+author: hermes-kit
+kind: standalone
+provides_commands:
+  - menu

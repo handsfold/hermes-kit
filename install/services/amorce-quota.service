@@ -1,0 +1,8 @@
+[Unit]
+Description=Amorce la fenetre de quota de 5 h (Claude et Codex) des son expiration
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.hermes/scripts/amorce-quota.py
+TimeoutStartSec=600
