@@ -57,7 +57,7 @@ def test_export_garde_ajouts_du_kit(tmp_path, monkeypatch):
             f"  - command: ~/.hermes/agent-hooks/{h}.py\n    timeout: 5\n"
             for h in ("stop-fond", "notifier-bascule", "rappel-fil", "qg-collecter")
         )
-        + "providers:\n  autre:\n    name: x\n"
+        + "providers:\n  claude-proxy:\n    name: x\n"
     )
     dep = tmp_path / "depot"
     (dep / "hermes").mkdir(parents=True)
@@ -72,4 +72,4 @@ def test_export_garde_ajouts_du_kit(tmp_path, monkeypatch):
     assert sortie.count("sinfano") >= 8 and "key_env: SINFANO_API_KEY" in sortie
     for h in ("stop-fond", "notifier-bascule", "rappel-fil", "qg-collecter"):
         assert f"agent-hooks/{h}.py" in sortie
-    assert sortie.index("  autre:") > sortie.index("  sinfano:")
+    assert sortie.index("  claude-proxy:") > sortie.index("  sinfano:")

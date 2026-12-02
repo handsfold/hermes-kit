@@ -28,6 +28,27 @@ REMPLACEMENTS = [
     ("provider: routeur", "provider: claude-proxy"),
     ("  routeur:", "  claude-proxy:"),
     ("name: Routeur local", "name: Claude proxy local"),
+    ("Z.AI / GLM, Google Gemini, PyRIT", "Google Gemini"),
+]
+# Liste blanche : seuls ces fournisseurs sortent du depot. L'utilisateur y branche SA cle ou SA
+# connexion ; tout autre (routeur d'un ami, compte, service local de l'auteur) est retire.
+AUTORISES = {
+    "claude-proxy",
+    "routeur",
+    "sinfano",
+    "teamorouter",
+    "openrouter",
+    "openai-codex",
+    "anthropic",
+    "copilot",
+    "gemini",
+    "openai",
+    "auto",
+    "main",
+}
+RE_PRIVE = [  # suffixe d'un compte tiers sur un modele ou un fournisseur Claude
+    (re.compile(r"(claude-[a-z0-9.-]+)@[a-z]+"), r"\1"),
+    (re.compile(r"\bclaude-proxy-[a-z]+\b"), "claude-proxy"),
 ]
 CLE_TOPIC = re.compile(r"^(\s+)'?(\d+)'?\s*:")
 HOOK_CMD = re.compile(r"^\s*-\s*command:\s*~/\.hermes/agent-hooks/(\S+)")
@@ -216,6 +237,128 @@ def ajouter_dm_topics(lignes):
     return sortie
 
 
+def prive(nom):
+    n = nom.strip().strip("'\"").removeprefix("custom:")
+    return n not in AUTORISES
+
+
+def indent(ligne):
+    return len(ligne) - len(ligne.lstrip())
+
+
+def elaguer(lignes, ancre):
+    """Sous l'ancre, retire chaque entree qui nomme un fournisseur prive ; vide => {} ou []."""
+    sortie, i = [], 0
+    while i < len(lignes):
+        sortie.append(lignes[i])
+        if lignes[i] != ancre:
+            i += 1
+            continue
+        j = i + 1
+        while j < len(lignes) and (not lignes[j].strip() or indent(lignes[j]) > indent(ancre)):
+            j += 1
+        corps = lignes[i + 1 : j]
+        if not corps:
+            i = j
+            continue
+        pas = min(indent(c) for c in corps if c.strip())
+        entrees = []
+        for c in corps:
+            if c.strip() and indent(c) == pas and not c.lstrip().startswith("#"):
+                entrees.append([])
+            if entrees:
+                entrees[-1].append(c)
+        gardees = []
+        for e in entrees:
+            noms = [m.group(1) for c in e if (m := re.match(r"^\s*(?:- )?provider:\s*(\S+)", c))]
+            if not any(prive(n) for n in noms):
+                gardees.extend(e)
+        if gardees:
+            sortie.extend(gardees)
+        else:
+            sortie[-1] += " []" if corps[0].lstrip().startswith("-") else " {}"
+        i = j
+    return sortie
+
+
+CONTENEURS = [
+    "    channel_overrides:",
+    "  presets:",
+    "  fallback_providers:",
+    "    fallback_chain:",
+    "image_gen:",
+    "fallback_providers:",
+]
+
+
+def filtrer_comptes(lignes):
+    """Liste blanche des fournisseurs : retire comptes, routeurs et alias prives de l'auteur."""
+    for ancre in CONTENEURS:
+        lignes = elaguer(lignes, ancre)
+    sortie, haut, sous, i = [], "", "", 0
+    while i < len(lignes):
+        ligne = lignes[i]
+        if ligne.strip() and not ligne.startswith(" "):
+            haut, sous = ligne.split(":", 1)[0], ""
+        elif indent(ligne) == 2 and ligne.strip().endswith(":"):
+            sous = ligne.strip()[:-1]
+        m_cle = re.match(r"^(\s+)([\w:.-]+):(?:\s|$)", ligne)
+        m_item = re.match(r"^\s+- ([\w:.-]+)\s*$", ligne)
+        if haut == "providers" and m_cle and indent(ligne) == 2:
+            fin = i + 1
+            while fin < len(lignes) and (not lignes[fin].strip() or indent(lignes[fin]) > 2):
+                fin += 1
+            if prive(m_cle.group(2)):
+                i = fin
+                continue
+        elif haut == "credential_pool_strategies" and m_cle and prive(m_cle.group(2)):
+            i += 1
+            continue
+        elif haut == "model_catalog" and sous == "libelles" and m_cle and indent(ligne) == 4:
+            if prive(m_cle.group(2)):
+                i += 1
+                continue
+        elif haut in ("model_catalog", "model_picker") and m_item and prive(m_item.group(1)):
+            i += 1
+            continue
+        sortie.append(ligne)
+        i += 1
+    return neutraliser_modeles(sortie)
+
+
+def neutraliser_modeles(lignes):
+    """cron : modele prive retire ; auxiliary : fournisseur prive => auto, modele vide."""
+    sortie, hauts, haut = list(lignes), [], ""
+    for ligne in lignes:
+        if ligne.strip() and not ligne.startswith(" "):
+            haut = ligne.split(":", 1)[0]
+        hauts.append(haut)
+    for i, ligne in enumerate(sortie):
+        haut = hauts[i]
+        m = re.match(r"^(\s+)(model_)?provider:\s*(\S+)$", ligne)
+        if not m or not prive(m.group(3)):
+            continue
+        # modele du meme bloc (meme indentation, sans quitter le bloc)
+        voisins = []
+        for pas in (-1, 1):
+            k = i + pas
+            while 0 <= k < len(sortie) and (
+                not sortie[k].strip() or indent(sortie[k]) >= len(m.group(1))
+            ):
+                if indent(sortie[k]) == len(m.group(1)) and re.match(r"\s*model:", sortie[k]):
+                    voisins.append(k)
+                k += pas
+        if haut == "cron":
+            sortie[i] = None
+            for k in voisins:
+                sortie[k] = None
+        elif haut == "auxiliary":
+            sortie[i] = f"{m.group(1)}provider: auto"
+            for k in voisins:
+                sortie[k] = f"{m.group(1)}model: ''"
+    return [x for x in sortie if x is not None]
+
+
 def ajouter_kit(lignes):
     """Ajoute sous providers: les blocs du kit (config.kit.yaml) absents du vivant."""
     kit = Path("hermes/config.kit.yaml").read_text().splitlines()
@@ -238,8 +381,10 @@ def main():
             ligne = m.group(1) + m.group(2) + m.group(3) + '""  # a renseigner'
         for a, b in REMPLACEMENTS:
             ligne = ligne.replace(a, b)
+        for motif, par in RE_PRIVE:
+            ligne = motif.sub(par, ligne)
         lignes.append(ligne)
-    lignes = filtrer_plugins(filtrer_hooks(filtrer_topics(lignes)))
+    lignes = filtrer_comptes(filtrer_plugins(filtrer_hooks(filtrer_topics(lignes))))
     lignes = ajouter_kit(ajouter_dm_topics(filtrer_bot_local(lignes)))
     dst.write_text("\n".join(lignes) + "\n")
 

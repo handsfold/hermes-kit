@@ -177,7 +177,7 @@ index 00000000000..76098b566e2
 +
 +def identite(agent) -> str:
 +    """Nom du provider pour l'etiquette et le masque. Un provider ``custom`` (ex. [prive],
-+    [prive]) n'a pas son nom dans agent.provider : on le retrouve par base_url dans
++    routeur-tiers) n'a pas son nom dans agent.provider : on le retrouve par base_url dans
 +    config.yaml ``providers``. Sinon agent.provider tel quel."""
 +    p = str(getattr(agent, "provider", "") or "")
 +    if p.startswith("custom:"):

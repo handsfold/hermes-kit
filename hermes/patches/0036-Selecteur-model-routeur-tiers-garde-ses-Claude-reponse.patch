@@ -1,7 +1,7 @@
 From a9ea4b1624c832043dc576cb9b64aee390df000c Mon Sep 17 00:00:00 2001
 From: hermes-kit <noreply@hermes-kit.invalid>
 Date: Mon, 1 Jan 2024 00:00:00 +0000
-Subject: [PATCH] Selecteur /model : [prive] garde ses Claude, reponse a la
+Subject: [PATCH] Selecteur /model : routeur-tiers garde ses Claude, reponse a la
  racine d'un topic ignoree, overrides fusionnes, groupe Autre
 
 ---
@@ -127,7 +127,7 @@ index b079d376b8b..d54182ccc3a 100644
      for row in results:
 -        if str(row.get("slug", "")).strip().lower() == via:
 +        slug = str(row.get("slug", "")).strip().lower()
-+        if slug == via or slug.startswith(via + "-"):  # [prive] garde ses Claude
++        if slug == via or slug.startswith(via + "-"):  # routeur-tiers garde ses Claude
              continue
          models = row.get("models") or []
          gardes = [m for m in models if not _CLAUDE_MODEL.search(str(m))]
