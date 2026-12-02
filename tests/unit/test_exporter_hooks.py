@@ -44,3 +44,32 @@ def test_modele_du_kit_sans_hook_orphelin():
     for ligne in texte.splitlines():
         m = exporter.HOOK_CMD.match(ligne)
         assert m is None or (RACINE / "hermes" / "agent-hooks" / m.group(1)).exists(), ligne
+
+
+def test_export_garde_ajouts_du_kit(tmp_path, monkeypatch):
+    """Apres export : bloc sinfano et 4 hooks du kit presents, meme si le vivant n'a pas sinfano."""
+    vivant = tmp_path / "home"
+    vivant.mkdir()
+    (vivant / "config.yaml").write_text(
+        "platforms:\n  telegram:\n    extra:\n      command_menu:\n        a: 1\n"
+        "hooks:\n  pre_llm_call:\n"
+        + "".join(
+            f"  - command: ~/.hermes/agent-hooks/{h}.py\n    timeout: 5\n"
+            for h in ("stop-fond", "notifier-bascule", "rappel-fil", "qg-collecter")
+        )
+        + "providers:\n  autre:\n    name: x\n"
+    )
+    dep = tmp_path / "depot"
+    (dep / "hermes").mkdir(parents=True)
+    (dep / "hermes" / "agent-hooks").symlink_to(RACINE / "hermes" / "agent-hooks")
+    (dep / "hermes" / "config.kit.yaml").write_text(
+        (RACINE / "hermes" / "config.kit.yaml").read_text()
+    )
+    monkeypatch.chdir(dep)
+    monkeypatch.setattr(exporter, "H", vivant)
+    exporter.main()
+    sortie = (dep / "hermes" / "config.exemple.yaml").read_text()
+    assert sortie.count("sinfano") >= 8 and "key_env: SINFANO_API_KEY" in sortie
+    for h in ("stop-fond", "notifier-bascule", "rappel-fil", "qg-collecter"):
+        assert f"agent-hooks/{h}.py" in sortie
+    assert sortie.index("  autre:") > sortie.index("  sinfano:")

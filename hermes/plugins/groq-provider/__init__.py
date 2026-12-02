@@ -89,7 +89,7 @@ class GroqProfile(ProviderProfile):
 groq = GroqProfile(
     name="groq",
     display_name="Groq",
-    description="Groq — fast inference for open models (OpenAI-compatible)",
+    description="Groq - fast inference for open models (OpenAI-compatible)",
     signup_url="https://console.groq.com/keys",
     env_vars=(API_KEY_ENV,),
     base_url=BASE_URL,

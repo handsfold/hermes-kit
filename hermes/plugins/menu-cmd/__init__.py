@@ -14,7 +14,7 @@ from __future__ import annotations
 
 
 def _charger_categories():
-    # 1. Import normal — marche si le paquet telegram se charge.
+    # 1. Import normal - marche si le paquet telegram se charge.
     try:
         from plugins.platforms.telegram import menu_boutons
         return menu_boutons.CATEGORIES
@@ -43,7 +43,7 @@ def _commande_menu(raw_args: str) -> str:
     cats = _charger_categories()
     if not cats:
         return "Menu indisponible sur cette surface."
-    lignes = ["Menu — catégories :", ""]
+    lignes = ["Menu - catégories :", ""]
     for titre, cmds in cats:
         noms = " ".join(f"/{c}" for c, _ in cmds)
         lignes.append(f"{titre} : {noms}")

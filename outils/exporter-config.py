@@ -216,6 +216,17 @@ def ajouter_dm_topics(lignes):
     return sortie
 
 
+def ajouter_kit(lignes):
+    """Ajoute sous providers: les blocs du kit (config.kit.yaml) absents du vivant."""
+    kit = Path("hermes/config.kit.yaml").read_text().splitlines()
+    if any(re.match(r"^  sinfano:", ligne) for ligne in lignes):
+        return lignes
+    if "providers:" in lignes:
+        i = lignes.index("providers:") + 1
+        return lignes[:i] + kit + lignes[i:]
+    return lignes + ["providers:"] + kit
+
+
 def main():
     src = H / "config.yaml"
     dst = Path("hermes/config.exemple.yaml")
@@ -229,7 +240,7 @@ def main():
             ligne = ligne.replace(a, b)
         lignes.append(ligne)
     lignes = filtrer_plugins(filtrer_hooks(filtrer_topics(lignes)))
-    lignes = ajouter_dm_topics(filtrer_bot_local(lignes))
+    lignes = ajouter_kit(ajouter_dm_topics(filtrer_bot_local(lignes)))
     dst.write_text("\n".join(lignes) + "\n")
 
     # Overrides par topic : un modele par salon Telegram. Exemple construit, pas copie.
