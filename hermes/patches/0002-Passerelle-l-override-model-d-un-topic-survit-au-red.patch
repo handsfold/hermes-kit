@@ -1,4 +1,4 @@
-From 4276156e48c03c186da1eff64108149a5ce14a33 Mon Sep 17 00:00:00 2001
+From 987b512f86820e4f5799940d385d22451596c699 Mon Sep 17 00:00:00 2001
 From: hermes-kit <noreply@hermes-kit.invalid>
 Date: Mon, 1 Jan 2024 00:00:00 +0000
 Subject: [PATCH] Passerelle : l'override /model d'un topic survit au
@@ -18,27 +18,27 @@ Retouche: R02
  4 files changed, 83 insertions(+), 3 deletions(-)
 
 diff --git a/gateway/run.py b/gateway/run.py
-index e91aade0b49..eb8b50a35cb 100644
+index a9e9855ec93..e3bf2a470ac 100644
 --- a/gateway/run.py
 +++ b/gateway/run.py
-@@ -3436,6 +3436,9 @@ class GatewayRunner(
+@@ -3555,6 +3555,9 @@ class GatewayRunner(
          self._executor_closing = False
          # ALL per-session state lives here (gateway/session_state.py); use _session_state / _peek_session_state.
-         self._sessions: Dict[str, SessionState] = {}
+         self._sessions: dict[str, SessionState] = {}
 +        # Per-session /model overrides reloaded from disk, so a switch made
 +        # before a restart still applies to the same conversation.
 +        self._session_model_overrides = self._load_model_overrides()
          # Per-SESSION_ID turn lease: serializes [load history → run → flush] when two ROUTING KEYS resolve
          # to one session_id (switch_session's many-to-one mapping), which routing-key guards cannot see.
          self._turn_leases = SessionTurnLeaseRegistry()
-@@ -3782,6 +3785,54 @@ class GatewayRunner(
+@@ -3859,6 +3862,54 @@ class GatewayRunner(
  
      _VOICE_MODE_PATH = _hermes_home / "gateway_voice_mode.json"
  
 +    # Session model override persistence
 +    _MODEL_OVERRIDE_PATH = _hermes_home / "gateway_model_overrides.json"
 +
-+    def _load_model_overrides(self) -> Dict[str, Dict[str, str]]:
++    def _load_model_overrides(self) -> dict[str, dict[str, str]]:
 +        """Restore per-session /model overrides written by a previous run.
 +
 +        Session keys are deterministic (derived from platform/chat/user), so a
@@ -50,7 +50,7 @@ index e91aade0b49..eb8b50a35cb 100644
 +            return {}
 +        if not isinstance(data, dict):
 +            return {}
-+        result: Dict[str, Dict[str, str]] = {}
++        result: dict[str, dict[str, str]] = {}
 +        for session_key, override in data.items():
 +            if not isinstance(session_key, str) or not session_key:
 +                continue
@@ -80,17 +80,17 @@ index e91aade0b49..eb8b50a35cb 100644
 +            except OSError:
 +                pass
 +            tmp.replace(path)
-+        except Exception as e:  # noqa: BLE001 - best effort, jamais bloquant
++        except Exception as e:  # best effort, jamais bloquant
 +            logger.warning("Failed to save session model overrides: %s", e)
 +
      should_exit_cleanly = property(lambda self: self._exit_cleanly)
      should_exit_with_failure = property(lambda self: self._exit_with_failure)
      exit_reason = property(lambda self: self._exit_reason)
 diff --git a/gateway/run_agent_cache.py b/gateway/run_agent_cache.py
-index be24d79f3d0..6fc2a98a669 100644
+index 2225f4a166f..88c2f3ac381 100644
 --- a/gateway/run_agent_cache.py
 +++ b/gateway/run_agent_cache.py
-@@ -349,6 +349,15 @@ class GatewayAgentCacheMixin:
+@@ -398,6 +398,15 @@ class GatewayAgentCacheMixin:
          from gateway.run import _CONVERSATION_SCOPED_STATE
          if not session_key:
              return
@@ -101,12 +101,12 @@ index be24d79f3d0..6fc2a98a669 100644
 +        # retaper /model. L'override /reasoning, lui, est bien efface.
 +        try:
 +            _garde_modele = (getattr(self, "_session_model_overrides", None) or {}).get(session_key)
-+        except Exception:  # noqa: BLE001 - un reset ne doit jamais echouer ici
++        except Exception:  # un reset ne doit jamais echouer ici
 +            _garde_modele = None
          state = self._peek_session_state(session_key)
          if state is not None:
              state.conversation.clear()
-@@ -360,6 +369,12 @@ class GatewayAgentCacheMixin:
+@@ -409,6 +418,12 @@ class GatewayAgentCacheMixin:
              if isinstance(store, dict):
                  store.pop(session_key, None)
          self._clear_session_boundary_security_state(session_key)
@@ -114,16 +114,16 @@ index be24d79f3d0..6fc2a98a669 100644
 +            try:
 +                self._session_model_overrides[session_key] = _garde_modele
 +                self._save_model_overrides()
-+            except Exception:  # noqa: BLE001
++            except Exception:
 +                logger.debug("Override /model non restaure pour %s", session_key)
          logger.debug("Cleared conversation scope for %s (%s)", session_key, reason)
  
      def _clear_session_boundary_security_state(self, session_key: str) -> None:
 diff --git a/gateway/slash_commands_model.py b/gateway/slash_commands_model.py
-index 1491e62fb67..da6a1d5d18f 100644
+index fd2e3ab5514..43cd92ed558 100644
 --- a/gateway/slash_commands_model.py
 +++ b/gateway/slash_commands_model.py
-@@ -253,6 +253,13 @@ class GatewayModelCommandsMixin:
+@@ -296,6 +296,13 @@ class GatewayModelCommandsMixin:
                  )
              except Exception:
                  logger.debug("Failed to persist session model override", exc_info=True)
@@ -132,11 +132,11 @@ index 1491e62fb67..da6a1d5d18f 100644
 +            # retrouve son modele apres un redemarrage du gateway.
 +            try:
 +                self._save_model_overrides()
-+            except Exception:  # noqa: BLE001 - jamais bloquant
++            except Exception:  # jamais bloquant
 +                logger.debug("Failed to mirror session model override to disk", exc_info=True)
          self._evict_cached_agent(ctx.session_key)  # next turn builds fresh from the override
-         if ctx.persist_global:
-             try:
+         return global_error
+ 
 diff --git a/tests/gateway/test_session_model_reset.py b/tests/gateway/test_session_model_reset.py
 index 40c2903bd84..d6b03f6cae6 100644
 --- a/tests/gateway/test_session_model_reset.py

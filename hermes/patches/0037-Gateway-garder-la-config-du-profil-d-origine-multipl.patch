@@ -1,0 +1,119 @@
+From 4bf840cf42e24714efeb2d7358c4ce4ae17a11f8 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Gateway : garder la config du profil d'origine (multiplex) ;
+ tests effort
+
+---
+ gateway/platforms/base.py             |  8 +++-
+ tests/gateway/test_telegram_effort.py | 53 ++++++++++++++++++++++++---
+ 2 files changed, 54 insertions(+), 7 deletions(-)
+
+diff --git a/gateway/platforms/base.py b/gateway/platforms/base.py
+index 9f4c38ae0a6..62b7ef75738 100644
+--- a/gateway/platforms/base.py
++++ b/gateway/platforms/base.py
+@@ -1969,7 +1969,11 @@ class BasePlatformAdapter(ABC):
+         """(mtime_ns, size) of the active config.yaml, or None when unreadable."""
+         try:
+             from hermes_constants import get_hermes_home
+-            st = (get_hermes_home() / "config.yaml").stat()
++            home = get_hermes_home()
++            # Lu hors du scope d'origine (multiplex) : garder la config construite, sinon on charge celle du default.
++            if home != getattr(self, "_config_home", home):
++                return None
++            st = (home / "config.yaml").stat()
+             return (st.st_mtime_ns, st.st_size)
+         except Exception:
+             return None
+@@ -2009,6 +2013,8 @@ class BasePlatformAdapter(ABC):
+ 
+     @config.setter
+     def config(self, value: PlatformConfig) -> None:
++        from hermes_constants import get_hermes_home
++        self._config_home = get_hermes_home()
+         self._config = value
+         self._config_disk_sig = self._config_file_signature()
+ 
+diff --git a/tests/gateway/test_telegram_effort.py b/tests/gateway/test_telegram_effort.py
+index e8a31197fc6..c83b5d3fe4c 100644
+--- a/tests/gateway/test_telegram_effort.py
++++ b/tests/gateway/test_telegram_effort.py
+@@ -97,15 +97,26 @@ def _runner_overrides(tmp_path, monkeypatch, overrides, store):
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_balayage_retire_tout_sauf_routeur_pyrit(tmp_path, monkeypatch):
+-    base = {"a": _ov("anthropic"), "b": _ov("openrouter"), "duel": _ov("routeur-duel"), "c": _ov("routeur")}
++async def test_balayage_preserve_[prive]_et_routeur_pyrit(tmp_path, monkeypatch):
++    proteges = {
++        "duel": _ov("routeur-duel"),
++        "topic-[prive]": _ov("[prive]", "glm-direct"),
++        "conversation-[prive]": _ov("custom:[prive]", "autre-modele"),
++    }
++    base = {"a": _ov("anthropic"), "b": _ov("openrouter"), "c": _ov("routeur"), **proteges}
+     store = _Store()
+     runner, chemin = _runner_overrides(tmp_path, monkeypatch, base, store)
+     retires, epargnes = await runner._retirer_overrides_tous_topics()
+-    assert (retires, epargnes) == (3, 1)
+-    assert set(runner._session_model_overrides) == {"duel"}
++    assert (retires, epargnes) == (3, 3)
++    assert runner._session_model_overrides == proteges
+     assert {c for c, v in store.appels} == {"a", "b", "c"} and all(v is None for _, v in store.appels)
+-    assert set(json.loads(chemin.read_text())) == {"duel"}
++    evict = runner._evict_cached_agent
++    assert isinstance(evict, MagicMock)
++    assert {call.args[0] for call in evict.call_args_list} == {"a", "b", "c"}
++    on_disk = json.loads(chemin.read_text())
++    assert {key: (ov["provider"], ov["model"]) for key, ov in on_disk.items()} == {
++        key: (ov["provider"], ov["model"]) for key, ov in proteges.items()
++    }
+     sauvegarde = chemin.with_name(chemin.name + ".bak-tous-topics")
+     assert set(json.loads(sauvegarde.read_text())) == set(base)
+ 
+@@ -145,6 +156,36 @@ async def test_tap_tous_topics_reecrit_le_message_avec_le_resultat():
+     assert ("7", 42) not in a._tous_topics_attente
+ 
+ 
++@pytest.mark.asyncio
++async def test_tap_tous_topics_preserve_les_choix_[prive](tmp_path, monkeypatch):
++    from functools import partial
++    from gateway.slash_commands_model import _ModelSwitchContext
++
++    proteges = {
++        "telegram:autre-topic": _ov("[prive]", "modele-a"),
++        "telegram:conversation-privee": _ov("custom:[prive]", "modele-b"),
++    }
++    base = {"telegram:635": _ov("routeur"), **proteges}
++    store = _Store()
++    runner, chemin = _runner_overrides(tmp_path, monkeypatch, base, store)
++    ctx = _ModelSwitchContext(session_key="telegram:635", source=None, config_path=None, persist_global=False)
++    runner._perform_model_switch = AsyncMock(return_value=(SimpleNamespace(new_model="gpt"), None))
++    runner._commit_model_switch = AsyncMock(return_value="ok")
++    a = _adapter()
++    a._tous_topics_attente[("7", 42)] = (
++        partial(runner._appliquer_modele_tous_topics, ctx, source=None), "gpt", "openai-codex",
++    )
++    q = _query()
++    await a._handle_tous_topics_callback(q, "mt:0")
++    assert "2 topics protégés" in q.edit_message_text.await_args.kwargs["text"]
++    assert "[prive] ou PyRIT" in q.edit_message_text.await_args.kwargs["text"]
++    assert store.appels == [("telegram:635", None)]
++    assert runner._session_model_overrides == proteges
++    assert {k: v["model"] for k, v in json.loads(chemin.read_text()).items()} == {
++        k: v["model"] for k, v in proteges.items()
++    }
++
++
+ @pytest.mark.asyncio
+ async def test_tap_tous_topics_erreur_en_clair_et_expiration():
+     a = _adapter()
+@@ -170,7 +211,7 @@ async def test_application_tous_topics_ecrit_le_global_puis_compte_les_topics(tm
+     texte = await runner._appliquer_modele_tous_topics(ctx, "opus", "anthropic", None)
+     assert runner._commit_model_switch.await_args.args[1].persist_global is True
+     assert ctx.persist_global is False  # contexte d'origine intact
+-    assert "13 topics" in texte and "2 topics de duel" in texte
++    assert "13 topics" in texte and "2 topics protégés ([prive] ou PyRIT)" in texte
+     runner._retirer_overrides_tous_topics = AsyncMock(side_effect=RuntimeError("disque"))
+     assert "Erreur" in await runner._appliquer_modele_tous_topics(ctx, "opus", "anthropic", None)
+ 

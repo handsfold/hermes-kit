@@ -1,4 +1,4 @@
-From d77ce4a3959482053817b667e31b2ed3cdd4cc70 Mon Sep 17 00:00:00 2001
+From a6f099e63dce0410d047efd58e68965ab7c9044e Mon Sep 17 00:00:00 2001
 From: hermes-kit <noreply@hermes-kit.invalid>
 Date: Mon, 1 Jan 2024 00:00:00 +0000
 Subject: [PATCH] Contexte : un tour passe dont le sidecar n'est que contenu +
@@ -11,12 +11,12 @@ HERMES_REPLAY_KEEP_INJECTIONS=1 restaure l'ancien comportement. Tests ajustes.
 Retouche: R20
 ---
  agent/turn_context.py                   | 32 ++++++++++++++++++++-
- tests/agent/test_api_content_sidecar.py | 38 +++++++++++++++++++++----
+ tests/agent/test_api_content_sidecar.py | 37 +++++++++++++++++++++----
  tests/agent/test_replay_cleanup.py      |  7 ++++-
- 3 files changed, 70 insertions(+), 7 deletions(-)
+ 3 files changed, 69 insertions(+), 7 deletions(-)
 
 diff --git a/agent/turn_context.py b/agent/turn_context.py
-index 27fe703a9b8..cda5407df38 100644
+index 70d47a6c2ec..c4461180522 100644
 --- a/agent/turn_context.py
 +++ b/agent/turn_context.py
 @@ -9,6 +9,7 @@ returns a ``TurnContext`` with only the locals the loop reads back.
@@ -27,7 +27,7 @@ index 27fe703a9b8..cda5407df38 100644
  import sys
  import threading
  import time
-@@ -103,6 +104,26 @@ def substitute_api_content(api_msg: Dict[str, Any]) -> Optional[str]:
+@@ -139,6 +140,26 @@ def substitute_api_content(api_msg: dict[str, Any]) -> Optional[str]:
      return sidecar
  
  
@@ -51,10 +51,10 @@ index 27fe703a9b8..cda5407df38 100644
 +    return bool(body) and len(tail) > len(body) and tail.startswith(body)
 +
 +
- def drop_stale_api_content(msg: Dict[str, Any]) -> None:
+ def drop_stale_api_content(msg: dict[str, Any]) -> None:
      """Drop the ``api_content`` sidecar from a message whose content was rewritten
      (replaying it would resend what the rewrite removed; cost is one cache miss)."""
-@@ -1104,7 +1125,16 @@ def build_api_messages(
+@@ -1302,7 +1323,16 @@ def build_api_messages(
              # Historical row: replay the exact bytes sent live so the prompt-cache
              # prefix stays byte-stable. User rows carry the injection sidecar; user
              # and assistant rows may carry a sanitize-divergence sidecar.
@@ -70,13 +70,13 @@ index 27fe703a9b8..cda5407df38 100644
 +            else:
 +                api_msg["content"] = _api_content
  
-         # Pass reasoning back to the API for ALL assistant messages so multi-turn
-         # reasoning context is preserved.
+         # Replay stored reasoning on every carrier the active route reads (and strip the
+         # rest): message_sanitization.reasoning_replay_route owns the decision.
 diff --git a/tests/agent/test_api_content_sidecar.py b/tests/agent/test_api_content_sidecar.py
-index 2f65df5c1be..66b94ef65ba 100644
+index 8c48a1c8a4d..c12a91e7dbb 100644
 --- a/tests/agent/test_api_content_sidecar.py
 +++ b/tests/agent/test_api_content_sidecar.py
-@@ -516,16 +516,17 @@ class TestWireInvariant:
+@@ -550,16 +550,17 @@ class TestWireInvariant:
          assert user_rows[0]["content"] == "hello please"
          assert user_rows[0]["api_content"] == sent_1
  
@@ -98,7 +98,7 @@ index 2f65df5c1be..66b94ef65ba 100644
  
          # ── Turn N+1: fresh agent, history reloaded from the store ──
          history = db.get_messages_as_conversation(sid)
-@@ -540,12 +541,39 @@ class TestWireInvariant:
+@@ -574,12 +575,38 @@ class TestWireInvariant:
          )
  
          replayed = _user_messages(_chat_requests(handler)[0])[0]
@@ -135,15 +135,14 @@ index 2f65df5c1be..66b94ef65ba 100644
 +
 +        replayed = _user_messages(_chat_requests(handler)[0])[0]
 +        assert replayed["content"] == "hello please\n\nPLUGIN-CTX"
-+
- 
- # ---------------------------------------------------------------------------
- # Review fixes: re-anchoring, MoA, in-place compaction backfill, override
+     def test_multimodal_turn_sends_persists_and_replays_context_part(self, wire_env):
+         """#71998: on a list-content (image) turn the ``pre_llm_call`` context reaches the
+         wire as a text part, the persisted row carries it, and a resumed turn N+1 replays
 diff --git a/tests/agent/test_replay_cleanup.py b/tests/agent/test_replay_cleanup.py
-index f97acaff9eb..4b4e5e945e5 100644
+index adb0a640b80..e9f8eb218df 100644
 --- a/tests/agent/test_replay_cleanup.py
 +++ b/tests/agent/test_replay_cleanup.py
-@@ -161,13 +161,18 @@ def test_send_wire_matches_replay_wire_after_db_round_trip(tmp_path):
+@@ -157,13 +157,18 @@ def test_send_wire_matches_replay_wire_after_db_round_trip(tmp_path):
      # What every resume surface feeds the model, with the sidecar bytes the send path replays.
      replay = [{**m, "content": m.get("api_content") or m.get("content")}
                for m in canonicalize_replay_history(persisted, now=now)]

@@ -1,0 +1,94 @@
+From 3fd997d87197d688a4b8e0afa8fd2eda9f415c3b Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Selecteur /model : noms affiches par model_catalog (libelles,
+ libelles_modeles)
+
+Retouche: R36
+---
+ gateway/slash_commands_model.py       |  6 ++++--
+ hermes_cli/providers.py               | 24 ++++++++++++++++++++++++
+ plugins/platforms/telegram/adapter.py |  5 ++++-
+ 3 files changed, 32 insertions(+), 3 deletions(-)
+
+diff --git a/gateway/slash_commands_model.py b/gateway/slash_commands_model.py
+index 101a4d7c5e5..831fe5a3b76 100644
+--- a/gateway/slash_commands_model.py
++++ b/gateway/slash_commands_model.py
+@@ -314,10 +314,12 @@ class GatewayModelCommandsMixin:
+         """Confirmation text with full metadata (display form shortens opaque Palantir IDs)."""
+         from gateway.run import _load_gateway_config
+         from hermes_cli.model_switch import format_model_for_display, resolve_display_context_length_async
++        from hermes_cli.providers import libelle_catalogue, nom_modele_affiche
+ 
+         lines = [
+-            t("gateway.model.switched", model=format_model_for_display(result.new_model)),
+-            t("gateway.model.provider_label", provider=result.provider_label or result.target_provider),
++            t("gateway.model.switched", model=nom_modele_affiche(format_model_for_display(result.new_model))),
++            t("gateway.model.provider_label", provider=libelle_catalogue(result.target_provider)
++              or result.provider_label or result.target_provider),
+         ]
+         # Provider-aware chain: Codex OAuth, Copilot and Nous caps win over the raw models.dev entry.
+         mi = result.model_info
+diff --git a/hermes_cli/providers.py b/hermes_cli/providers.py
+index fc4062c36e3..1802d7c3cf9 100644
+--- a/hermes_cli/providers.py
++++ b/hermes_cli/providers.py
+@@ -247,8 +247,32 @@ def _plugin_profile_pdef(name: str) -> Optional[ProviderDef]:
+                        auth_type=prof.auth_type or "api_key", source="plugin-profile")
+ 
+ 
++def _catalogue_affichage() -> dict:
++    try:
++        from hermes_cli.config import load_config_readonly
++        return load_config_readonly().get("model_catalog") or {}
++    except Exception:
++        return {}
++
++
++def libelle_catalogue(provider_id: str) -> str:
++    """Nom affiche fixe par ``model_catalog.libelles`` (slug -> nom), sinon chaine vide."""
++    slug = str(provider_id or "").strip().lower().removeprefix("custom:")
++    libelles = {str(k).strip().lower(): str(v) for k, v in (_catalogue_affichage().get("libelles") or {}).items()}
++    return libelles.get(slug, "")
++
++
++def nom_modele_affiche(model_id: str) -> str:
++    """Nom affiche fixe par ``model_catalog.libelles_modeles`` (id -> nom), sinon l'id."""
++    noms = _catalogue_affichage().get("libelles_modeles") or {}
++    court = str(model_id or "").split("/")[-1]
++    return str(noms.get(model_id) or noms.get(court) or model_id or "")
++
++
+ def get_label(provider_id: str) -> str:
+     """Human-readable display name: label override, else models.dev name, else the id."""
++    if libelle_catalogue(provider_id):
++        return libelle_catalogue(provider_id)
+     canonical = normalize_provider(provider_id)
+     if canonical in _LABEL_OVERRIDES:
+         return _LABEL_OVERRIDES[canonical]
+diff --git a/plugins/platforms/telegram/adapter.py b/plugins/platforms/telegram/adapter.py
+index b46f1a6f779..bcc3e679c5c 100644
+--- a/plugins/platforms/telegram/adapter.py
++++ b/plugins/platforms/telegram/adapter.py
+@@ -4549,8 +4549,10 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+         page_models, page_meta = self._format_choice_page(models, page, self._MODEL_PAGE_SIZE)
+         start = page_meta["start"]
+         buttons: list = []
++        from hermes_cli.providers import nom_modele_affiche
+         for i, model_id in enumerate(page_models):
+             short = model_id.split("/")[-1] if "/" in model_id else model_id
++            short = nom_modele_affiche(short)
+             if len(short) > 60:
+                 short = short[:57] + "..."
+             prix = self._prix_modele(provider_slug, model_id)
+@@ -4634,7 +4636,8 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+ 
+     @staticmethod
+     def _provider_list_text(current_model: str, provider_label: str, page_info: str, effort: str = "") -> str:
+-        model = f"`{current_model or t('platform.telegram.picker.unknown_model')}`"
++        from hermes_cli.providers import nom_modele_affiche
++        model = f"`{nom_modele_affiche(current_model) or t('platform.telegram.picker.unknown_model')}`"
+         # Effort de raisonnement en vigueur pour la session, pas le defaut global.
+         ligne_effort = f"Effort: `{effort}`\n" if effort else ""
+         return (f"⚙ *{t('platform.telegram.picker.title')}*\n\n{t('platform.telegram.picker.current_model', model=model)}\n"

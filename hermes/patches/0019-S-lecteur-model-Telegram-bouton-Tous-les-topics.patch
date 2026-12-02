@@ -1,0 +1,359 @@
+From f3cefff008ace806bde33bf0db19bd8069f163d1 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] =?UTF-8?q?S=C3=A9lecteur=20/model=20Telegram=20:=20bouton?=
+ =?UTF-8?q?=20=C2=AB=20Tous=20les=20topics=20=C2=BB?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Applique le modèle choisi comme --global, puis retire les overrides de modèle
+de toutes les sessions (mémoire, store, miroir disque sauvegardé en
+.bak-tous-topics), sauf les duels routeur-duel. Message réécrit avec le
+nombre de topics, ou l'erreur en clair.
+---
+ gateway/slash_commands_model.py               |  65 +++++++++
+ plugins/platforms/telegram/adapter.py         |  43 +++++-
+ plugins/platforms/telegram/telegram_effort.py |   3 +
+ tests/gateway/test_telegram_effort.py         | 128 ++++++++++++++++++
+ 4 files changed, 234 insertions(+), 5 deletions(-)
+
+diff --git a/gateway/slash_commands_model.py b/gateway/slash_commands_model.py
+index 55afc63f533..4376afda8c4 100644
+--- a/gateway/slash_commands_model.py
++++ b/gateway/slash_commands_model.py
+@@ -373,6 +373,61 @@ class GatewayModelCommandsMixin:
+         async with self._model_switch_lock():
+             return await self._commit_model_switch_locked(result, ctx, source=source, picker=picker)
+ 
++    # Providers dont l'override de topic est voulu a part (duels de modeles) : jamais balayes.
++    _PROVIDERS_EPARGNES_TOUS_TOPICS = ("routeur-duel",)
++
++    async def _retirer_overrides_tous_topics(self) -> tuple[int, int]:
++        """Retire l'override de modele de toutes les sessions, sauf les duels (routeur-duel).
++
++        Memoire, store et miroir disque (sauvegarde `.bak-tous-topics` avant ecriture).
++        Retourne ``(retires, epargnes)`` ; leve si le store refuse un retrait.
++        """
++        import shutil
++        from gateway.run import GatewayRunner
++        overrides = self._session_model_overrides
++        cles = list(dict(overrides).keys())
++        epargnes = 0
++        retires = 0
++        chemin = GatewayRunner._MODEL_OVERRIDE_PATH
++        with contextlib.suppress(OSError):
++            if chemin.exists():
++                shutil.copy2(chemin, chemin.with_name(chemin.name + ".bak-tous-topics"))
++        try:
++            for cle in cles:
++                ov = overrides.get(cle) or {}
++                if str(ov.get("provider") or "") in self._PROVIDERS_EPARGNES_TOUS_TOPICS:
++                    epargnes += 1
++                    continue
++                await self.async_session_store.set_model_override(cle, None)
++                overrides.pop(cle, None)
++                retires += 1
++                with contextlib.suppress(Exception):
++                    self._evict_cached_agent(cle)
++        finally:
++            self._save_model_overrides()
++        return retires, epargnes
++
++    async def _appliquer_modele_tous_topics(
++        self, ctx: _ModelSwitchContext, model_id: str, provider_slug: str, source
++    ) -> str:
++        """Bouton « Tous les topics » : comme ``--global``, puis balaie les overrides des autres topics."""
++        glob = dataclasses.replace(ctx, persist_global=True, one_turn=False, reasoning_effort="")
++        result, error = await self._perform_model_switch(glob, model_id, provider_slug, source)
++        if error is not None:
++            return error
++        await self._commit_model_switch(result, glob, source=source, picker=True)
++        try:
++            retires, epargnes = await self._retirer_overrides_tous_topics()
++        except Exception as exc:
++            logger.warning("Balayage des overrides de modele echoue: %s", exc)
++            return f"Erreur : defaut global ecrit, mais les autres topics n'ont pas tous ete mis a jour ({exc})."
++        # Le topic courant compte, meme sans override prealable (il suit maintenant le defaut).
++        n = max(retires, 1)
++        texte = f"Applique a {n} topic{'s' if n > 1 else ''} : {result.new_model}."
++        if epargnes:
++            texte += f" {epargnes} topic{'s' if epargnes > 1 else ''} de duel (routeur-duel) conserve{'s' if epargnes > 1 else ''}."
++        return texte
++
+     def _channel_override_for(self, source):
+         """This chat's ``channel_overrides`` entry (model/provider), or None."""
+         from gateway.run import _get_channel_override
+@@ -501,6 +556,16 @@ class GatewayModelCommandsMixin:
+                 with _profile_runtime_scope(profile_home):
+                     return await _picker_switch(model_id, provider_slug)
+ 
++            async def _tous_topics(model_id: str, provider_slug: str) -> str:
++                if profile_home is None:
++                    return await self._appliquer_modele_tous_topics(ctx, model_id, provider_slug, event.source)
++                from gateway.run import _profile_runtime_scope
++                with _profile_runtime_scope(profile_home):
++                    return await self._appliquer_modele_tous_topics(ctx, model_id, provider_slug, event.source)
++
++            # Lu par l'adaptateur Telegram pour afficher le bouton « Tous les topics ».
++            _on_model_selected.tous_topics = _tous_topics
++
+             if await self._send_model_picker(event, ctx.source, adapter, ctx.session_key, listing_kwargs, _on_model_selected):
+                 return None  # Picker sent — adapter handles the response
+ 
+diff --git a/plugins/platforms/telegram/adapter.py b/plugins/platforms/telegram/adapter.py
+index c802c8c6344..a8c667c087d 100644
+--- a/plugins/platforms/telegram/adapter.py
++++ b/plugins/platforms/telegram/adapter.py
+@@ -699,6 +699,8 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+         # getFile cap: 20MB on the public Bot API, 2GB on a local telegram-bot-api (base_url).
+         self._max_doc_bytes: int = 2 * 1024 * 1024 * 1024 if extra.get("base_url") else 20 * 1024 * 1024
+         self._model_picker_state: dict[str, dict] = {}  # per-chat interactive picker state
++        # Bouton « Tous les topics » : (chat_id, message_id) -> (fonction, modele, provider).
++        self._tous_topics_attente: dict[tuple[str, int], tuple[Any, str, str]] = {}
+         self._choice_picker_state: dict[str, dict] = {}
+         self._approval_state: dict[int, str] = {}  # message_id → session_key
+         self._slash_confirm_state: dict[str, str] = {}  # confirm_id → session_key
+@@ -4492,7 +4494,7 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+             pass
+         return "high"
+ 
+-    async def _proposer_effort(self, query, result_text: str, courant: Optional[str]) -> None:
++    async def _proposer_effort(self, query, result_text: str, courant: Optional[str], tous: bool = False) -> None:
+         """Enchaine sur le choix de l'effort, comme Claude Code apres /model.
+ 
+         Choisir un modele sans pouvoir regler son effort dans la foulee oblige a
+@@ -4500,8 +4502,10 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+         """
+         from plugins.platforms.telegram import telegram_effort as te
+         clavier = te.clavier_effort(
+-            str(courant or "").strip() or None, prefixe="me", prefixe_global="meg", retour=False)
++            str(courant or "").strip() or None, prefixe="me", prefixe_global="meg", retour=False, tous=tous)
+         suite = "\n\nEffort : touche un niveau (\u2713 = actuel). Colonne droite = defaut partout."
++        if tous:
++            suite += "\n\"Tous les topics\" applique ce modele partout (sauf les duels routeur-duel)."
+         try:
+             await query.edit_message_text(
+                 text=self.format_message(result_text + suite),
+@@ -4562,7 +4566,12 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+             await self._edit_result_text(query, result_text)
+         else:
+             # Etape suivante : l'effort, comme dans Claude Code apres /model.
+-            await self._proposer_effort(query, result_text, effort_courant)
++            tous_fn = getattr(callback, "tous_topics", None)
++            mid = getattr(getattr(query, "message", None), "message_id", None)
++            tous = tous_fn is not None and isinstance(mid, int)
++            if tous:
++                self._tous_topics_attente[(chat_id, mid)] = (tous_fn, model_id, provider_slug)
++            await self._proposer_effort(query, result_text, effort_courant, tous=tous)
+         await query.answer(text=_toast("platform.telegram.picker.switch_failed" if switch_failed else "platform.telegram.picker.switched"))
+         self._model_picker_state.pop(chat_id, None)
+ 
+@@ -4758,7 +4767,8 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+                 return
+         # Boutons d'effort proposes apres /model. Ces handlers prennent (query, data).
+         for prefixes, handler in (
+-            (("me:", "meg:"), self._handle_effort_callback),):
++            (("me:", "meg:"), self._handle_effort_callback),
++            (("mt:",), self._handle_tous_topics_callback),):
+             if data.startswith(prefixes):
+                 if await self._callback_authorized(query, cb, _unauthorized()):
+                     await handler(query, data)
+@@ -6612,6 +6622,10 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+             return
+         await self.handle_message(event)
+ 
++    def _tous_topics_actif(self, query) -> bool:
++        msg = getattr(query, "message", None)
++        return msg is not None and (str(msg.chat_id), msg.message_id) in self._tous_topics_attente
++
+     async def _appliquer_effort(self, query, idx: int, global_: bool, prefixe: str, prefixe_global: str, retour: bool) -> None:
+         """Applique un niveau d'effort choisi par bouton, puis coche ce niveau.
+ 
+@@ -6628,9 +6642,28 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+         await self._menu_apply_command(query, cmd)
+         with contextlib.suppress(Exception):
+             await query.edit_message_reply_markup(
+-                reply_markup=te.clavier_effort(niveau, prefixe=prefixe, prefixe_global=prefixe_global, retour=retour)
++                reply_markup=te.clavier_effort(
++                    niveau, prefixe=prefixe, prefixe_global=prefixe_global, retour=retour,
++                    tous=self._tous_topics_actif(query))
+             )
+ 
++    async def _handle_tous_topics_callback(self, query, data: str) -> None:
++        """Bouton « Tous les topics » (``mt:``) : modele global + retrait des overrides des topics."""
++        msg = getattr(query, "message", None)
++        if msg is None:
++            await query.answer(text="Contexte indisponible."); return
++        attente = self._tous_topics_attente.pop((str(msg.chat_id), msg.message_id), None)
++        if attente is None:
++            await query.answer(text="Expire : relance /model."); return
++        fn, model_id, provider_slug = attente
++        await query.answer(text="Application en cours...")
++        try:
++            texte = await fn(model_id, provider_slug)
++        except Exception as exc:
++            logger.error("Tous les topics: echec: %s", exc)
++            texte = f"Erreur : {exc}"
++        await self._edit_result_text(query, texte)
++
+     async def _handle_effort_callback(self, query, data: str) -> None:
+         """Boutons d'effort affiches apres le choix d'un modele (``me:``/``meg:``)."""
+         try:
+diff --git a/plugins/platforms/telegram/telegram_effort.py b/plugins/platforms/telegram/telegram_effort.py
+index acdf71dd847..44049c577df 100644
+--- a/plugins/platforms/telegram/telegram_effort.py
++++ b/plugins/platforms/telegram/telegram_effort.py
+@@ -27,6 +27,7 @@ def clavier_effort(
+     prefixe: str = "me",
+     prefixe_global: str = "meg",
+     retour: bool = False,
++    tous: bool = False,
+ ) -> InlineKeyboardMarkup:
+     # Deux colonnes : a gauche pour la session, a droite pour figer le defaut
+     # global, sans rien taper. Le niveau courant est coche, comme le fournisseur
+@@ -39,6 +40,8 @@ def clavier_effort(
+             InlineKeyboardButton(label, callback_data=f"{prefixe}:{i}"),
+             InlineKeyboardButton("epingler", callback_data=f"{prefixe_global}:{i}"),
+         ])
++    if tous:
++        rows.append([InlineKeyboardButton("Tous les topics", callback_data="mt:0")])
+     if retour:
+         rows.append([InlineKeyboardButton("< Retour", callback_data="menu:root")])
+     return InlineKeyboardMarkup(rows)
+diff --git a/tests/gateway/test_telegram_effort.py b/tests/gateway/test_telegram_effort.py
+index b698cea3934..f19c7301aea 100644
+--- a/tests/gateway/test_telegram_effort.py
++++ b/tests/gateway/test_telegram_effort.py
+@@ -45,3 +45,131 @@ def test_effort_buttons_keep_callback_indices_and_selected_state(prefix, global_
+             assert row[0].callback_data == f"{prefix}:{index}"
+             assert row[1].callback_data == f"{global_prefix}:{index}"
+             assert row[0].text.startswith("✓") == (index == selected)
++
++
++# --- Bouton « Tous les topics » ------------------------------------------------
++
++import json
++from types import SimpleNamespace
++from unittest.mock import AsyncMock, MagicMock
++
++from gateway.config import PlatformConfig
++from plugins.platforms.telegram.adapter import TelegramAdapter
++
++
++def test_bouton_tous_topics_ajoute_une_ligne_sans_decaler_les_indices(monkeypatch):
++    import plugins.platforms.telegram.telegram_effort as te
++    # telegram peut etre factice sous test : on capture les rangees construites.
++    monkeypatch.setattr(te, "InlineKeyboardButton", lambda text, callback_data: SimpleNamespace(
++        text=text, callback_data=callback_data))
++    monkeypatch.setattr(te, "InlineKeyboardMarkup", lambda rows: SimpleNamespace(inline_keyboard=rows))
++    sans = te.clavier_effort("high").inline_keyboard
++    avec = te.clavier_effort("high", tous=True).inline_keyboard
++    assert len(avec) == len(sans) + 1
++    assert avec[len(EFFORTS)][0].callback_data == "mt:0"
++    assert [r[0].callback_data for r in avec[: len(EFFORTS)]] == [r[0].callback_data for r in sans]
++    assert all(b.callback_data != "mt:0" for r in sans for b in r)
++
++
++class _Store:
++    def __init__(self, ko=()):
++        self.appels, self.ko = [], set(ko)
++
++    async def set_model_override(self, cle, valeur):
++        if cle in self.ko:
++            raise RuntimeError("store ko")
++        self.appels.append((cle, valeur))
++
++
++def _ov(provider, model="m"):
++    return {"model": model, "provider": provider, "api_key": "k", "base_url": "", "api_mode": ""}
++
++
++def _runner_overrides(tmp_path, monkeypatch, overrides, store):
++    chemin = tmp_path / "gateway_model_overrides.json"
++    chemin.write_text(json.dumps(overrides), encoding="utf-8")
++    monkeypatch.setattr(gateway_run.GatewayRunner, "_MODEL_OVERRIDE_PATH", chemin)
++    runner = _make_runner()
++    runner._session_model_overrides = dict(overrides)
++    monkeypatch.setattr(gateway_run.GatewayRunner, "async_session_store", store, raising=False)
++    runner._evict_cached_agent = MagicMock()
++    return runner, chemin
++
++
++@pytest.mark.asyncio
++async def test_balayage_retire_tout_sauf_routeur_pyrit(tmp_path, monkeypatch):
++    base = {"a": _ov("anthropic"), "b": _ov("openrouter"), "duel": _ov("routeur-duel"), "c": _ov("routeur")}
++    store = _Store()
++    runner, chemin = _runner_overrides(tmp_path, monkeypatch, base, store)
++    retires, epargnes = await runner._retirer_overrides_tous_topics()
++    assert (retires, epargnes) == (3, 1)
++    assert set(runner._session_model_overrides) == {"duel"}
++    assert {c for c, v in store.appels} == {"a", "b", "c"} and all(v is None for _, v in store.appels)
++    assert set(json.loads(chemin.read_text())) == {"duel"}
++    sauvegarde = chemin.with_name(chemin.name + ".bak-tous-topics")
++    assert set(json.loads(sauvegarde.read_text())) == set(base)
++
++
++@pytest.mark.asyncio
++async def test_balayage_echec_du_store_laisse_memoire_et_disque_en_accord(tmp_path, monkeypatch):
++    base = {"a": _ov("anthropic"), "b": _ov("openrouter")}
++    runner, chemin = _runner_overrides(tmp_path, monkeypatch, base, _Store(ko={"b"}))
++    with pytest.raises(RuntimeError):
++        await runner._retirer_overrides_tous_topics()
++    assert set(runner._session_model_overrides) == {"b"}
++    assert set(json.loads(chemin.read_text())) == {"b"}
++
++
++def _adapter():
++    a = TelegramAdapter(PlatformConfig(enabled=True, token="test-token"))
++    a._bot = AsyncMock()
++    a._app = MagicMock()
++    return a
++
++
++def _query(chat=7, msg_id=42):
++    q = AsyncMock()
++    q.message = SimpleNamespace(chat_id=chat, message_id=msg_id)
++    return q
++
++
++@pytest.mark.asyncio
++async def test_tap_tous_topics_reecrit_le_message_avec_le_resultat():
++    a = _adapter()
++    fn = AsyncMock(return_value="Applique a 12 topics : m.")
++    a._tous_topics_attente[("7", 42)] = (fn, "m", "anthropic")
++    q = _query()
++    await a._handle_tous_topics_callback(q, "mt:0")
++    fn.assert_awaited_once_with("m", "anthropic")
++    assert "Applique a 12 topics" in q.edit_message_text.await_args.kwargs["text"]
++    assert ("7", 42) not in a._tous_topics_attente
++
++
++@pytest.mark.asyncio
++async def test_tap_tous_topics_erreur_en_clair_et_expiration():
++    a = _adapter()
++    a._tous_topics_attente[("7", 42)] = (AsyncMock(side_effect=RuntimeError("boum")), "m", "p")
++    q = _query()
++    await a._handle_tous_topics_callback(q, "mt:0")
++    assert "Erreur" in q.edit_message_text.await_args.kwargs["text"]
++    q2 = _query()
++    await a._handle_tous_topics_callback(q2, "mt:0")
++    q2.edit_message_text.assert_not_awaited()
++    assert "Expire" in q2.answer.await_args.kwargs["text"]
++
++
++@pytest.mark.asyncio
++async def test_application_tous_topics_ecrit_le_global_puis_compte_les_topics(tmp_path, monkeypatch):
++    from gateway.slash_commands_model import _ModelSwitchContext
++    runner = _make_runner()
++    ctx = _ModelSwitchContext(session_key="k", source=None, config_path=None, persist_global=False)
++    resultat = SimpleNamespace(new_model="claude-opus-5-5")
++    runner._perform_model_switch = AsyncMock(return_value=(resultat, None))
++    runner._commit_model_switch = AsyncMock(return_value="ok")
++    runner._retirer_overrides_tous_topics = AsyncMock(return_value=(13, 2))
++    texte = await runner._appliquer_modele_tous_topics(ctx, "opus", "anthropic", None)
++    assert runner._commit_model_switch.await_args.args[1].persist_global is True
++    assert ctx.persist_global is False  # contexte d'origine intact
++    assert "13 topics" in texte and "2 topics de duel" in texte
++    runner._retirer_overrides_tous_topics = AsyncMock(side_effect=RuntimeError("disque"))
++    assert "Erreur" in await runner._appliquer_modele_tous_topics(ctx, "opus", "anthropic", None)

@@ -1,4 +1,4 @@
-From 50d31216fee15ca9065118aacb539fdd695dbf2d Mon Sep 17 00:00:00 2001
+From be014145454f5c1c27c7ab9cd9a6f8b8d747ec3b Mon Sep 17 00:00:00 2001
 From: hermes-kit <noreply@hermes-kit.invalid>
 Date: Mon, 1 Jan 2024 00:00:00 +0000
 Subject: [PATCH] Voix : reponse decoupee en bulles TTS, pause anti-flood et
@@ -21,7 +21,7 @@ Retouche: R07
  create mode 100644 gateway/voice_delivery.py
 
 diff --git a/cron/scheduler_delivery.py b/cron/scheduler_delivery.py
-index 90c02b331c0..e7be279cb5a 100644
+index 715f088cd46..8f4cadc8475 100644
 --- a/cron/scheduler_delivery.py
 +++ b/cron/scheduler_delivery.py
 @@ -12,6 +12,7 @@ import asyncio
@@ -32,7 +32,7 @@ index 90c02b331c0..e7be279cb5a 100644
  import logging
  import os
  import shutil
-@@ -1676,6 +1677,48 @@ def _unresolved_delivery_outcome(job: dict, for_failure: bool) -> Optional[str]:
+@@ -1970,6 +1971,48 @@ def _unresolved_delivery_outcome(job: dict, for_failure: bool) -> Optional[str]:
      return msg
  
  
@@ -81,15 +81,15 @@ index 90c02b331c0..e7be279cb5a 100644
  def _deliver_result(
      job: dict, content: str, adapters=None, loop=None, *, for_failure: bool = False
  ) -> Optional[str]:
-@@ -1768,6 +1811,7 @@ def _deliver_result(
-         return msg
+@@ -2076,6 +2119,7 @@ def _deliver_result(
  
      delivery_errors = []
+     suppressed_targets = 0  # local: `job` is snapshotted into durable deferred records mid-loop
 +    generated_voice_files: list = []
      for target in targets:
-         # Bot Chat owns admission; never concurrently resume a live owner's transcript.
-         if target["platform"] == BOT_CHAT_PLATFORM:
-@@ -1787,15 +1831,25 @@ def _deliver_result(
+         # A failure notice for a platform that hides warning notifications is a suppressed
+         # disposition, not a send; requested (non-failure) results are never gated.
+@@ -2103,15 +2147,25 @@ def _deliver_result(
              mirror_enabled=mirror_enabled, mirror_text=mirror_text, delivery_errors=delivery_errors)
          if t is None:
              continue
@@ -115,13 +115,13 @@ index 90c02b331c0..e7be279cb5a 100644
 +        from gateway.voice_delivery import cleanup_voice_chunks
 +        cleanup_voice_chunks(generated_voice_files)
  
-     # Filter-time drops apply to every target; report them once.
-     delivery_errors.extend(policy_drop_errors)
+     # Filter-time drops apply to every target; report them once. A run whose every target was
+     # suppressed sent nothing, so there is no drop to report.
 diff --git a/gateway/run_voice.py b/gateway/run_voice.py
-index a5b993243a0..d5e7b3ff79f 100644
+index 3b3242d8b34..7d75cc1264d 100644
 --- a/gateway/run_voice.py
 +++ b/gateway/run_voice.py
-@@ -367,6 +367,14 @@ class GatewayVoiceMixin:
+@@ -451,6 +451,14 @@ class GatewayVoiceMixin:
          # adapters (Telegram "important" mode) deliver it. Clone: shared w/ typing-indicator state.
          thread_meta = dict(self._thread_metadata_for_source(event.source, reply_anchor) or {})
          thread_meta["notify"] = True
@@ -140,7 +140,7 @@ index a5b993243a0..d5e7b3ff79f 100644
                               metadata=thread_meta)
 diff --git a/gateway/voice_delivery.py b/gateway/voice_delivery.py
 new file mode 100644
-index 00000000000..a4ac6101078
+index 00000000000..68922a8a321
 --- /dev/null
 +++ b/gateway/voice_delivery.py
 @@ -0,0 +1,225 @@
@@ -201,9 +201,9 @@ index 00000000000..a4ac6101078
 +    return max(500, int(max_len * _CHUNK_SAFETY_RATIO))
 +
 +
-+def _hard_split(text: str, max_len: int) -> List[str]:
++def _hard_split(text: str, max_len: int) -> list[str]:
 +    """Last-resort splitter for a single run of text with no usable boundary."""
-+    out: List[str] = []
++    out: list[str] = []
 +    remaining = text
 +    while len(remaining) > max_len:
 +        window = remaining[:max_len]
@@ -217,7 +217,7 @@ index 00000000000..a4ac6101078
 +    return out
 +
 +
-+def split_text_for_tts(text: str, max_len: int) -> List[str]:
++def split_text_for_tts(text: str, max_len: int) -> list[str]:
 +    """Split *text* into speakable chunks of at most *max_len* characters.
 +
 +    Boundaries are preferred in this order: blank line, sentence end, word.
@@ -230,7 +230,7 @@ index 00000000000..a4ac6101078
 +        return [text]
 +
 +    # Break into the smallest units we are willing to keep whole.
-+    units: List[str] = []
++    units: list[str] = []
 +    for para in re.split(r"\n\s*\n", text):
 +        para = para.strip()
 +        if not para:
@@ -248,7 +248,7 @@ index 00000000000..a4ac6101078
 +                units.extend(_hard_split(sentence, max_len))
 +
 +    # Greedily repack units into chunks.
-+    chunks: List[str] = []
++    chunks: list[str] = []
 +    current = ""
 +    for unit in units:
 +        candidate = f"{current}\n\n{unit}" if current else unit
@@ -268,7 +268,7 @@ index 00000000000..a4ac6101078
 +    platform: Optional[str] = None,
 +    max_chunks: int = MAX_VOICE_CHUNKS,
 +    prefix: str = "tts_reply",
-+) -> List[str]:
++) -> list[str]:
 +    """Render *text* to a list of audio file paths (one per chunk).
 +
 +    *platform* (e.g. ``"telegram"``) is published as the session platform for
@@ -311,7 +311,7 @@ index 00000000000..a4ac6101078
 +
 +    out_dir = os.path.join(tempfile.gettempdir(), "hermes_voice")
 +    os.makedirs(out_dir, exist_ok=True)
-+    paths: List[str] = []
++    paths: list[str] = []
 +    try:
 +        for index, chunk in enumerate(chunks, start=1):
 +            # .mp3 extension so edge-tts' conversion to opus works correctly;
@@ -370,10 +370,10 @@ index 00000000000..a4ac6101078
 +        except OSError:
 +            pass
 diff --git a/plugins/platforms/telegram/adapter.py b/plugins/platforms/telegram/adapter.py
-index d81cd696f92..5df81ba8800 100644
+index 54b6eb8f70d..f63cff316ca 100644
 --- a/plugins/platforms/telegram/adapter.py
 +++ b/plugins/platforms/telegram/adapter.py
-@@ -4797,10 +4797,61 @@ class TelegramAdapter(BasePlatformAdapter):
+@@ -5206,10 +5206,61 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
                          chat_id=chat_id, file_path=audio_path, caption=caption, reply_to=reply_to, metadata=metadata)
              return SendResult(success=True, message_id=str(msg.message_id))
          except Exception as e:
@@ -392,7 +392,7 @@ index d81cd696f92..5df81ba8800 100644
 +                        "[%s] Telegram flood control sur la voix, attente %.1fs puis reprise", self.name, wait)
 +                    await asyncio.sleep(wait + 1.0)
 +                    try:
-+                        with open(audio_path, "rb") as audio_file:
++                        with open(audio_path, "rb") as audio_file:  # noqa: ASYNC230 -- file handle is streamed to the upload; a local open() is non-blocking in practice
 +                            ext = os.path.splitext(audio_path)[1].lower()
 +                            _retry_thread = self._message_thread_id_for_send(self._metadata_thread_id(metadata))
 +                            _envoi = self._bot.send_voice if ext in (".ogg", ".opus") else self._bot.send_audio
@@ -414,7 +414,7 @@ index d81cd696f92..5df81ba8800 100644
 +                        self.name, _redact_telegram_error_text(e), _pause)
 +                    await asyncio.sleep(_pause)
 +                    try:
-+                        with open(audio_path, "rb") as audio_file:
++                        with open(audio_path, "rb") as audio_file:  # noqa: ASYNC230 -- file handle is streamed to the upload; a local open() is non-blocking in practice
 +                            ext = os.path.splitext(audio_path)[1].lower()
 +                            _retry_thread = self._message_thread_id_for_send(self._metadata_thread_id(metadata))
 +                            _envoi = self._bot.send_voice if ext in (".ogg", ".opus") else self._bot.send_audio

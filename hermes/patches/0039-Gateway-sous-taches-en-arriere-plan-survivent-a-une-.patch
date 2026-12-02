@@ -1,0 +1,622 @@
+From b056e8347e99b4aec85e1b5419029d46293dafa3 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Gateway : sous-taches en arriere-plan survivent a une relance
+
+A l'arret pour relance, keep_for_relance garde les delegations au lieu de les interrompre.
+Au demarrage, les lignes d'un proprietaire mort sont reclamees et leur resultat relu au proxy
+(/orphelins/resultat, 12 essais sur 404), puis livre a la session d'origine.
+Inclut les garde-fous relance-bouton du 27/11 (run_shutdown.py).
+---
+ gateway/run_shutdown.py                       |  70 +++++-
+ .../test_async_delegation_relance_orphans.py  | 191 +++++++++++++++++
+ tools/async_delegation.py                     | 200 ++++++++++++++----
+ 3 files changed, 415 insertions(+), 46 deletions(-)
+ create mode 100644 tests/tools/test_async_delegation_relance_orphans.py
+
+diff --git a/gateway/run_shutdown.py b/gateway/run_shutdown.py
+index 41bc3563e29..ae13e4adee9 100644
+--- a/gateway/run_shutdown.py
++++ b/gateway/run_shutdown.py
+@@ -34,6 +34,32 @@ from gateway.shutdown_watchdog import arm_shutdown_watchdog, resolve_shutdown_wa
+ # Log-record parity with the origin module.
+ logger = logging.getLogger("gateway.run")
+ 
++# Garde-fous de relance (USER, 27/11) : le plugin relance-bouton branche RELANCE_HOOK(evenement, **info).
++# Sans plugin, comportement d'origine. Avec : relance seulement apres le bouton « Relancer »,
++# bouton « Annuler » pendant l'attente, abandon (pas de coupure) si les tours ne finissent pas.
++RELANCE_HOOK = None
++RELANCE_ETAT = {"accord": 0.0, "annuler": False, "demande": 0.0}
++
++
++def _relance_signal(evenement: str, **info) -> None:
++    if RELANCE_HOOK is not None:
++        try:
++            RELANCE_HOOK(evenement, **info)
++        except Exception:
++            logger.warning("relance-bouton : signal %s non envoye", evenement, exc_info=True)
++
++
++def _relance_en_cours(runner) -> bool:
++    """True when this stop will be followed by a fresh gateway: restart requested (/restart, reload),
++    unplanned SIGTERM (``systemctl restart``; systemd revives it) or a fresh ``hermes-relance`` marker."""
++    if any(getattr(runner, flag, False) is True for flag in ("_restart_requested", "_signal_initiated_shutdown")):
++        return True
++    from hermes_constants import get_hermes_home
++    try:
++        return time.time() - (get_hermes_home() / "cache" / "relance-en-cours").stat().st_mtime < 600
++    except OSError:
++        return False
++
+ 
+ def _exit_with_failure_verdict(runner) -> bool:
+     """True (after logging the reason) when the runner asked for a failure exit."""
+@@ -1672,7 +1698,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
+             units.extend({"kind": kind, "pid": os.getpid()} for _ in range(count))
+         return units
+ 
+-    async def _await_active_work_before_restart(self) -> bool:
++    async def _await_active_work_before_restart(self) -> bool | None:
+         """Wait for in-flight work before ``stop()`` so the requesting turn isn't force-interrupted.
+ 
+         Wedged turns are excluded (restart is their remedy). True when drained to zero, False when the
+@@ -1708,6 +1734,13 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
+         last_status_at = 0.0
+         while self._awaitable_work_count() > 0:
+             now = loop.time()
++            if RELANCE_HOOK is not None and RELANCE_ETAT["annuler"]:
++                logger.warning("Restart cancelled by USER (relance-bouton) with %d still active", self._active_work_count())
++                return None
++            if now >= deadline and RELANCE_HOOK is not None:
++                logger.warning("Restart abandoned after %.0fs: %d still active, not interrupted (relance-bouton)",
++                               timeout, self._active_work_count())
++                return None
+             if now >= deadline:
+                 logger.warning(
+                     "Restart after-turn wait timed out after %.0fs with %d "
+@@ -1741,6 +1774,15 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
+     def request_restart(self, *, detached: bool = False, via_service: bool = False) -> bool:
+         if self._restart_task_started:
+             return False
++        if RELANCE_HOOK is not None:
++            if time.time() - RELANCE_ETAT["accord"] > 300:
++                if time.time() - RELANCE_ETAT["demande"] > 600:  # une seule question par 10 min
++                    RELANCE_ETAT["demande"] = time.time()
++                    _relance_signal("demande", actifs=self._active_work_count())
++                logger.info("Restart requested: waiting for USER's confirmation button (relance-bouton)")
++                return False
++            RELANCE_ETAT.update(accord=0.0, annuler=False, demande=0.0)
++            _relance_signal("attente", actifs=self._active_work_count())
+         self._restart_requested = True
+         self._restart_detached = detached
+         self._restart_via_service = via_service
+@@ -1752,7 +1794,14 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
+         self._mark_api_runs_shutdown_requested()
+ 
+         async def _run_restart() -> None:
+-            await self._await_active_work_before_restart()
++            fini = await self._await_active_work_before_restart()
++            if fini is None:  # annule ou abandonne : on reprend le service, rien n'est coupe
++                annule = RELANCE_ETAT["annuler"]
++                RELANCE_ETAT["annuler"] = False
++                self._draining = self._restart_requested = self._restart_task_started = False
++                self._scale_to_zero_status("running", "restart abort: status mark failed")
++                _relance_signal("annulee" if annule else "abandon", actifs=self._active_work_count())
++                return
+             # Detached helper only AFTER the after-turn wait, or its drain_timeout+5 deadline fires mid-turn.
+             if detached:
+                 with _log_suppressed(logging.ERROR, "Failed to launch detached gateway restart helper: %s"):
+@@ -1807,7 +1856,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
+             return None
+ 
+     @staticmethod
+-    def _stop_kill_tool_subprocesses(phase: str) -> list:
++    def _stop_kill_tool_subprocesses(phase: str, keep_delegations: bool = False) -> list:
+         """Kill tool subprocesses + terminal envs + browsers; returns cron job IDs marked interrupted.
+ 
+         Called twice: after a drain timeout (reclaim children before systemd SIGKILLs) and as a final
+@@ -1848,6 +1897,12 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
+             return _interrupted
+ 
+         def _interrupt_delegations() -> None:
++            if keep_delegations:
++                # Relance : rows stay 'running'; the next gateway collects each child's result from the proxy orphan.
++                from tools.async_delegation import keep_for_relance
++                _count_step("Shutdown (%s): relance, %d background delegation(s) left running for recovery",
++                            keep_for_relance)
++                return
+             from tools.async_delegation import interrupt_all as _interrupt_async
+             _count_step(
+                 "Shutdown (%s): interrupted %d background delegation(s)",
+@@ -1870,7 +1925,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
+         return _marked_cron_jobs
+ 
+     @staticmethod
+-    async def _stop_kill_tool_subprocesses_off_loop(phase: str) -> list:
++    async def _stop_kill_tool_subprocesses_off_loop(phase: str, keep_delegations: bool = False) -> list:
+         """Run _stop_kill_tool_subprocesses in a worker thread; returns cron job IDs marked interrupted.
+ 
+         ``kill_all`` fans out into per-target ``kill_process`` calls that do blocking work
+@@ -1884,7 +1939,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
+         watchdog remains the hard backstop.
+         """
+         return await asyncio.to_thread(
+-            GatewayShutdownMixin._stop_kill_tool_subprocesses, phase
++            GatewayShutdownMixin._stop_kill_tool_subprocesses, phase, keep_delegations
+         )
+ 
+     async def _stop_begin_teardown(self, ctx: GatewayShutdownMixin._StopContext) -> None:
+@@ -1998,7 +2053,8 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
+             logger.debug("Re-signaled interrupt for work still live at settle-window exit")
+         # Kill tool subprocesses NOW: deferring past adapter/DB teardown risks the systemd cgroup SIGKILL.
+         # Off-loop: the sweep does blocking kills that must not monopolize the event loop (#116327).
+-        _interrupted_cron_jobs = await GatewayRunner._stop_kill_tool_subprocesses_off_loop("post-interrupt")
++        _interrupted_cron_jobs = await GatewayRunner._stop_kill_tool_subprocesses_off_loop(
++            "post-interrupt", _relance_en_cours(self))
+         logger.info("Shutdown phase: post-interrupt tool kill done at +%.2fs", ctx.elapsed())
+         # Last window with the transport up (the cron worker's own notice arrives after teardown).
+         with _log_suppressed(logging.DEBUG, "Cron interrupt notification failed: %s"):
+@@ -2079,7 +2135,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin):
+         self._shutdown_event.set()
+         # Global catch-all subprocess kill (safe to repeat) for the graceful path and late respawns.
+         # Off-loop: same blocking sweep as the post-interrupt kill (#116327).
+-        await GatewayRunner._stop_kill_tool_subprocesses_off_loop("final-cleanup")
++        await GatewayRunner._stop_kill_tool_subprocesses_off_loop("final-cleanup", _relance_en_cours(self))
+         logger.info("Shutdown phase: final-cleanup tool kill done at +%.2fs", ctx.elapsed())
+         # Reap the auxiliary-client cache: clients bound to dead worker-thread loops leak httpx transports.
+         def _reap_aux_clients() -> None:
+diff --git a/tests/tools/test_async_delegation_relance_orphans.py b/tests/tools/test_async_delegation_relance_orphans.py
+new file mode 100644
+index 00000000000..19b4fcf575a
+--- /dev/null
++++ b/tests/tools/test_async_delegation_relance_orphans.py
+@@ -0,0 +1,191 @@
++"""Relance recovery: a unit left 'running' by a gateway relance collects its children's results from the
++claude-proxy orphans (``POST /orphelins/resultat``) instead of being classified unknown."""
++
++import json
++import sqlite3
++import subprocess
++import sys
++import threading
++import time
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++from types import SimpleNamespace
++
++import pytest
++
++from hermes_constants import reset_hermes_home_override, set_hermes_home_override
++from tools import async_delegation as ad
++from tools.process_registry import process_registry
++
++
++@pytest.fixture(autouse=True)
++def _clean(tmp_path):
++    ad._reset_for_tests()
++    token = set_hermes_home_override(str(tmp_path))
++    while not process_registry.completion_queue.empty():
++        process_registry.completion_queue.get_nowait()
++    yield tmp_path
++    reset_hermes_home_override(token)
++    ad._reset_for_tests()
++
++
++@pytest.fixture
++def proxy(monkeypatch):
++    """Fake claude-proxy: ``answers[goal]`` is a list of (code, body) replayed in order; requests are logged."""
++    state = SimpleNamespace(answers={}, requests=[], gate=threading.Event())
++    state.gate.set()
++
++    class Handler(BaseHTTPRequestHandler):
++        def do_POST(self):
++            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
++            state.requests.append(body)
++            state.gate.wait(10)
++            seq = state.answers.get(body["texte"]) or [(404, {})]
++            code, payload = seq.pop(0) if len(seq) > 1 else seq[0]
++            data = json.dumps(payload).encode()
++            self.send_response(code)
++            self.send_header("Content-Length", str(len(data)))
++            self.end_headers()
++            self.wfile.write(data)
++
++        def log_message(self, *a):
++            pass
++
++    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
++    threading.Thread(target=server.serve_forever, daemon=True).start()
++    monkeypatch.setattr(ad, "_ORPHAN_PROXY_URL", f"http://127.0.0.1:{server.server_port}/orphelins/resultat")
++    monkeypatch.setattr(ad, "_ORPHAN_404_PAUSE_S", 0.0)
++    monkeypatch.setattr(ad, "_ORPHAN_404_RETRIES", 2)
++    yield state
++    state.gate.set()
++    server.shutdown()
++
++
++def _dead_pid() -> int:
++    p = subprocess.Popen([sys.executable, "-c", "pass"])
++    p.wait()
++    return p.pid
++
++
++def _abandoned_unit(home, goals, *, relance=True) -> str:
++    """A batch row as a relance leaves it: 'running', flagged, owner dead."""
++    did = ad._new_delegation_id()
++    ad._persist_dispatch({"delegation_id": did, "goal": goals[0], "goals": goals, "context": None, "role": "leaf",
++                          "model": "claude-opus-5-5@ami", "is_batch": True, "session_key": "bot-chat",
++                          "parent_session_id": "parent", "dispatched_at": time.time()})
++    conn = sqlite3.connect(home / "state.db")
++    task = json.loads(conn.execute("SELECT task_json FROM async_delegations WHERE delegation_id=?", (did,)).fetchone()[0])
++    if relance:
++        task["relance"] = time.time()
++    conn.execute("UPDATE async_delegations SET owner_pid=?, owner_started_at=NULL, task_json=? WHERE delegation_id=?",
++                 (_dead_pid(), json.dumps(task), did))
++    conn.commit()
++    conn.close()
++    return did
++
++
++def _event_for(did, timeout=10.0):
++    deadline = time.monotonic() + timeout
++    while time.monotonic() < deadline:
++        if not process_registry.completion_queue.empty():
++            evt = process_registry.completion_queue.get_nowait()
++            if evt.get("delegation_id") == did:
++                return evt
++            continue
++        time.sleep(0.02)
++    return None
++
++
++def _state(home, did) -> str:
++    conn = sqlite3.connect(home / "state.db")
++    try:
++        return conn.execute("SELECT state FROM async_delegations WHERE delegation_id=?", (did,)).fetchone()[0]
++    finally:
++        conn.close()
++
++
++def test_found_orphans_become_a_completed_batch_completion(_clean, proxy):
++    did = _abandoned_unit(_clean, ["goal A", "goal B"])
++    proxy.answers = {"goal A": [(200, {"etat": "run", "texte": ""}), (200, {"etat": "fini", "texte": "texte A"})],
++                     "goal B": [(200, {"etat": "fini", "texte": "texte B"})]}
++    ad.recover_abandoned_delegations()
++    evt = _event_for(did)
++    assert evt is not None and evt["status"] == "completed" and evt["restored"] is True
++    assert [(r["task_index"], r["status"], r["summary"]) for r in evt["results"]] == [
++        (0, "completed", "texte A"), (1, "completed", "texte B")]
++    assert [r["texte"] for r in proxy.requests] == ["goal A", "goal A", "goal B"]
++    assert _state(_clean, did) == "completed"
++
++
++def test_mixed_batch_keeps_unknown_for_children_the_proxy_does_not_know(_clean, proxy):
++    did = _abandoned_unit(_clean, ["goal A", "goal B"])
++    proxy.answers = {"goal A": [(200, {"etat": "fini", "texte": "texte A"})]}
++    ad.recover_abandoned_delegations()
++    evt = _event_for(did)
++    assert evt["status"] == "completed"
++    assert [r["status"] for r in evt["results"]] == ["completed", "unknown"]
++
++
++def test_404_then_orphan_registered_is_collected(_clean, proxy):
++    did = _abandoned_unit(_clean, ["goal A"])
++    proxy.answers = {"goal A": [(404, {}), (200, {"etat": "fini", "texte": "texte A"})]}
++    ad.recover_abandoned_delegations()
++    assert _event_for(did)["status"] == "completed" and _state(_clean, did) == "completed"
++
++
++def test_404_keeps_the_unknown_classification(_clean, proxy):
++    did = _abandoned_unit(_clean, ["goal A"])
++    ad.recover_abandoned_delegations()
++    evt = _event_for(did)
++    assert evt["status"] == "unknown" and "outcome unknown" in evt["error"]
++    assert _state(_clean, did) == "unknown"
++
++
++def test_unreachable_proxy_keeps_the_unknown_classification(_clean, monkeypatch):
++    monkeypatch.setattr(ad, "_ORPHAN_PROXY_URL", "http://127.0.0.1:9/orphelins/resultat")
++    did = _abandoned_unit(_clean, ["goal A"])
++    ad.recover_abandoned_delegations()
++    assert _event_for(did)["status"] == "unknown"
++
++
++def test_unflagged_crash_row_is_classified_unknown_synchronously(_clean, proxy):
++    did = _abandoned_unit(_clean, ["goal A"], relance=False)
++    assert ad.recover_abandoned_delegations() == 1
++    assert _state(_clean, did) == "unknown" and proxy.requests == []
++
++
++def test_claimed_row_is_polled_by_one_thread_only(_clean, proxy):
++    did = _abandoned_unit(_clean, ["goal A"])
++    proxy.answers = {"goal A": [(200, {"etat": "fini", "texte": "texte A"})]}
++    proxy.gate.clear()
++    ad.recover_abandoned_delegations()
++    deadline = time.monotonic() + 5
++    while not proxy.requests and time.monotonic() < deadline:
++        time.sleep(0.02)
++    for _ in range(3):  # the 30 s sweep and a startup replay racing the poller
++        ad.recover_abandoned_delegations()
++        ad.sweep_orphaned_completions(process_registry.completion_queue)
++    assert _state(_clean, did) == "running" and len(proxy.requests) == 1
++    proxy.gate.set()
++    assert _event_for(did)["status"] == "completed"
++    assert len(proxy.requests) == 1
++
++
++def test_keep_for_relance_flags_live_rows(_clean):
++    import contextvars
++    did = ad._new_delegation_id()
++    ad._persist_dispatch({"delegation_id": did, "goal": "g", "dispatched_at": time.time()})
++    ad._records[did] = {"delegation_id": did, "status": "running", "_context": contextvars.copy_context()}
++    assert ad.keep_for_relance() == 1
++    conn = sqlite3.connect(_clean / "state.db")
++    assert json.loads(conn.execute("SELECT task_json FROM async_delegations").fetchone()[0])["relance"]
++    conn.close()
++
++
++def test_relance_detection(_clean):
++    from gateway.run_shutdown import _relance_en_cours
++    assert _relance_en_cours(SimpleNamespace(_restart_requested=True))
++    assert _relance_en_cours(SimpleNamespace(_signal_initiated_shutdown=True))
++    assert not _relance_en_cours(SimpleNamespace(_restart_requested=False, _signal_initiated_shutdown=False))
++    (_clean / "cache").mkdir()
++    (_clean / "cache" / "relance-en-cours").write_text("1")
++    assert _relance_en_cours(SimpleNamespace())
+diff --git a/tools/async_delegation.py b/tools/async_delegation.py
+index b2273f9c7af..31cb5bb4020 100644
+--- a/tools/async_delegation.py
++++ b/tools/async_delegation.py
+@@ -257,53 +257,156 @@ def _owner_liveness() -> Optional[Callable[[Any, Any], bool]]:
+     return alive
+ 
+ 
++def _unknown_completion(row: tuple, task: dict[str, Any], now: float) -> tuple[dict[str, Any], dict[str, Any]]:
++    """``(event, result)`` classifying an abandoned unit as outcome unknown, with recorded children and transcript hints."""
++    delegation_id, session_key, origin_ui, parent_id, dispatched_at, _pid, _started, _task_json, origin_sid, result_json, last_state = row
++    error = "Delegation owner exited before recording a terminal result; outcome unknown."
++    recovered_results = _recovered_results(task, result_json, error)
++    if recovered_results:
++        done = sum(1 for r in recovered_results if r.get("status") != "unknown")
++        error = (f"Delegation owner exited before the unit finished; {done}/{len(recovered_results)} child "
++                 "results were recorded and are included below, the rest are unknown.")
++    diagnostics = {"last_known_status": last_state, "task_transcripts": task.get("task_transcripts") or {}}
++    # Verbatim transcript tails + a git snapshot of the owner's cwd, so the parent can
++    # continue or re-dispatch from the event alone instead of opening files (#116000).
++    from tools.async_delegation_recovery_hints import git_state_hint, transcript_tails
++    if tails := transcript_tails(diagnostics["task_transcripts"]):
++        diagnostics["transcript_tails"] = tails
++    if hint := git_state_hint(task.get("owner_cwd")):
++        diagnostics["git_state_hint"] = hint
++    event = {
++        "type": "async_delegation", "delegation_id": delegation_id, "session_key": session_key,
++        "origin_ui_session_id": origin_ui, "origin_session_id": origin_sid or "",
++        "parent_session_id": parent_id, "goal": task.get("goal", ""), "goals": task.get("goals"),
++        "context": task.get("context"), "toolsets": task.get("toolsets"), "role": task.get("role"),
++        "model": task.get("model"), "is_batch": bool(task.get("is_batch")),
++        "status": "unknown", "summary": None, "error": error, **diagnostics,
++        **({"results": recovered_results} if recovered_results else {}),
++        "dispatched_at": dispatched_at, "completed_at": now,
++        **{k: task[k] for k in _ROUTING_KEYS if task.get(k)}}
++    result = {"status": "unknown", "summary": None, "error": event["error"], **diagnostics,
++              **({"results": recovered_results} if recovered_results else {})}
++    return event, result
++
++
++def _own_start_time() -> Any:
++    try:
++        from gateway.status import get_process_start_time
++        return get_process_start_time(os.getpid())
++    except Exception:
++        return None
++
++
++# claude-proxy keeps a child's CLI alive when the gateway hangs up during a relance; it hands the text back here.
++_ORPHAN_PROXY_URL = f"http://127.0.0.1:{os.environ.get('HERMES_CLAUDE_PROXY_PORT', '8000')}/orphelins/resultat"
++_ORPHAN_POLL_CAP_S = 2 * 3600.0
++_ORPHAN_404_RETRIES, _ORPHAN_404_PAUSE_S = 12, 5.0
++
++
++def _orphan_result(goal: str, deadline: float) -> Optional[str]:
++    """Final text of the proxy orphan whose request carries ``goal``; None on 404, unreachable proxy or deadline."""
++    import urllib.request
++    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # loopback: ignore http_proxy
++    grace = _ORPHAN_404_RETRIES
++    while (left := deadline - time.time()) > 0:
++        wait_ms = int(min(600.0, left) * 1000)
++        req = urllib.request.Request(_ORPHAN_PROXY_URL, data=json.dumps({"texte": goal, "attendre_ms": wait_ms}).encode(),
++                                     headers={"Content-Type": "application/json"})
++        try:
++            with opener.open(req, timeout=wait_ms / 1000 + 30) as resp:
++                body = json.loads(resp.read() or b"{}")
++        except Exception as exc:  # HTTPError 404 = no orphan for this goal; anything else = proxy unreachable
++            if getattr(exc, "code", None) == 404 and (grace := grace - 1) >= 0:
++                time.sleep(_ORPHAN_404_PAUSE_S)  # the proxy registers the orphan only once it notices the hang-up: retry ~60 s
++                continue
++            logger.info("Async delegation orphan lookup failed (%s): %s", exc, goal[:80])
++            return None
++        if body.get("etat") != "run":
++            return body.get("texte") or "" if body.get("etat") == "fini" else None
++    return None
++
++
++def _collect_orphans(row: tuple) -> None:
++    """Poll the proxy for each unfinished child of a claimed relance row, then write and offer a real completion
++    (children not found stay ``unknown``); nothing found = the plain unknown classification."""
++    delegation_id, session_key, origin_ui, parent_id, dispatched_at, _pid, _started, task_json, origin_sid, result_json, _state = row
++    task = json.loads(task_json or "{}")
++    deadline, found = time.time() + _ORPHAN_POLL_CAP_S, 0
++    try:
++        error = "Delegation owner exited before recording a terminal result; outcome unknown."
++        if task.get("is_batch"):
++            goals = task.get("goals") or []
++            indexes = task.get("task_indexes") or list(range(len(goals)))
++            from tools.async_delegation_recovery_hints import transcript_tails
++            tails = transcript_tails(task.get("task_transcripts") or {})
++            results = []
++            for entry in _recovered_results(task, result_json, error) or [
++                    {"task_index": i, "status": "unknown", "summary": None, "error": error} for i in indexes]:
++                i = entry["task_index"]
++                if entry.get("status") == "unknown" and i < len(goals):
++                    if (text := _orphan_result(goals[i], deadline)) is not None:
++                        entry, found = {"task_index": i, "status": "completed", "summary": text, "error": None,
++                                        "api_calls": 0, "exit_reason": "completed"}, found + 1
++                    elif tail := tails.get(str(i)):
++                        entry = {**entry, "transcript_tail": tail}
++                results.append(entry)
++            result = {"results": results, "error": None, "total_duration_seconds": round(time.time() - dispatched_at, 2)}
++            status = _batch_status(result)
++        else:
++            text = _orphan_result(task.get("goal") or "", deadline)
++            found = int(text is not None)
++            result, status = {"summary": text, "error": None, "api_calls": 0, "exit_reason": "completed"}, "completed"
++    except Exception:
++        logger.exception("Async delegation %s: orphan collection failed", delegation_id)
++        found = 0
++    now = time.time()
++    if found:
++        record = {"delegation_id": delegation_id, "session_key": session_key, "origin_ui_session_id": origin_ui,
++                  "origin_session_id": origin_sid or "", "parent_session_id": parent_id, "dispatched_at": dispatched_at,
++                  "completed_at": now, **{k: task.get(k) for k in ("goal", "goals", "context", "toolsets", "role", "model")},
++                  "is_batch": bool(task.get("is_batch")), **{k: task[k] for k in _ROUTING_KEYS if task.get(k)}}
++        event = _completion_event(record, result, status)
++    else:
++        event, result = _unknown_completion(row, task, now)
++    _persist_completion(event, result)
++    from tools.process_registry import process_registry
++    with _DB_LOCK, _transaction() as conn:  # offered like a startup replay: it belongs to a previous process
++        _replay_pending(conn, [(delegation_id, json.dumps(event), now, dispatched_at)], process_registry.completion_queue, now)
++    logger.info("Async delegation %s: relance recovery, %d child result(s) collected from proxy orphans", delegation_id, found)
++
++
+ def recover_abandoned_delegations() -> int:
+     """Classify records whose owning process disappeared as outcome unknown; children a multi-child unit had already
+     recorded (``record_unit_child``) are replayed with their real results."""
+     alive = _owner_liveness()
+     if alive is None:
+         return 0
+-    now, recovered = time.time(), 0
++    now, recovered, claimed = time.time(), 0, []
+     with _DB_LOCK, _transaction() as conn:
+         rows = conn.execute("""SELECT delegation_id, origin_session, origin_ui_session_id,
+                       parent_session_id, dispatched_at, owner_pid,
+                       owner_started_at, task_json, origin_session_id, result_json, state
+                FROM async_delegations WHERE state IN ('running','finalizing')""").fetchall()
+         for row in rows:
+-            delegation_id, session_key, origin_ui, parent_id, dispatched_at, pid, started, task_json, origin_sid, result_json, last_state = row
++            delegation_id, pid, started, task_json = row[0], row[5], row[6], row[7]
+             if alive(pid, started):
+                 continue
+             task = json.loads(task_json or "{}")
+-            error = "Delegation owner exited before recording a terminal result; outcome unknown."
+-            recovered_results = _recovered_results(task, result_json, error)
+-            if recovered_results:
+-                done = sum(1 for r in recovered_results if r.get("status") != "unknown")
+-                error = (f"Delegation owner exited before the unit finished; {done}/{len(recovered_results)} child "
+-                         "results were recorded and are included below, the rest are unknown.")
+-            diagnostics = {"last_known_status": last_state, "task_transcripts": task.get("task_transcripts") or {}}
+-            # Verbatim transcript tails + a git snapshot of the owner's cwd, so the parent can
+-            # continue or re-dispatch from the event alone instead of opening files (#116000).
+-            from tools.async_delegation_recovery_hints import git_state_hint, transcript_tails
+-            if tails := transcript_tails(diagnostics["task_transcripts"]):
+-                diagnostics["transcript_tails"] = tails
+-            if hint := git_state_hint(task.get("owner_cwd")):
+-                diagnostics["git_state_hint"] = hint
+-            event = {
+-                "type": "async_delegation", "delegation_id": delegation_id, "session_key": session_key,
+-                "origin_ui_session_id": origin_ui, "origin_session_id": origin_sid or "",
+-                "parent_session_id": parent_id, "goal": task.get("goal", ""), "goals": task.get("goals"),
+-                "context": task.get("context"), "toolsets": task.get("toolsets"), "role": task.get("role"),
+-                "model": task.get("model"), "is_batch": bool(task.get("is_batch")),
+-                "status": "unknown", "summary": None, "error": error, **diagnostics,
+-                **({"results": recovered_results} if recovered_results else {}),
+-                "dispatched_at": dispatched_at, "completed_at": now,
+-                **{k: task[k] for k in _ROUTING_KEYS if task.get(k)}}
+-            result = {"status": "unknown", "summary": None, "error": event["error"], **diagnostics,
+-                      **({"results": recovered_results} if recovered_results else {})}
++            if task.get("relance") and row[10] == "running":
++                # Left running by a relance: its children may still run as proxy orphans. Claim the row (a live
++                # owner keeps every later recovery pass off it) and collect the results off-lock.
++                conn.execute("UPDATE async_delegations SET owner_pid=?, owner_started_at=?, updated_at=? WHERE delegation_id=?",
++                             (os.getpid(), _own_start_time(), now, delegation_id))
++                claimed.append(row)
++                continue
++            event, result = _unknown_completion(row, task, now)
+             conn.execute("""UPDATE async_delegations SET state='unknown', completed_at=?,
+                    updated_at=?, event_json=?, result_json=?, delivery_state='pending'
+                    WHERE delegation_id=?""", (now, now, json.dumps(event), json.dumps(result), delegation_id))
+             recovered += 1
++    for row in claimed:
++        threading.Thread(target=propagate_context_to_thread(_collect_orphans), args=(row,), daemon=True,
++                         name=f"async-delegation-orphans-{row[0]}").start()
+     return recovered
+ 
+ 
+@@ -907,6 +1010,21 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
+         logger.error(f"Async delegation{label} %s finished but process_registry import failed; "
+                      "result lost: %s", record.get("delegation_id"), exc)
+         return
++    evt = _completion_event(record, result, status)
++    try:
++        _persist_completion(evt, result)
++    except Exception as exc:
++        logger.error(f"Async delegation{label} %s: durable completion write failed; delivering in-memory "
++                     "only (a restart may report this unit as unknown): %s", record.get("delegation_id"), exc)
++    try:
++        process_registry.completion_queue.put(evt)
++    except Exception as exc:  # pragma: no cover
++        logger.error(f"Async delegation{label} %s: failed to enqueue completion event; "
++                     "result lost: %s", record.get("delegation_id"), exc)
++
++
++def _completion_event(record: dict[str, Any], result: dict[str, Any], status: str) -> dict[str, Any]:
++    is_batch = bool(record.get("is_batch"))
+     dispatched_at = record.get("dispatched_at") or time.time()
+     completed_at = record.get("completed_at") or time.time()
+     if is_batch:
+@@ -919,7 +1037,7 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
+         payload = {
+             "summary": result.get("summary"), "error": result.get("error"), "api_calls": result.get("api_calls", 0),
+             "duration_seconds": result.get("duration_seconds", round(completed_at - dispatched_at, 2))}
+-    evt = {
++    return {
+         "type": "async_delegation", "delegation_id": record.get("delegation_id"),
+         # session_key routes back to the originating gateway session; "" => CLI.
+         "session_key": record.get("session_key", ""),
+@@ -933,16 +1051,6 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
+         **({} if is_batch else {"exit_reason": result.get("exit_reason")}),
+         **{k: record[k] for k in _ROUTING_KEYS if record.get(k)},
+         **{k: result[k] for k in _STALL_META_KEYS if k in result}}
+-    try:
+-        _persist_completion(evt, result)
+-    except Exception as exc:
+-        logger.error(f"Async delegation{label} %s: durable completion write failed; delivering in-memory "
+-                     "only (a restart may report this unit as unknown): %s", record.get("delegation_id"), exc)
+-    try:
+-        process_registry.completion_queue.put(evt)
+-    except Exception as exc:  # pragma: no cover
+-        logger.error(f"Async delegation{label} %s: failed to enqueue completion event; "
+-                     "result lost: %s", record.get("delegation_id"), exc)
+ 
+ 
+ def push_task_failure_notice(delegation_id: str, entry: dict[str, Any], *, n_tasks: int) -> None:
+@@ -1181,6 +1289,20 @@ def interrupt_all(reason: str = "shutdown") -> int:
+     return _interrupt_records(targets, "interrupt_all", reason, "Interrupted %d async delegation(s) (%s)")
+ 
+ 
++def keep_for_relance() -> int:
++    """Gateway relance: flag every live unit's row instead of interrupting it, so the next gateway collects its
++    children's results from the proxy orphans (``recover_abandoned_delegations``). Returns how many rows."""
++    with _records_lock:
++        targets = [(r["delegation_id"], r.get("_context")) for r in _records.values() if r.get("status") in _ACTIVE_STATES]
++
++    def _flag(delegation_id: str) -> int:
++        with _DB_LOCK, _transaction() as conn:
++            return conn.execute("UPDATE async_delegations SET task_json=json_set(task_json, '$.relance', ?) "
++                                "WHERE delegation_id=? AND state='running'", (time.time(), delegation_id)).rowcount
++    # Each unit's own context binds the profile ledger it was dispatched into.
++    return sum(ctx.copy().run(_flag, did) if ctx is not None else _flag(did) for did, ctx in targets)
++
++
+ def interrupt_for_session(
+     session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "", reason: str = "session_end",
+ ) -> int:

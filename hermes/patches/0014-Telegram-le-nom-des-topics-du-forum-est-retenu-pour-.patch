@@ -1,4 +1,4 @@
-From d10cb06cc82a192afc2f7c4f4d1b912a62f0b12c Mon Sep 17 00:00:00 2001
+From 9fb757d889ca9de7d7134ecf319a2bf295770713 Mon Sep 17 00:00:00 2001
 From: hermes-kit <noreply@hermes-kit.invalid>
 Date: Mon, 1 Jan 2024 00:00:00 +0000
 Subject: [PATCH] Telegram : le nom des topics du forum est retenu pour la
@@ -16,7 +16,7 @@ Retouche: R17
  2 files changed, 87 insertions(+)
 
 diff --git a/gateway/run_topics.py b/gateway/run_topics.py
-index 05b6abf70ab..bc01f90edb9 100644
+index 849ae07ac6a..125e388531c 100644
 --- a/gateway/run_topics.py
 +++ b/gateway/run_topics.py
 @@ -541,6 +541,11 @@ class GatewayTopicThreadsMixin:
@@ -32,10 +32,10 @@ index 05b6abf70ab..bc01f90edb9 100644
              logger.debug("Failed to rename Telegram topic for auto-generated title", exc_info=True)
  
 diff --git a/plugins/platforms/telegram/adapter.py b/plugins/platforms/telegram/adapter.py
-index c632317a423..488d04fa5b5 100644
+index daf6537cdd7..c802c8c6344 100644
 --- a/plugins/platforms/telegram/adapter.py
 +++ b/plugins/platforms/telegram/adapter.py
-@@ -2740,6 +2740,12 @@ class TelegramAdapter(BasePlatformAdapter):
+@@ -2892,6 +2892,12 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
          app.add_handler(TelegramMessageHandler(
              filters.PHOTO | filters.VIDEO | filters.AUDIO | filters.VOICE | filters.Document.ALL | filters.Sticker.ALL,
              self._handle_media_message))
@@ -48,7 +48,7 @@ index c632317a423..488d04fa5b5 100644
          app.add_handler(CallbackQueryHandler(self._handle_callback_query))
          # Inline command picker; inert until the owner enables inline mode via BotFather /setinline.
          app.add_handler(InlineQueryHandler(self._handle_inline_query))
-@@ -6617,6 +6623,17 @@ class TelegramAdapter(BasePlatformAdapter):
+@@ -7182,6 +7188,17 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
                      if not chat_topic:
                          chat_topic = created_name
          elif chat_type == "group" and thread_id_str:
@@ -66,7 +66,7 @@ index c632317a423..488d04fa5b5 100644
              # Forum topic skill binding via config.extra['group_topics']; accepts both
              # [{"chat_id": ..., "topics": [...]}] and legacy {"-100...": [{"thread_id": 12}]}.
              group_topics_config = self.config.extra.get("group_topics", [])
-@@ -6668,6 +6685,71 @@ class TelegramAdapter(BasePlatformAdapter):
+@@ -7233,6 +7250,71 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
                  reply_to_text = None
          return reply_to_id, reply_to_text
  
@@ -76,7 +76,7 @@ index c632317a423..488d04fa5b5 100644
 +        from hermes_constants import get_hermes_home
 +        return str(get_hermes_home() / "qg-noms.json")
 +
-+    def _charger_noms_topics(self) -> Dict[str, str]:
++    def _charger_noms_topics(self) -> dict[str, str]:
 +        try:
 +            with open(self._chemin_qg_noms(), encoding="utf-8") as f:
 +                return json.load(f) or {}

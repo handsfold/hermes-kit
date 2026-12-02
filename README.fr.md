@@ -54,7 +54,7 @@ Relancer la commande est sans risque : chaque étape déjà faite est sautée.
 
 - **Un QG privé dans Telegram.** 3 sujets (QG, Coach, Idées), créés par Hermes lui-même. Ni groupe, ni réglage à la main.
 - **Le Hermes officiel**, épinglé au tag testé `v2026.9.14`. Son code n'est pas modifié.
-- **Un proxy local** qui fait tourner Hermes sur ton abonnement Claude Code ([claude-proxy](https://github.com/handsfold/claude-proxy)).
+- **Un proxy local** qui fait tourner Hermes sur ton abonnement Claude Code ([claude-proxy](https://github.com/Topxl/claude-proxy)).
 - **28 skills** prêtes, et un **aiguilleur** qui choisit la bonne avant que le modèle lise ton message.
 - **3 plugins** : `telegram-menus` (un `/menu` à boutons), `mode-objectif` (garder un but d'un tour à l'autre), `aiguilleur`.
 - **22 hooks Claude Code** : des garde-fous contre les commandes risquées, les secrets qui fuient et les modifications dangereuses.

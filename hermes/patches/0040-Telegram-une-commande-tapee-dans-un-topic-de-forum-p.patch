@@ -1,0 +1,45 @@
+From 40d63545e672d44d44fe14631b30c4b3d7d6f14f Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Telegram : une commande tapee dans un topic de forum passe
+ sans @mention
+
+En topic, un /model nu cite la racine du topic, pas le bot : le filtre de
+mention le jetait en silence (groupe Faith of the Ages, 01/12). Le parametre
+is_command etait ignore. Hors topic, le comportement amont reste inchange.
+
+Retouche: R37
+---
+ plugins/platforms/telegram/adapter.py       | 3 +++
+ tests/gateway/test_telegram_group_gating.py | 7 +++++++
+ 2 files changed, 10 insertions(+)
+
+diff --git a/plugins/platforms/telegram/adapter.py b/plugins/platforms/telegram/adapter.py
+index bcc3e679c5c..30d13f71fe3 100644
+--- a/plugins/platforms/telegram/adapter.py
++++ b/plugins/platforms/telegram/adapter.py
+@@ -6662,6 +6662,9 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+             return guest_mention
+         if guest_mention or chat_id_str in self._telegram_free_response_chats() or self._telegram_is_free_response_topic(message):
+             return True
++        # En topic de forum, une commande tapee (/model) passe sans @mention : elle cite la racine, pas le bot.
++        if is_command and thread_id:
++            return True
+         # Bot-to-bot loop breaker: another bot must explicitly @mention us; its quote-reply or
+         # plain chatter does not count (two bots answering each other's replies never stop otherwise).
+         if self._bot_sender_suppressed(message):
+diff --git a/tests/gateway/test_telegram_group_gating.py b/tests/gateway/test_telegram_group_gating.py
+index 10a455cfccf..ddde7696c9e 100644
+--- a/tests/gateway/test_telegram_group_gating.py
++++ b/tests/gateway/test_telegram_group_gating.py
+@@ -1012,3 +1012,10 @@ def test_sibling_bot_explicit_mention_still_dispatches_and_is_not_observed():
+     human = _group_message("hermes, hello")
+     assert adapter._should_process_message(human) is True
+     assert adapter._should_observe_unmentioned_group_message(human) is False
++
++
++def test_forum_topic_command_passes_without_mention():
++    adapter = _make_adapter(require_mention=True)
++
++    assert adapter._should_process_message(_group_message("/model", thread_id=28), is_command=True) is True
++    assert adapter._should_process_message(_group_message("hello", thread_id=28)) is False

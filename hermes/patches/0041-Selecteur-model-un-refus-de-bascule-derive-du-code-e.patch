@@ -1,0 +1,114 @@
+From 610a56f57546c5713b253e27f3aac19c6e2335f6 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Selecteur /model : un refus de bascule (derive du code) est
+ un echec visible
+
+Retouche: R38
+---
+ gateway/slash_commands_model.py               |  4 +-
+ .../gateway/test_model_switch_skew_visible.py | 80 +++++++++++++++++++
+ 2 files changed, 83 insertions(+), 1 deletion(-)
+ create mode 100644 tests/gateway/test_model_switch_skew_visible.py
+
+diff --git a/gateway/slash_commands_model.py b/gateway/slash_commands_model.py
+index 831fe5a3b76..c0bdecbfbba 100644
+--- a/gateway/slash_commands_model.py
++++ b/gateway/slash_commands_model.py
+@@ -550,7 +550,9 @@ class GatewayModelCommandsMixin:
+                 # The picker callback binds the raw event source (pre-normalization).
+                 result, error = await self._perform_model_switch(ctx, model_id, provider_slug, event.source)
+                 if error is not None:
+-                    return error
++                    # Un refus (derive du code, modele inconnu) doit finir en echec visible :
++                    # rendu comme un texte, le selecteur l'affichait comme une reussite.
++                    raise RuntimeError(error)
+                 return await self._commit_model_switch(result, ctx, source=event.source, picker=True)
+ 
+             async def _on_model_selected(_chat_id: str, model_id: str, provider_slug: str) -> str:
+diff --git a/tests/gateway/test_model_switch_skew_visible.py b/tests/gateway/test_model_switch_skew_visible.py
+new file mode 100644
+index 00000000000..a753076e88b
+--- /dev/null
++++ b/tests/gateway/test_model_switch_skew_visible.py
+@@ -0,0 +1,80 @@
++"""Bascule /model refusee par la garde de derive du code (gateway lance avant un commit).
++
++Incident du 2026-12-01 (topic 28 du profil ami) : apres un commit du depot, le gateway
++vivant refusait toute bascule ; le selecteur Telegram affichait pourtant l'ecran d'effort
++comme apres une reussite, et le modele restait Claude. Le refus doit etre un echec visible.
++"""
++import types
++
++import pytest
++
++from gateway.config import Platform
++from gateway.platforms.event import MessageEvent, MessageType
++from gateway.run import GatewayRunner
++from gateway.session import SessionSource
++
++
++class _Picker:
++    cb = None
++
++    async def send_model_picker(self, *, on_model_selected, **kw):
++        _Picker.cb = on_model_selected
++        return types.SimpleNamespace(success=True)
++
++
++def _runner():
++    r = object.__new__(GatewayRunner)
++    r.adapters = {Platform.TELEGRAM: _Picker()}
++    r._voice_mode = {}
++    r._session_model_overrides = {}
++    r._running_agents = {}
++    return r
++
++
++def _event():
++    src = SessionSource(platform=Platform.TELEGRAM, chat_id="-1004382970728", chat_type="group", thread_id="28")
++    return MessageEvent(text="/model", message_type=MessageType.TEXT, source=src)
++
++
++def _isoler(tmp_path, monkeypatch, derive):
++    import gateway.code_skew as cs
++    import gateway.run as gr
++    from hermes_cli import model_switch as ms
++    from hermes_cli.model_switch import ModelSwitchResult
++    import hermes_yaml as yaml
++
++    (tmp_path / "config.yaml").write_text(yaml.safe_dump({"model": {"default": "claude-opus-5-5@ami", "provider": "routeur"}, "providers": {}}), encoding="utf-8")
++    monkeypatch.setattr(gr, "_hermes_home", tmp_path)
++    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path)
++    monkeypatch.setattr("hermes_cli.config.get_hermes_home", lambda: tmp_path)
++    monkeypatch.setattr(GatewayRunner, "_MODEL_OVERRIDE_PATH", tmp_path / "gateway_model_overrides.json")
++    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
++    monkeypatch.setattr("hermes_cli.model_switch_providers.list_picker_providers",
++                        lambda **kw: [{"slug": "[prive]", "name": "[prive]", "models": ["glm-5.3-flash-abliterated"]}])
++    monkeypatch.setattr(ms, "switch_model", lambda **kw: ModelSwitchResult(
++        success=True, new_model="glm-5.3-flash-abliterated", target_provider="[prive]", provider_changed=True,
++        api_key="k", base_url="https://api.[prive].com/v1", api_mode="chat_completions", provider_label="[prive]"))
++    monkeypatch.setattr(ms, "resolve_display_context_length", lambda *a, **k: 200000)
++    monkeypatch.setattr(cs, "detect_code_skew", (lambda: ("3fd997d871", "b056e8347e")) if derive else (lambda: None))
++
++
++@pytest.mark.asyncio
++async def test_bascule_[prive]_sans_derive(tmp_path, monkeypatch):
++    _isoler(tmp_path, monkeypatch, derive=False)
++    r = _runner()
++    assert await r._handle_model_command(_event()) is None
++    out = await _Picker.cb("-1004382970728", "glm-5.3-flash-abliterated", "[prive]")
++    print("LONGUEUR confirmation:", len(out))
++    assert "glm-5.3-flash-abliterated" in out
++    assert any(v["provider"] == "[prive]" for v in r._session_model_overrides.values())
++    assert (tmp_path / "gateway_model_overrides.json").exists()
++
++
++@pytest.mark.asyncio
++async def test_derive_du_code_est_un_echec_visible(tmp_path, monkeypatch):
++    _isoler(tmp_path, monkeypatch, derive=True)
++    r = _runner()
++    assert await r._handle_model_command(_event()) is None
++    with pytest.raises(RuntimeError, match="redémarrez|restart"):
++        await _Picker.cb("-1004382970728", "glm-5.3-flash-abliterated", "[prive]")
++    assert not r._session_model_overrides

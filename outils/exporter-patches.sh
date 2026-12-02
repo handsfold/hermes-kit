@@ -9,10 +9,11 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 HA="$HOME/.hermes/hermes-agent"
-BASE=v2026.9.14
-# la serie locale : l'unique branche locale nommee */local
-SERIE=$(git -C "$HA" for-each-ref --format='%(refname:short)' 'refs/heads/*/local')
-[ "$(echo "$SERIE" | wc -l)" = 1 ] && [ -n "$SERIE" ] || { echo "branche */local introuvable ou multiple dans $HA" >&2; exit 1; }
+# base amont = point de depart de la branche en service (Hermes main du 2026-10-11, pas de tag)
+BASE=97a9ae8ee55d31bebce49f1fb6b5ef775323976a
+# la serie = la branche que la machine source fait tourner (celle extraite)
+SERIE=$(git -C "$HA" branch --show-current)
+git -C "$HA" merge-base --is-ancestor "$BASE" "$SERIE" || { echo "$SERIE ne part pas de $BASE dans $HA" >&2; exit 1; }
 EXCLUS=" R03 R21 "
 DEST=$PWD/hermes/patches
 mkdir -p "$DEST"
@@ -33,7 +34,7 @@ for sha in $(git -C "$HA" rev-list --reverse "$BASE..$SERIE"); do
 done
 
 {
-  echo "base amont : $BASE (tag Hermes, commit $(git -C "$HA" rev-parse --short=10 "$BASE^{commit}"))"
+  echo "base amont : Hermes main (commit $(git -C "$HA" rev-parse --short=10 "$BASE^{commit}"))"
   echo "patches : $n, un fichier par retouche, dans l'ordre"
   echo "exclus (propres a l'installation d'origine) :${exclus:- aucun}"
   echo "application : cd ~/.hermes/hermes-agent && git checkout -B hermes-kit $BASE && git am hermes/patches/*.patch"

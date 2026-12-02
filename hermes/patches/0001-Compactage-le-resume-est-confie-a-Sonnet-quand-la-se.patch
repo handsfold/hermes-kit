@@ -1,4 +1,4 @@
-From 590f4be6006619137577dc04d22c996cf49518b5 Mon Sep 17 00:00:00 2001
+From f19abd6ae9c1f93d16f4306617c8c7c54a91b56c Mon Sep 17 00:00:00 2001
 From: hermes-kit <noreply@hermes-kit.invalid>
 Date: Mon, 1 Jan 2024 00:00:00 +0000
 Subject: [PATCH] Compactage : le resume est confie a Sonnet quand la session
@@ -16,7 +16,7 @@ Retouche: R01
  1 file changed, 28 insertions(+), 1 deletion(-)
 
 diff --git a/agent/context_compressor.py b/agent/context_compressor.py
-index 41d92dee2b9..1faf9cbbb57 100644
+index 13b1d4a08b3..4f1c5c54dc0 100644
 --- a/agent/context_compressor.py
 +++ b/agent/context_compressor.py
 @@ -7,6 +7,7 @@ import copy
@@ -27,7 +27,7 @@ index 41d92dee2b9..1faf9cbbb57 100644
  import sqlite3
  import re
  import time
-@@ -1675,6 +1676,32 @@ Describe agent/tool work only as completed actions, state, or historical work.]"
+@@ -2146,6 +2147,32 @@ Describe agent/tool work only as completed actions, state, or historical work.]"
  }
  
  
@@ -57,10 +57,10 @@ index 41d92dee2b9..1faf9cbbb57 100644
 +    return _MODELE_RESUME_ALIGNE
 +
 +
- class ContextCompressor(SummaryDispatchMixin, MicroCompactionMixin, ContextEngine):
-     """Default context engine: prune tool results, protect head/tail, summarize the middle
-     with an LLM, and iteratively update the previous summary on later compactions."""
-@@ -2377,7 +2404,7 @@ class ContextCompressor(SummaryDispatchMixin, MicroCompactionMixin, ContextEngin
+ class ContextCompressor(
+     SummaryDispatchMixin, PreLlmSkipMixin, CompressionTelemetryMixin, MicroCompactionMixin, ContextEngine,
+ ):
+@@ -2886,7 +2913,7 @@ class ContextCompressor(
          self._context_probed = False  # True after a step-down from context error
          self.last_prompt_tokens = self.last_completion_tokens = 0
          self._reset_real_usage_pairing()

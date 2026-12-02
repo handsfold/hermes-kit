@@ -1,0 +1,41 @@
+From 3c81b01d14d2d3ebfb9df5c459ab5aa3ab564592 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] skills: option index_names_only, liste du prompt en noms
+ seuls (l'aiguilleur trouve la skill)
+
+---
+ agent/prompt_builder.py | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/agent/prompt_builder.py b/agent/prompt_builder.py
+index bf12fd66ce6..ab1b9e73695 100644
+--- a/agent/prompt_builder.py
++++ b/agent/prompt_builder.py
+@@ -23,7 +23,7 @@ from agent.model_metadata import CHARS_PER_TOKEN
+ from agent.runtime_cwd import resolve_agent_cwd
+ from agent.skill_utils import (
+     EXCLUDED_SKILL_DIRS, SKILL_SUPPORT_DIRS,
+-    TIER_LOCAL, extract_skill_conditions, extract_skill_description, get_disabled_skill_names, get_skill_search_roots,
++    TIER_LOCAL, _skills_cfg_get, extract_skill_conditions, extract_skill_description, get_disabled_skill_names, get_skill_search_roots,
+     iter_skill_index_files, parse_frontmatter, skill_matches_apps, skill_matches_environment,
+     skill_matches_platform, skill_matches_platform_list,
+ )
+@@ -1443,6 +1443,8 @@ def _render_skills_index(
+     # Demoted categories collapse to one names-only line. NEVER drop entries — agent-created skills are the
+     # model's project memory and it won't rediscover them via skills_list. Nested categories follow their parent.
+     demoted = frozenset(cat for cat in skills_by_category if cat.split("/", 1)[0] in (compact_categories or frozenset()))
++    if _skills_cfg_get("index_names_only"):  # Retouche USER : noms seuls, l'aiguilleur trouve la skill
++        demoted = frozenset(skills_by_category)
+     hidden_note = (
+         "\n(Categories marked [names only] are outside the current coding "
+         "context, so their descriptions are omitted — the skills work "
+@@ -1523,7 +1525,7 @@ def _build_skills_system_prompt_inner(
+         tuple(sorted(str(t) for t in (available_tools or set()))),
+         tuple(sorted(str(ts) for ts in (available_toolsets or set()))),
+         _platform_hint, tuple(sorted(disabled)), tuple(sorted(compact_categories or ())),
+-        _oneshot_prompt_variant(), tuple(plugin_rows),
++        _oneshot_prompt_variant(), tuple(plugin_rows), bool(_skills_cfg_get("index_names_only")),
+     )
+     snapshot = _load_skills_snapshot(skills_dir, manifest)
+     app_gated = snapshot is not None and any(

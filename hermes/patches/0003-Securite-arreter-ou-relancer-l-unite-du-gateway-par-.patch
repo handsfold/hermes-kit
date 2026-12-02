@@ -1,4 +1,4 @@
-From 5632f4f5abd7a5eb277cf3c924c5a28dd1b4c1e2 Mon Sep 17 00:00:00 2001
+From 919c605ff2b88fb3b9f785b0bf60e173896fde90 Mon Sep 17 00:00:00 2001
 From: hermes-kit <noreply@hermes-kit.invalid>
 Date: Mon, 1 Jan 2024 00:00:00 +0000
 Subject: [PATCH] Securite : arreter ou relancer l'unite du gateway par
@@ -16,10 +16,10 @@ Retouche: R05
  2 files changed, 34 insertions(+), 2 deletions(-)
 
 diff --git a/tests/tools/test_hardline_blocklist.py b/tests/tools/test_hardline_blocklist.py
-index 07d1edb45cb..8805215875b 100644
+index cdd85c35a97..beafcd40af0 100644
 --- a/tests/tools/test_hardline_blocklist.py
 +++ b/tests/tools/test_hardline_blocklist.py
-@@ -115,6 +115,17 @@ _HARDLINE_BLOCK = [
+@@ -114,6 +114,17 @@ _HARDLINE_BLOCK = [
      "exec shutdown",
      "nohup reboot",
      "setsid poweroff",
@@ -37,7 +37,7 @@ index 07d1edb45cb..8805215875b 100644
      # Bare subshell `(cmd)` and brace-group `{ cmd; }` openers put the trigger
      # at a real command position, so they must hit the floor just like `$(…)`.
      # These slipped through before the quote-aware command-start tokenizer
-@@ -191,6 +202,15 @@ _HARDLINE_ALLOW = [
+@@ -190,6 +201,15 @@ _HARDLINE_ALLOW = [
      "systemctl restart nginx",
      "systemctl stop nginx",
      "systemctl start nginx",
@@ -54,10 +54,10 @@ index 07d1edb45cb..8805215875b 100644
      "kill -9 12345",
      "kill -HUP 1234",
 diff --git a/tools/approval_detection.py b/tools/approval_detection.py
-index 617fb8de886..f94208106bd 100644
+index 1547bb434eb..baf4dbb3d73 100644
 --- a/tools/approval_detection.py
 +++ b/tools/approval_detection.py
-@@ -118,6 +118,18 @@ HARDLINE_PATTERNS = [
+@@ -137,6 +137,18 @@ HARDLINE_PATTERNS = [
      (_CMDPOS + r'init\s+[06]\b', "init 0/6 (shutdown/reboot)"),
      (_CMDPOS + r'systemctl\s+(poweroff|reboot|halt|kexec)\b', "systemctl poweroff/reboot"),
      (_CMDPOS + r'telinit\s+[06]\b', "telinit 0/6 (shutdown/reboot)"),
@@ -76,9 +76,9 @@ index 617fb8de886..f94208106bd 100644
  ]
  
  # Pre-compiled at module load so the hot-path matcher never pays the cold re.compile fan-out
-@@ -337,8 +349,8 @@ DANGEROUS_PATTERNS = [
-     (r'\bdocker(?:-compose|\s+compose)\s+(?:-{1,2}\S+(?:[=\s]\S+)?\s+)*(restart|stop|kill|down)\b', "docker compose restart/stop/kill/down (container lifecycle)"),
-     (r'\bdocker\s+(?:-{1,2}\S+(?:[=\s]\S+)?\s+)*(restart|stop|kill)\b', "docker restart/stop/kill (container lifecycle)"),
+@@ -390,8 +402,8 @@ DANGEROUS_PATTERNS = [
+     (r'\bdocker(?:-compose|\s+compose)\s+' + _CONTAINER_GLOBAL_FLAGS + r'(restart|stop|kill|down)\b', "docker compose restart/stop/kill/down (container lifecycle)"),
+     (r'\bdocker\s+' + _CONTAINER_GLOBAL_FLAGS + r'(restart|stop|kill)\b', "docker restart/stop/kill (container lifecycle)"),
      # Gateway protection: never start gateway outside systemd management
 -    (r'gateway\s+run\b.*(&\s*$|&\s*;|\bdisown\b|\bsetsid\b)', "start gateway outside systemd (use 'systemctl --user restart hermes-gateway')"),
 -    (r'\bnohup\b.*gateway\s+run\b', "start gateway outside systemd (use 'systemctl --user restart hermes-gateway')"),

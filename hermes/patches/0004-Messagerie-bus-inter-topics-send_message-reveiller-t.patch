@@ -1,4 +1,4 @@
-From 20083d790da40a290de6b8c6b05071eb89486f89 Mon Sep 17 00:00:00 2001
+From 6383dd630f3dbcd1f52585f947200a01508ea144 Mon Sep 17 00:00:00 2001
 From: hermes-kit <noreply@hermes-kit.invalid>
 Date: Mon, 1 Jan 2024 00:00:00 +0000
 Subject: [PATCH] Messagerie : bus inter-topics, send_message(reveiller=true)
@@ -15,8 +15,8 @@ Retouche: R06
  gateway/run_startup.py                     |   7 +
  tests/gateway/test_bus.py                  | 166 +++++++++++++++
  tests/tools/test_send_message_reveiller.py |  86 ++++++++
- tools/send_message_tool.py                 |  20 +-
- 5 files changed, 502 insertions(+), 1 deletion(-)
+ tools/send_message_tool.py                 |  16 +-
+ 5 files changed, 498 insertions(+), 1 deletion(-)
  create mode 100644 gateway/bus.py
  create mode 100644 tests/gateway/test_bus.py
  create mode 100644 tests/tools/test_send_message_reveiller.py
@@ -252,10 +252,10 @@ index 00000000000..5e6ed595723
 +        logger.warning("bus: reveil du topic %s echoue: %s", cle, exc)
 +        return {"reveille": False, "raison": f"reveil echoue: {exc}"}
 diff --git a/gateway/run_startup.py b/gateway/run_startup.py
-index 4ee1d76eb46..47c08cc7478 100644
+index 071330e0ab2..4e91a22a9cf 100644
 --- a/gateway/run_startup.py
 +++ b/gateway/run_startup.py
-@@ -752,6 +752,13 @@ class GatewayStartupMixin:
+@@ -910,6 +910,13 @@ class GatewayStartupMixin:
              with _log_suppressed(logging.DEBUG, "Startup watchdog disarm failed", exc_info=True):
                  from hermes_startup_watchdog import disarm_startup_watchdog
                  disarm_startup_watchdog()
@@ -268,7 +268,7 @@ index 4ee1d76eb46..47c08cc7478 100644
 +            logger.warning("Bus inter-topics indisponible: %s", _bus_exc)
          logger.info("Session storage: %s", self.config.sessions_dir)
          self._start_log_systemd_timing_alignment()
-         # Log the resolved max_iterations so operators can verify the config.yaml → env bridge.
+         self._start_log_retired_session_reset()
 diff --git a/tests/gateway/test_bus.py b/tests/gateway/test_bus.py
 new file mode 100644
 index 00000000000..38333f242af
@@ -534,18 +534,18 @@ index 00000000000..95b435b6d83
 +    from tools.send_message_tool import SEND_MESSAGE_SCHEMA
 +    assert "reveiller" in SEND_MESSAGE_SCHEMA["parameters"]["properties"]
 diff --git a/tools/send_message_tool.py b/tools/send_message_tool.py
-index 9b1e549fbc0..50371212b77 100644
+index 28815e637e9..d4d9c99d4cc 100644
 --- a/tools/send_message_tool.py
 +++ b/tools/send_message_tool.py
-@@ -201,6 +201,7 @@ def _handle_react(args, remove=False):
+@@ -203,6 +203,7 @@ def _handle_react(args, remove=False):
  
  def _handle_send(args):
      target, message = args.get("target", ""), args.get("message", "")
 +    reveiller = bool(args.get("reveiller", False))
      if not target or not message:
          return tool_error("Both 'target' and 'message' are required when action='send'")
-     platform_name, chat_id, thread_id, resolution_error = _resolve_tool_target(target)
-@@ -262,7 +263,20 @@ def _handle_send(args):
+     # Lone surrogates reach the outbound body via surrogateescape-decoded argv
+@@ -278,7 +279,20 @@ def _handle_send(args):
          if isinstance(result, dict) and result.get("success"):
              if used_home_channel:
                  result["note"] = f"Sent to {platform_name} home channel (chat_id: {chat_id})"
@@ -565,16 +565,5 @@ index 9b1e549fbc0..50371212b77 100644
 +            if (mirror_text and not result.get("reveille")
 +                    and _mirror_sent_message(platform_name, chat_id, mirror_text, thread_id)):
                  result["mirrored"] = True
-         if isinstance(result, dict) and "error" in result:
-             result["error"] = _sanitize_error_text(result["error"])
-@@ -678,6 +692,10 @@ SEND_MESSAGE_SCHEMA = {
-                 "type": "string",
-                 "description": "The message text to send. To send an image or file, include MEDIA:<local_path> (e.g. 'MEDIA:/tmp/report.pdf') in the message — the platform will deliver it as a native media attachment."
-             },
-+            "reveiller": {
-+                "type": "boolean",
-+                "description": "Wake the target conversation instead of only writing to it. Default false. When true, the message is injected as a USER turn into the target topic's own session and its agent actually runs, with all its existing context, then answers in its own topic. Use it to make another topic work; leave it off to merely inform. Refused beyond 2 chained wakes, on self-wake, and outside the gateway process."
-+            },
-             "emoji": {
-                 "type": "string",
-                 "description": "For action='react': the emoji to react with (e.g. '❤️'). On iMessage, ❤️👍👎😂‼️❓ render as native tapbacks; other emoji use custom-emoji reactions."
+             if media_dropped:
+                 # The text went out but an attachment the caller asked for did not: a script reading

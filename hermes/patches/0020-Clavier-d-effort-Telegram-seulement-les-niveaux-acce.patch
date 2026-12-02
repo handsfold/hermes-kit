@@ -1,0 +1,269 @@
+From 8ba732dd095df960675f8c5de53aed5df28a0531 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Clavier d'effort Telegram : seulement les niveaux acceptes
+ par le modele choisi
+
+Source : agent.reasoning_effort et regles anthropic_adapter. Modele sans
+raisonnement (haiku 4.5, groupe api du routeur) : pas de clavier, bouton
+Tous les topics conserve. Etiquette Astra seulement sur max d'Astra.
+Inconnu : liste complete. Indices de EFFORTS inchanges.
+---
+ plugins/platforms/telegram/adapter.py         | 24 +++++-
+ plugins/platforms/telegram/telegram_effort.py | 78 ++++++++++++++++++-
+ tests/gateway/test_telegram_effort.py         | 73 +++++++++++++++++
+ 3 files changed, 170 insertions(+), 5 deletions(-)
+
+diff --git a/plugins/platforms/telegram/adapter.py b/plugins/platforms/telegram/adapter.py
+index a8c667c087d..5cc67da7368 100644
+--- a/plugins/platforms/telegram/adapter.py
++++ b/plugins/platforms/telegram/adapter.py
+@@ -701,6 +701,8 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+         self._model_picker_state: dict[str, dict] = {}  # per-chat interactive picker state
+         # Bouton « Tous les topics » : (chat_id, message_id) -> (fonction, modele, provider).
+         self._tous_topics_attente: dict[tuple[str, int], tuple[Any, str, str]] = {}
++        # (chat, message) du clavier d'effort -> (provider, modele), pour le redessiner filtre.
++        self._effort_modele: dict[tuple[str, int], tuple[Optional[str], Optional[str]]] = {}
+         self._choice_picker_state: dict[str, dict] = {}
+         self._approval_state: dict[int, str] = {}  # message_id → session_key
+         self._slash_confirm_state: dict[str, str] = {}  # confirm_id → session_key
+@@ -4494,16 +4496,26 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+             pass
+         return "high"
+ 
+-    async def _proposer_effort(self, query, result_text: str, courant: Optional[str], tous: bool = False) -> None:
++    async def _proposer_effort(self, query, result_text: str, courant: Optional[str], tous: bool = False,
++                               provider: Optional[str] = None, model: Optional[str] = None) -> None:
+         """Enchaine sur le choix de l'effort, comme Claude Code apres /model.
+ 
+         Choisir un modele sans pouvoir regler son effort dans la foulee oblige a
+         taper /reasoning derriere : le clavier evite ce second aller-retour.
+         """
+         from plugins.platforms.telegram import telegram_effort as te
++        niveaux = te.niveaux_modele(provider, model)
++        mid = getattr(getattr(query, "message", None), "message_id", None)
++        if isinstance(mid, int):
++            self._effort_modele[(str(getattr(query.message, "chat_id", "")), mid)] = (provider, model)
+         clavier = te.clavier_effort(
+-            str(courant or "").strip() or None, prefixe="me", prefixe_global="meg", retour=False, tous=tous)
++            str(courant or "").strip() or None, prefixe="me", prefixe_global="meg", retour=False, tous=tous,
++            niveaux=niveaux, modele=model)
++        if not clavier.inline_keyboard:
++            clavier = None  # modele sans raisonnement et pas de bouton « Tous les topics »
+         suite = "\n\nEffort : touche un niveau (\u2713 = actuel). Colonne droite = defaut partout."
++        if niveaux == ():
++            suite = "\n\nCe modele n'a pas de reglage d'effort."
+         if tous:
+             suite += "\n\"Tous les topics\" applique ce modele partout (sauf les duels routeur-duel)."
+         try:
+@@ -4571,7 +4583,8 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+             tous = tous_fn is not None and isinstance(mid, int)
+             if tous:
+                 self._tous_topics_attente[(chat_id, mid)] = (tous_fn, model_id, provider_slug)
+-            await self._proposer_effort(query, result_text, effort_courant, tous=tous)
++            await self._proposer_effort(query, result_text, effort_courant, tous=tous,
++                                        provider=provider_slug, model=model_id)
+         await query.answer(text=_toast("platform.telegram.picker.switch_failed" if switch_failed else "platform.telegram.picker.switched"))
+         self._model_picker_state.pop(chat_id, None)
+ 
+@@ -6640,11 +6653,14 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+             await query.answer(text="Niveau inconnu."); return
+         cmd = f"/reasoning {niveau} --global" if global_ else f"/reasoning {niveau}"
+         await self._menu_apply_command(query, cmd)
++        msg = getattr(query, "message", None)
++        prov, mod = self._effort_modele.get(
++            (str(getattr(msg, "chat_id", "")), getattr(msg, "message_id", None)), (None, None))
+         with contextlib.suppress(Exception):
+             await query.edit_message_reply_markup(
+                 reply_markup=te.clavier_effort(
+                     niveau, prefixe=prefixe, prefixe_global=prefixe_global, retour=retour,
+-                    tous=self._tous_topics_actif(query))
++                    tous=self._tous_topics_actif(query), niveaux=te.niveaux_modele(prov, mod), modele=mod)
+             )
+ 
+     async def _handle_tous_topics_callback(self, query, data: str) -> None:
+diff --git a/plugins/platforms/telegram/telegram_effort.py b/plugins/platforms/telegram/telegram_effort.py
+index 44049c577df..c4815ebbb60 100644
+--- a/plugins/platforms/telegram/telegram_effort.py
++++ b/plugins/platforms/telegram/telegram_effort.py
+@@ -18,22 +18,98 @@ EFFORTS: list[tuple[str, str]] = [
+     ("Equilibre · medium", "medium"),
+     ("Pousse · high", "high"),
+     ("Tres pousse · xhigh", "xhigh"),
+-    ("Maximum · max (Astra)", "max"),
++    ("Maximum · max", "max"),
+ ]
+ 
+ 
++def niveaux_modele(provider: str | None, model: str | None) -> tuple[str, ...] | None:
++    """Niveaux d'effort acceptes par (provider, modele), parmi ceux de EFFORTS.
++
++    Renvoie `None` quand Hermes ne sait pas (le clavier montre alors la liste
++    complete, jamais un clavier vide) et `()` quand le modele n'a pas de
++    raisonnement reglable. Meme source que le transport : `agent.reasoning_effort`
++    et les regles de `agent.anthropic_adapter`.
++    """
++    from agent import reasoning_effort as re_
++
++    prov = (provider or "").strip().lower()
++    bare = (model or "").strip().lower().rsplit("/", 1)[-1]
++    if not bare:
++        return None
++    ordre = [niveau for _, niveau in EFFORTS]
++
++    def _garder(niveaux) -> tuple[str, ...]:
++        return tuple(n for n in ordre if n in niveaux)
++
++    # Groupe « api » du routeur local : la traduction Anthropic -> OpenAI du routeur
++    # ne transmet ni output_config ni thinking (routeur-llm/traduction.py), donc
++    # aucun niveau n'a d'effet sur grok, deepseek, dolphin, minimax, hermes-4.
++    if prov == "routeur-api":
++        return ()
++    if re_.is_astra_model(bare):
++        return _garder(re_.CODEX_ASTRA_EFFORTS)
++    if prov == "openai-codex":
++        return _garder(re_.codex_supported_efforts(bare))
++    if "claude" in bare:
++        try:
++            from agent import anthropic_adapter as aa
++            if aa._is_pre_thinking_haiku(bare):
++                return ()
++            if not aa._supports_adaptive_thinking(bare):
++                # Anciens modeles : budget_tokens, pas de palier max (THINKING_BUDGET).
++                return _garder(("low", "medium", "high", "xhigh"))
++            if not aa._supports_xhigh_effort(bare):
++                return _garder(("low", "medium", "high", "max"))
++        except Exception:
++            return None
++        return _garder(("low", "medium", "high", "xhigh", "max"))
++    if "deepseek" in bare:
++        return _garder(re_.DEEPSEEK_V4_EFFORTS)
++    if "kimi" in bare or re_._KIMI_K3_SLUG_RE.search(bare):
++        return _garder(re_.kimi_supported_efforts(bare))
++    if "glm-5.3" in bare or "glm-5.4" in bare:
++        return _garder(re_.GLM53_EFFORTS)
++    if "glm-5.2" in bare:
++        return _garder(re_.GLM52_EFFORTS)
++    try:
++        from agent.models_dev import get_model_capabilities
++        caps = get_model_capabilities(prov, model or "")
++        if caps is not None and caps.supports_reasoning is False:
++            return ()
++    except Exception:
++        pass
++    return None
++
++
++def _etiquette(label: str, niveau: str, model: str | None) -> str:
++    if niveau == "max" and model:
++        try:
++            from agent.reasoning_effort import is_astra_model
++            if is_astra_model(model):
++                return f"{label} (Astra)"
++        except Exception:
++            pass
++    return label
++
++
+ def clavier_effort(
+     courant: str | None = None,
+     prefixe: str = "me",
+     prefixe_global: str = "meg",
+     retour: bool = False,
+     tous: bool = False,
++    niveaux: tuple[str, ...] | None = None,
++    modele: str | None = None,
+ ) -> InlineKeyboardMarkup:
+     # Deux colonnes : a gauche pour la session, a droite pour figer le defaut
+     # global, sans rien taper. Le niveau courant est coche, comme le fournisseur
+     # courant dans /model.
+     rows = []
+     for i, (label, niveau) in enumerate(EFFORTS):
++        # `niveaux` filtre l'affichage mais `i` reste l'indice dans EFFORTS.
++        if niveaux is not None and niveau not in niveaux:
++            continue
++        label = _etiquette(label, niveau, modele)
+         if courant and niveau == courant:
+             label = f"✓ {label}"
+         rows.append([
+diff --git a/tests/gateway/test_telegram_effort.py b/tests/gateway/test_telegram_effort.py
+index f19c7301aea..326cdad3809 100644
+--- a/tests/gateway/test_telegram_effort.py
++++ b/tests/gateway/test_telegram_effort.py
+@@ -173,3 +173,76 @@ async def test_application_tous_topics_ecrit_le_global_puis_compte_les_topics(tm
+     assert "13 topics" in texte and "2 topics de duel" in texte
+     runner._retirer_overrides_tous_topics = AsyncMock(side_effect=RuntimeError("disque"))
+     assert "Erreur" in await runner._appliquer_modele_tous_topics(ctx, "opus", "anthropic", None)
++
++
++# --- Clavier filtre par modele --------------------------------------------------
++
++def _boutons(monkeypatch, **kw):
++    import plugins.platforms.telegram.telegram_effort as te
++    monkeypatch.setattr(te, "InlineKeyboardButton", lambda text, callback_data: SimpleNamespace(
++        text=text, callback_data=callback_data))
++    monkeypatch.setattr(te, "InlineKeyboardMarkup", lambda rows: SimpleNamespace(inline_keyboard=rows))
++    return te.clavier_effort("high", **kw).inline_keyboard
++
++
++@pytest.mark.parametrize("provider,model,attendu", [
++    ("openai-codex", "gpt-6-astra", ("low", "medium", "high", "xhigh", "max")),
++    ("openai-codex", "gpt-5.5", ("low", "medium", "high", "xhigh")),
++    ("deepseek", "deepseek-v4-pro", ("low", "medium", "high", "max")),
++    ("routeur", "claude-opus-5-5", ("low", "medium", "high", "xhigh", "max")),
++    ("routeur", "claude-sonnet-5-5-low", ("low", "medium", "high", "xhigh", "max")),
++    ("routeur", "claude-opus-4-8", ("low", "medium", "high", "xhigh", "max")),
++    ("routeur", "claude-sonnet-4-5", ("low", "medium", "high", "xhigh")),
++    ("routeur", "claude-haiku-4-5", ()),
++    ("routeur-api", "dolphin", ()),
++    ("routeur-api", "grok", ()),
++    ("venice", "modele-inconnu", None),
++    ("venice", "", None),
++])
++def test_niveaux_par_modele(provider, model, attendu):
++    from plugins.platforms.telegram.telegram_effort import niveaux_modele
++    assert niveaux_modele(provider, model) == attendu
++
++
++def test_clavier_filtre_garde_les_indices_et_l_etiquette_astra(monkeypatch):
++    niveaux = ("low", "medium", "high", "max")
++    rows = _boutons(monkeypatch, niveaux=niveaux, modele="deepseek-v4-pro")
++    assert [r[0].callback_data for r in rows] == ["me:0", "me:1", "me:2", "me:4"]
++    assert all("Astra" not in r[0].text for r in rows)
++    rows = _boutons(monkeypatch, niveaux=("low", "max"), modele="gpt-6-astra")
++    assert "Astra" in rows[-1][0].text and "Astra" not in rows[0][0].text
++
++
++def test_clavier_sans_niveau_garde_tous_topics_sinon_vide(monkeypatch):
++    assert _boutons(monkeypatch, niveaux=()) == []
++    rows = _boutons(monkeypatch, niveaux=(), tous=True)
++    assert [r[0].callback_data for r in rows] == ["mt:0"]
++
++
++def test_clavier_inconnu_montre_la_liste_complete(monkeypatch):
++    assert len(_boutons(monkeypatch, niveaux=None)) == len(EFFORTS)
++
++
++@pytest.mark.asyncio
++async def test_proposer_effort_modele_sans_raisonnement_sans_clavier(monkeypatch):
++    _boutons(monkeypatch)
++    a = _adapter()
++    q = _query()
++    await a._proposer_effort(q, "ok", "high", tous=False, provider="routeur-api", model="dolphin")
++    assert q.edit_message_text.await_args.kwargs["reply_markup"] is None
++    q2 = _query(msg_id=43)
++    await a._proposer_effort(q2, "ok", "high", tous=True, provider="routeur-api", model="dolphin")
++    rows = q2.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard
++    assert [r[0].callback_data for r in rows] == ["mt:0"]
++
++
++@pytest.mark.asyncio
++async def test_redessin_apres_tap_reste_filtre_sur_le_modele_courant(monkeypatch):
++    _boutons(monkeypatch)
++    a = _adapter()
++    q = _query()
++    await a._proposer_effort(q, "ok", "high", provider="deepseek", model="deepseek-v4-pro")
++    a._menu_apply_command = AsyncMock()
++    await a._appliquer_effort(q, 4, False, "me", "meg", retour=False)
++    rows = q.edit_message_reply_markup.await_args.kwargs["reply_markup"].inline_keyboard
++    assert [r[0].callback_data for r in rows] == ["me:0", "me:1", "me:2", "me:4"]

@@ -1,0 +1,34 @@
+From e2d8f506cb6f179ec94beb5ae570a6f702684a21 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Skills : copies d'agents (.agents, .cursor, .kiro...) sous un
+ paquet ignorees du prompt
+
+gstack range 9 copies de ses 54 skills dans des dossiers caches. Elles
+etaient toutes listees dans le prompt systeme : 495 lignes, 53 k caracteres
+sur 75 k. Mesure 2026-10-24 : liste 75 516 -> 22 377 caracteres.
+
+Retouche: R26
+---
+ agent/skill_utils.py | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/agent/skill_utils.py b/agent/skill_utils.py
+index eebbeb15a16..5eaa85a13ef 100644
+--- a/agent/skill_utils.py
++++ b/agent/skill_utils.py
+@@ -28,7 +28,13 @@ EXCLUDED_SKILL_DIRS = frozenset((
+ 
+ # Progressive-disclosure support dirs inside a skill package: loaded explicitly
+ # via skill_view(skill, file_path=...), never scanned as standalone skills.
+-SKILL_SUPPORT_DIRS = frozenset(("references", "templates", "assets", "scripts"))
++SKILL_SUPPORT_DIRS = frozenset((
++    "references", "templates", "assets", "scripts",
++    # Copies d'un meme paquet pour d'autres agents (gstack: .agents, .cursor...).
++    # Ignorees seulement sous un dossier qui porte un SKILL.md.
++    ".agents", ".cursor", ".factory", ".gbrain", ".hermes",
++    ".kiro", ".openclaw", ".opencode", ".slate",
++))
+ 
+ def is_excluded_skill_path(path, *, root: Optional[Path] = None) -> bool:
+     """True if *path* should be skipped by skill scanners (VCS/dependency/cache

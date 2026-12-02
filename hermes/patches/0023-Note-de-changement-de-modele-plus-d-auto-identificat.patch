@@ -1,0 +1,39 @@
+From 8e99a5a294ee35d0e578552ad89762d8367ab6c2 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Note de changement de modele : plus d'auto-identification
+ exigee dans la reponse
+
+---
+ gateway/slash_commands_model.py      | 3 ++-
+ hermes_cli/cli_model_switch_mixin.py | 3 ++-
+ 2 files changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/gateway/slash_commands_model.py b/gateway/slash_commands_model.py
+index 663882dc7da..c9da15914fe 100644
+--- a/gateway/slash_commands_model.py
++++ b/gateway/slash_commands_model.py
+@@ -244,7 +244,8 @@ class GatewayModelCommandsMixin:
+             f"{format_model_for_display(result.new_model)} "
+             f"via {result.provider_label or result.target_provider}. "
+             f"{'This override applies to the next turn only. ' if one_turn else ''}"
+-            f"Adjust your self-identification accordingly.]"
++            f"This is internal bookkeeping only: continue the conversation normally, "
++            f"do not announce or identify the model switch in your reply.]"
+         )
+         self._session_model_overrides[ctx.session_key] = {
+             "model": result.new_model, "provider": result.target_provider, "api_key": result.api_key,
+diff --git a/hermes_cli/cli_model_switch_mixin.py b/hermes_cli/cli_model_switch_mixin.py
+index cc74086f109..79e926fe4e7 100644
+--- a/hermes_cli/cli_model_switch_mixin.py
++++ b/hermes_cli/cli_model_switch_mixin.py
+@@ -130,7 +130,8 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
+         f"[Note: model was just switched from {_display_old} to {_display_new} "
+         f"via {result.provider_label or result.target_provider}. "
+         f"{'This override applies to the next turn only. ' if one_turn else ''}"
+-        f"Adjust your self-identification accordingly.]")
++        f"This is internal bookkeeping only: continue the conversation normally, "
++        f"do not announce or identify the model switch in your reply.]")
+     _cprint(f"  {t('cli.model.switched', model=_display_new)}")
+     _cprint(f"    {t('gateway.model.provider_label', provider=result.provider_label or result.target_provider)}")
+     if result.target_provider == "moa":

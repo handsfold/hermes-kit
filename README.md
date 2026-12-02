@@ -54,7 +54,7 @@ Running the command again is safe: every step already done is skipped.
 
 - **A private QG in Telegram.** 3 topics (QG, Coach, Ideas), created by Hermes itself. No group, no manual setup.
 - **The official Hermes**, pinned at the tested tag `v2026.9.14`. Its code is untouched.
-- **A local proxy** that lets Hermes run on your Claude Code subscription ([claude-proxy](https://github.com/handsfold/claude-proxy)).
+- **A local proxy** that lets Hermes run on your Claude Code subscription ([claude-proxy](https://github.com/Topxl/claude-proxy)).
 - **28 skills** ready to use, and a **skill router** that picks the right one before the model sees your message.
 - **3 plugins**: `telegram-menus` (a `/menu` with buttons), `mode-objectif` (keep a goal across turns), `aiguilleur` (the router).
 - **22 Claude Code hooks**: guard rails that block risky commands, leaked secrets and unsafe edits.

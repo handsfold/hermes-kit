@@ -1,0 +1,94 @@
+From a71179fdea733bb4479d93fb7bb4cdf73c399cd8 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Selecteur de modeles : Claude seulement chez le fournisseur
+ model_catalog.claude_via
+
+USER passe Claude par son routeur local (abonnement). Un Claude choisi
+chez OpenRouter, Nous ou Copilot serait facture a l'usage. 2026-10-15.
+
+Retouche: R24
+---
+ hermes_cli/model_switch_providers.py       | 29 ++++++++++++++++++++++
+ tests/hermes_cli/test_picker_claude_via.py | 25 +++++++++++++++++++
+ 2 files changed, 54 insertions(+)
+ create mode 100644 tests/hermes_cli/test_picker_claude_via.py
+
+diff --git a/hermes_cli/model_switch_providers.py b/hermes_cli/model_switch_providers.py
+index 958d0361688..4d8d66bc923 100644
+--- a/hermes_cli/model_switch_providers.py
++++ b/hermes_cli/model_switch_providers.py
+@@ -1334,6 +1334,8 @@ def _finalize_picker_rows(results: list, user_providers, current_model: str) ->
+     except Exception:
+         pass
+ 
++    results = _masquer_claude_hors_routeur(results)
++
+     # A custom/uncurated model set via `/model <provider>/<name>` would be invisible in every
+     # picker (main and MoA slot pickers read these rows); inject it at the front of the current
+     # provider's row.
+@@ -1356,6 +1358,33 @@ def _finalize_picker_rows(results: list, user_providers, current_model: str) ->
+     return results
+ 
+ 
++_CLAUDE_MODEL = re.compile(r"(^|/)(anthropic/|claude)", re.IGNORECASE)
++
++
++def _masquer_claude_hors_routeur(results: list) -> list:
++    """Retire les modeles Claude des fournisseurs autres que ``model_catalog.claude_via``.
++
++    USER passe Claude par son routeur local (abonnement). Un Claude choisi par erreur
++    chez OpenRouter, Nous ou Copilot serait facture a l'usage. Sans la cle, rien ne change."""
++    try:
++        from hermes_cli.config import load_config_readonly
++        via = str((load_config_readonly().get("model_catalog") or {}).get("claude_via") or "").strip().lower()
++    except Exception:
++        return results
++    if not via:
++        return results
++    for row in results:
++        if str(row.get("slug", "")).strip().lower() == via:
++            continue
++        models = row.get("models") or []
++        gardes = [m for m in models if not _CLAUDE_MODEL.search(str(m))]
++        retires = len(models) - len(gardes)
++        if retires:
++            row["models"] = gardes
++            row["total_models"] = max(len(gardes), int(row.get("total_models") or 0) - retires)
++    return results
++
++
+ def _prepend_moa_picker_provider(providers: list[dict], current_provider: str = "") -> list[dict]:
+     """Add the virtual MoA provider row used by interactive model pickers.
+ 
+diff --git a/tests/hermes_cli/test_picker_claude_via.py b/tests/hermes_cli/test_picker_claude_via.py
+new file mode 100644
+index 00000000000..31926fd860d
+--- /dev/null
++++ b/tests/hermes_cli/test_picker_claude_via.py
+@@ -0,0 +1,25 @@
++"""Retouche R24 : Claude ne s'affiche que chez le fournisseur ``model_catalog.claude_via``."""
++
++from hermes_cli import model_switch_providers as msp
++
++
++def _rows():
++    return [
++        {"slug": "openrouter", "models": ["anthropic/claude-opus-5.5", "deepseek/deepseek-v4.1-flash"], "total_models": 61},
++        {"slug": "copilot", "models": ["claude-sonnet-5", "gpt-5"], "total_models": 2},
++        {"slug": "routeur", "models": ["claude-opus-5-5", "grok"], "total_models": 2},
++    ]
++
++
++def test_claude_retire_hors_routeur(monkeypatch):
++    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: {"model_catalog": {"claude_via": "routeur"}})
++    rows = {r["slug"]: r for r in msp._masquer_claude_hors_routeur(_rows())}
++    assert rows["openrouter"]["models"] == ["deepseek/deepseek-v4.1-flash"]
++    assert rows["openrouter"]["total_models"] == 60
++    assert rows["copilot"]["models"] == ["gpt-5"]
++    assert rows["routeur"]["models"] == ["claude-opus-5-5", "grok"]
++
++
++def test_sans_cle_rien_ne_change(monkeypatch):
++    monkeypatch.setattr("hermes_cli.config.load_config_readonly", dict)
++    assert msp._masquer_claude_hors_routeur(_rows()) == _rows()

@@ -1,0 +1,543 @@
+From a9ea4b1624c832043dc576cb9b64aee390df000c Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Selecteur /model : [prive] garde ses Claude, reponse a la
+ racine d'un topic ignoree, overrides fusionnes, groupe Autre
+
+---
+ gateway/run.py                                | 27 +++++--
+ gateway/slash_commands_model.py               | 19 ++---
+ hermes_cli/model_switch_providers.py          |  3 +-
+ hermes_cli/models_catalog_static.py           | 34 ++++++---
+ plugins/platforms/telegram/adapter.py         | 74 +++++++++++++------
+ .../test_save_model_overrides_sanitized.py    | 71 ++++++++++++++++++
+ tests/gateway/test_telegram_model_picker.py   | 45 +++++++++--
+ 7 files changed, 222 insertions(+), 51 deletions(-)
+ create mode 100644 tests/gateway/test_save_model_overrides_sanitized.py
+
+diff --git a/gateway/run.py b/gateway/run.py
+index e3bf2a470ac..983b2d4e3e0 100644
+--- a/gateway/run.py
++++ b/gateway/run.py
+@@ -3893,15 +3893,32 @@ class GatewayRunner(
+             logger.info("Restored %d persisted session model override(s).", len(result))
+         return result
+ 
+-    def _save_model_overrides(self) -> None:
+-        """Persist ``_session_model_overrides`` to disk (0600 : holds api keys)."""
++    def _save_model_overrides(self, *, removed_session_keys: tuple[str, ...] = ()) -> None:
++        """Persist ``_session_model_overrides`` to disk (0600 : holds api keys).
++
++        Live overrides can carry non-JSON runtime objects (a rehydrated
++        ``credential_pool``, #3418374): serialize only the keys
++        ``_load_model_overrides`` reads back, so one live object can never
++        silently strand every topic's model choice on disk.
++        """
+         try:
+             path = self._MODEL_OVERRIDE_PATH
+             path.parent.mkdir(parents=True, exist_ok=True)
++            keep = ("model", "provider", "api_key", "base_url", "api_mode")
++            try:  # fusion : un dict memoire partiel ne doit pas effacer les autres topics
++                data = json.loads(path.read_text(encoding="utf-8"))
++                if not isinstance(data, dict):
++                    data = {}
++            except (FileNotFoundError, json.JSONDecodeError, OSError):
++                data = {}
++            for session_key, override in dict(self._session_model_overrides).items():
++                if not isinstance(override, dict) or not override.get("model"):
++                    continue
++                data[session_key] = {k: override.get(k) for k in keep if override.get(k) is not None}
++            for session_key in removed_session_keys:
++                data.pop(session_key, None)
+             tmp = path.with_suffix(".json.tmp")
+-            # dict() : _session_model_overrides is a live view over SessionState,
+-            # not a plain dict, and json cannot serialise the view itself.
+-            tmp.write_text(json.dumps(dict(self._session_model_overrides), indent=2), encoding="utf-8")
++            tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+             try:
+                 os.chmod(tmp, 0o600)
+             except OSError:
+diff --git a/gateway/slash_commands_model.py b/gateway/slash_commands_model.py
+index c9da15914fe..101a4d7c5e5 100644
+--- a/gateway/slash_commands_model.py
++++ b/gateway/slash_commands_model.py
+@@ -374,11 +374,11 @@ class GatewayModelCommandsMixin:
+         async with self._model_switch_lock():
+             return await self._commit_model_switch_locked(result, ctx, source=source, picker=picker)
+ 
+-    # Providers dont l'override de topic est voulu a part (duels de modeles) : jamais balayes.
+-    _PROVIDERS_EPARGNES_TOUS_TOPICS = ("routeur-duel",)
++    # Choix locaux a conserver lors d'une application globale.
++    _PROVIDERS_EPARGNES_TOUS_TOPICS = ("routeur-duel", "[prive]")
+ 
+     async def _retirer_overrides_tous_topics(self) -> tuple[int, int]:
+-        """Retire l'override de modele de toutes les sessions, sauf les duels (routeur-duel).
++        """Retire les overrides sauf les choix locaux [prive] et PyRIT.
+ 
+         Memoire, store et miroir disque (sauvegarde `.bak-tous-topics` avant ecriture).
+         Retourne ``(retires, epargnes)`` ; leve si le store refuse un retrait.
+@@ -388,7 +388,7 @@ class GatewayModelCommandsMixin:
+         overrides = self._session_model_overrides
+         cles = list(dict(overrides).keys())
+         epargnes = 0
+-        retires = 0
++        retires: list[str] = []
+         chemin = GatewayRunner._MODEL_OVERRIDE_PATH
+         with contextlib.suppress(OSError):
+             if chemin.exists():
+@@ -396,17 +396,18 @@ class GatewayModelCommandsMixin:
+         try:
+             for cle in cles:
+                 ov = overrides.get(cle) or {}
+-                if str(ov.get("provider") or "") in self._PROVIDERS_EPARGNES_TOUS_TOPICS:
++                provider = str(ov.get("provider") or "").strip().lower().removeprefix("custom:")
++                if provider in self._PROVIDERS_EPARGNES_TOUS_TOPICS:
+                     epargnes += 1
+                     continue
+                 await self.async_session_store.set_model_override(cle, None)
+                 overrides.pop(cle, None)
+-                retires += 1
++                retires.append(cle)
+                 with contextlib.suppress(Exception):
+                     self._evict_cached_agent(cle)
+         finally:
+-            self._save_model_overrides()
+-        return retires, epargnes
++            self._save_model_overrides(removed_session_keys=tuple(retires))
++        return len(retires), epargnes
+ 
+     async def _appliquer_modele_tous_topics(
+         self, ctx: _ModelSwitchContext, model_id: str, provider_slug: str, source
+@@ -426,7 +427,7 @@ class GatewayModelCommandsMixin:
+         n = max(retires, 1)
+         texte = f"Applique a {n} topic{'s' if n > 1 else ''} : {result.new_model}."
+         if epargnes:
+-            texte += f" {epargnes} topic{'s' if epargnes > 1 else ''} de duel (routeur-duel) conserve{'s' if epargnes > 1 else ''}."
++            texte += f" {epargnes} topic{'s' if epargnes > 1 else ''} protégé{'s' if epargnes > 1 else ''} ([prive] ou PyRIT)."
+         return texte
+ 
+     def _channel_override_for(self, source):
+diff --git a/hermes_cli/model_switch_providers.py b/hermes_cli/model_switch_providers.py
+index b079d376b8b..d54182ccc3a 100644
+--- a/hermes_cli/model_switch_providers.py
++++ b/hermes_cli/model_switch_providers.py
+@@ -1399,7 +1399,8 @@ def _masquer_claude_hors_routeur(results: list) -> list:
+     if not via:
+         return results
+     for row in results:
+-        if str(row.get("slug", "")).strip().lower() == via:
++        slug = str(row.get("slug", "")).strip().lower()
++        if slug == via or slug.startswith(via + "-"):  # [prive] garde ses Claude
+             continue
+         models = row.get("models") or []
+         gardes = [m for m in models if not _CLAUDE_MODEL.search(str(m))]
+diff --git a/hermes_cli/models_catalog_static.py b/hermes_cli/models_catalog_static.py
+index 055294bc989..e69c64ac695 100644
+--- a/hermes_cli/models_catalog_static.py
++++ b/hermes_cli/models_catalog_static.py
+@@ -439,7 +439,7 @@ PROVIDER_GROUPS: dict[str, tuple[str, str, list[str]]] = {
+     "kimi":     ("Kimi / Moonshot", "Coding Plan, Moonshot global & China endpoints", ["kimi-coding", "kimi-coding-cn"]),
+     "minimax":  ("MiniMax",         "Global, OAuth Coding Plan & China endpoints",     ["minimax", "minimax-oauth", "minimax-cn"]),
+     "xai":      ("xAI Grok",        "Direct API or SuperGrok / Premium+ OAuth",        ["xai", "xai-oauth"]),
+-    "google":   ("Google Gemini",   "Google AI Studio (API key)",                     ["gemini"]),
++    "autre":    ("Autre",           "Z.AI / GLM, Google Gemini, PyRIT",                ["zai", "gemini", "custom:routeur-duel", "routeur-duel"]),
+     "openai":   ("OpenAI",          "ChatGPT/Codex subscription or direct OpenAI API", ["openai-codex", "openai-api"]),
+     "qwen":     ("Qwen",            "Qwen Cloud / DashScope, Coding Plan, Token Plan & Qwen CLI OAuth", ["alibaba", "alibaba-cn", "alibaba-coding-plan", "alibaba-coding-plan-cn", "alibaba-token-plan", "alibaba-token-plan-cn", "qwen-oauth"]),
+     "opencode": ("OpenCode",        "Zen pay-as-you-go or Go subscription", ["opencode-zen", "opencode-go"]),
+@@ -447,15 +447,29 @@ PROVIDER_GROUPS: dict[str, tuple[str, str, list[str]]] = {
+     "tencent":  ("Tencent Hy",      "Hy4 / Hy3 via TokenHub & TokenPlan", ["tencent-tokenhub", "tencent-tokenplan"]),
+ }
+ 
+-# Reverse index: member slug -> group_id.
+-_SLUG_TO_GROUP: dict[str, str] = {
+-    slug: gid for gid, (_label, _desc, members) in PROVIDER_GROUPS.items() for slug in members
+-}
++def get_provider_groups() -> dict[str, tuple[str, str, list[str]]]:
++    """PROVIDER_GROUPS + override a chaud: ``model_picker.provider_groups`` dans config.yaml
++    (``id: {label, description, members}``), relu a chaque appel. Un id present remplace le defaut;
++    ``members: []`` supprime le groupe."""
++    groups = dict(PROVIDER_GROUPS)
++    try:
++        from hermes_cli.config import read_raw_config_readonly
++        over = ((read_raw_config_readonly().get("model_picker") or {}).get("provider_groups") or {})
++        for gid, g in over.items():
++            members = [str(m).strip().lower() for m in (g.get("members") or [])]
++            if members:
++                groups[gid] = (g.get("label") or gid, g.get("description") or "", members)
++            else:
++                groups.pop(gid, None)
++    except Exception:
++        pass  # config illisible: defauts du code
++    return groups
+ 
+ 
+ def provider_group_for_slug(slug: str) -> str:
+     """Return the group_id a provider slug belongs to, or "" if ungrouped."""
+-    return _SLUG_TO_GROUP.get(str(slug or "").strip().lower(), "")
++    s = str(slug or "").strip().lower()
++    return next((gid for gid, (_l, _d, ms) in get_provider_groups().items() if s in ms), "")
+ 
+ 
+ def group_providers(slugs):
+@@ -466,9 +480,11 @@ def group_providers(slugs):
+     restricted to the members present in ``slugs``.
+     """
+     present = set(slugs)
++    groups = get_provider_groups()
++    slug_to_group = {m: gid for gid, (_l, _d, ms) in groups.items() for m in ms}
+     group_members = {
+         gid: [m for m in members if m in present]
+-        for gid, (_label, _desc, members) in PROVIDER_GROUPS.items()
++        for gid, (_label, _desc, members) in groups.items()
+     }
+     rows = []
+     seen: set[str] = set()
+@@ -478,7 +494,7 @@ def group_providers(slugs):
+         if not s or s in seen:
+             continue
+         seen.add(s)
+-        gid = _SLUG_TO_GROUP.get(s, "")
++        gid = slug_to_group.get(s, "")
+         if not gid:
+             rows.append({"kind": "single", "slug": s})
+             continue
+@@ -489,7 +505,7 @@ def group_providers(slugs):
+         if len(members) <= 1:
+             rows.append({"kind": "single", "slug": members[0]})
+         else:
+-            label, desc, _ = PROVIDER_GROUPS[gid]
++            label, desc, _ = groups[gid]
+             rows.append({"kind": "group", "group_id": gid, "label": label,
+                          "description": desc, "members": list(members)})
+     return rows
+diff --git a/plugins/platforms/telegram/adapter.py b/plugins/platforms/telegram/adapter.py
+index bf05da0f9f5..b46f1a6f779 100644
+--- a/plugins/platforms/telegram/adapter.py
++++ b/plugins/platforms/telegram/adapter.py
+@@ -4305,6 +4305,13 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+                 return slug
+         return get_label
+ 
++    @staticmethod
++    def _model_picker_state_key(chat_id: str, thread_id: Any = None) -> str:
++        """Keep Telegram forum-topic picker state isolated inside a shared group chat."""
++        chat = str(chat_id)
++        thread = str(thread_id) if thread_id not in (None, "") else ""
++        return f"{chat}:{thread}" if thread else chat
++
+     async def send_model_picker(
+         self, chat_id: str, providers: list, current_model: str, current_provider: str, session_key: str,
+         on_model_selected, metadata: Optional[dict[str, Any]] = None) -> SendResult:
+@@ -4319,7 +4326,9 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+             )
+ 
+             def _remember(msg):
+-                self._model_picker_state[str(chat_id)] = {
++                state_key = self._model_picker_state_key(
++                    chat_id, metadata.get("thread_id") if metadata else None)
++                self._model_picker_state[state_key] = {
+                     "msg_id": msg.message_id, "providers": providers, "session_key": session_key, "on_model_selected": on_model_selected,
+                     "current_model": current_model, "current_provider": current_provider, "provider_page": 0,
+                     "current_effort": effort_courant}
+@@ -4395,19 +4404,29 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+         import os as _os
+         import urllib.request as _urlrequest
+ 
+-        env_name = {"openrouter": "OPENROUTER_API_KEY", "teamorouter": "TEAMOROUTER_API_KEY"}.get(provider_slug)
++        slug = provider_slug.removeprefix("custom:")
++        env_name = {
++            "openrouter": "OPENROUTER_API_KEY",
++            "teamorouter": "TEAMOROUTER_API_KEY",
++            "[prive]": "[prive]_API_KEY",
++        }.get(slug)
+         key = _os.environ.get(env_name, "") if env_name else ""
+         if not key:
+             return ""
+-        url = ("https://openrouter.ai/api/v1/credits" if provider_slug == "openrouter"
+-               else "https://teamorouter.com/v1/billing/balance")
++        url = {
++            "openrouter": "https://openrouter.ai/api/v1/credits",
++            "teamorouter": "https://teamorouter.com/v1/billing/balance",
++            "[prive]": "https://api.[prive].com/v1/credits",
++        }[slug]
+         try:
+-            req = _urlrequest.Request(url, headers={"Authorization": f"Bearer {key}", "Accept": "application/json"})
+-            with _urlrequest.urlopen(req, timeout=2) as response:
++            req = _urlrequest.Request(url, headers={"Authorization": f"Bearer {key}", "Accept": "application/json", "User-Agent": "hermes/1.0"})
++            with _urlrequest.urlopen(req, timeout=4) as response:
+                 data = _json.loads(response.read())
+-            if provider_slug == "openrouter":
++            if slug == "openrouter":
+                 credit = data.get("data", {})
+                 value = float(credit.get("total_credits", 0)) - float(credit.get("total_usage", 0))
++            elif slug == "[prive]":
++                value = float(data["available"] if data.get("available") is not None else data["balance"])
+             else:
+                 value = float(data["balance"]["value"])
+             return f" · ${value:.2f}"
+@@ -4416,10 +4435,10 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+ 
+     @staticmethod
+     def _provider_button(p: dict) -> InlineKeyboardButton:
+-        count = p.get("total_models", len(p.get("models", [])))
+         slug = p.get("slug", "")
+-        balance = TelegramAdapter._provider_balance(slug) if slug in {"openrouter", "teamorouter"} else ""
+-        label = f"{p['name']} ({count}){balance}"
++        base_slug = slug.removeprefix("custom:")
++        balance = TelegramAdapter._provider_balance(slug) if base_slug in {"openrouter", "teamorouter", "[prive]"} else ""
++        label = f"{p['name']}{balance}"
+         if p.get("is_current"):
+             label = f"✓ {label}"
+         return InlineKeyboardButton(label, callback_data=f"mp:{slug}")
+@@ -4459,8 +4478,7 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+             for row in group_providers([p.get("slug") for p in providers]):
+                 if row["kind"] == "group":
+                     members = [by_slug[m] for m in row["members"] if m in by_slug]
+-                    count = sum(m.get("total_models", len(m.get("models", []))) for m in members)
+-                    label = f"{row['label']} ▸ ({count})"
++                    label = f"{row['label']} ▸"
+                     if any(m.get("is_current") for m in members):
+                         label = f"✓ {label}"
+                     buttons.append(InlineKeyboardButton(label, callback_data=f"mpg:{row['group_id']}"))
+@@ -4651,10 +4669,12 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+             return None
+         return idx, model_list[idx], state.get("selected_provider", ""), callback
+ 
+-    async def _picker_switch(self, query, chat_id: str, model_id: str, provider_slug: str, callback) -> None:
++    async def _picker_switch(
++        self, query, chat_id: str, state_key: str, model_id: str, provider_slug: str, callback
++    ) -> None:
+         """Perform the model switch, render the result, and drop the picker state."""
+         switch_failed = False
+-        effort_courant = (self._model_picker_state.get(chat_id) or {}).get("current_effort")
++        effort_courant = (self._model_picker_state.get(state_key) or {}).get("current_effort")
+         try:
+             result_text = await callback(chat_id, model_id, provider_slug)
+         except Exception as exc:
+@@ -4673,7 +4693,7 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+             await self._proposer_effort(query, result_text, effort_courant, tous=tous,
+                                         provider=provider_slug, model=model_id)
+         await query.answer(text=_toast("platform.telegram.picker.switch_failed" if switch_failed else "platform.telegram.picker.switched"))
+-        self._model_picker_state.pop(chat_id, None)
++        self._model_picker_state.pop(state_key, None)
+ 
+     @staticmethod
+     async def _parse_page(query, raw: str) -> Optional[int]:
+@@ -4685,7 +4705,10 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+ 
+     async def _handle_model_picker_callback(self, query, data: str, chat_id: str) -> None:
+         """Handle model picker callbacks (mp:/mpg:/mpv:/mm:/mc:/mb/mx/mg:)."""
+-        state = self._model_picker_state.get(chat_id)
++        message = getattr(query, "message", None)
++        state_key = self._model_picker_state_key(
++            chat_id, getattr(message, "message_thread_id", None))
++        state = self._model_picker_state.get(state_key)
+         if not state:
+             await query.answer(text=_toast("platform.telegram.picker.expired_model"))
+             return
+@@ -4713,7 +4736,7 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+             sel = await self._picker_selection(query, state, data[3:])
+             if sel is not None:
+                 _idx, model_id, provider_slug, callback = sel
+-                await self._picker_switch(query, chat_id, model_id, provider_slug, callback)
++                await self._picker_switch(query, chat_id, state_key, model_id, provider_slug, callback)
+         elif data.startswith("mm:"):  # model selected: warn if expensive, else perform the switch
+             sel = await self._picker_selection(query, state, data[3:])
+             if sel is None:
+@@ -4733,12 +4756,12 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+                     parse_mode=ParseMode.MARKDOWN_V2, reply_markup=keyboard)
+                 await query.answer(text=_toast("platform.telegram.picker.confirm_selection"))
+                 return
+-            await self._picker_switch(query, chat_id, model_id, provider_slug, callback)
++            await self._picker_switch(query, chat_id, state_key, model_id, provider_slug, callback)
+         elif data.startswith("mpg:"):  # provider group selected: show member providers
+             group_id = data[4:]
+             try:
+-                from hermes_cli.models_catalog_static import PROVIDER_GROUPS
+-                _label, _desc, member_slugs = PROVIDER_GROUPS.get(group_id, ("", "", []))
++                from hermes_cli.models_catalog_static import get_provider_groups
++                _label, _desc, member_slugs = get_provider_groups().get(group_id, ("", "", []))
+             except Exception:
+                 _label, member_slugs = "", []
+             by_slug = {p["slug"]: p for p in state["providers"]}
+@@ -4757,7 +4780,7 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+         elif data == "mb":  # back to provider list (folds groups)
+             await self._picker_show_providers(query, state, int(state.get("provider_page", 0) or 0), get_label)
+         elif data == "mx":
+-            self._model_picker_state.pop(chat_id, None)
++            self._model_picker_state.pop(state_key, None)
+             await query.edit_message_text(text=t("platform.telegram.picker.cancelled"), reply_markup=None)
+             await query.answer()
+         else:
+@@ -6178,6 +6201,11 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+     def _is_reply_to_bot(self, message: Message) -> bool:
+         if not self._bot or not getattr(message, "reply_to_message", None):
+             return False
++        rm = message.reply_to_message
++        # En forum, un message sans citation pointe vers la racine du topic (créée par le bot) : pas une vraie réponse.
++        if getattr(rm, "forum_topic_created", None) or (
++                getattr(message, "message_thread_id", None) and getattr(rm, "message_id", None) == message.message_thread_id):
++            return False
+         reply_user = getattr(message.reply_to_message, "from_user", None)
+         return bool(reply_user and getattr(reply_user, "id", None) == getattr(self._bot, "id", None))
+ 
+@@ -6635,6 +6663,10 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+         # plain chatter does not count (two bots answering each other's replies never stop otherwise).
+         if self._bot_sender_suppressed(message):
+             return False
++        _rm = getattr(message, "reply_to_message", None)
++        logger.info("[GATE-DBG] thread=%s rm_id=%s rm_user=%s bot=%s req=%s", getattr(message, "message_thread_id", None),
++                    getattr(_rm, "message_id", None), getattr(getattr(_rm, "from_user", None), "id", None),
++                    getattr(self._bot, "id", None), self._telegram_require_mention())
+         if not self._telegram_require_mention() or self._is_reply_to_bot(message):
+             return True
+         if not self._telegram_guest_mode() and self._message_mentions_bot(message):
+diff --git a/tests/gateway/test_save_model_overrides_sanitized.py b/tests/gateway/test_save_model_overrides_sanitized.py
+new file mode 100644
+index 00000000000..46f3aed1e36
+--- /dev/null
++++ b/tests/gateway/test_save_model_overrides_sanitized.py
+@@ -0,0 +1,71 @@
++"""Regression : _save_model_overrides ne doit plus echouer sur un objet live.
++
++Cas reel du 2026-11-22 : une rehydratation remet ``credential_pool`` (objet
++``CredentialPool``) dans l'override de session ; ``json.dumps`` echouait, le
++fichier disque restait bloque sur son dernier contenu valide et, au
++redemarrage, le topic retrouvait un modele perime.
++"""
++
++import json
++import sys
++from pathlib import Path
++
++REPO = Path(__file__).resolve().parents[2]
++sys.path.insert(0, str(REPO))
++
++from gateway.run import GatewayRunner
++
++
++class _FakeCredentialPool:
++    """Double minimal : se serialise mal, comme le vrai objet live."""
++
++
++def test_save_sanitizes_live_objects(tmp_path):
++    runner = GatewayRunner.__new__(GatewayRunner)
++    runner._MODEL_OVERRIDE_PATH = tmp_path / "gateway_model_overrides.json"
++    runner._session_model_overrides = {
++        "agent:main:telegram:group:-100:635": {
++            "model": "gemini-4-hydrogen-xhigh",
++            "provider": "antigravity",
++            "api_key": "k",
++            "base_url": "http://127.0.0.1:8319/v1",
++            "api_mode": "chat_completions",
++            "credential_pool": _FakeCredentialPool(),
++        },
++    }
++    runner._save_model_overrides()
++    data = json.loads(runner._MODEL_OVERRIDE_PATH.read_text(encoding="utf-8"))
++    entry = data["agent:main:telegram:group:-100:635"]
++    assert entry["model"] == "gemini-4-hydrogen-xhigh"
++    assert entry["provider"] == "antigravity"
++    assert "credential_pool" not in entry
++    # Le fichier ne doit contenir que ce que _load_model_overrides relit.
++    assert set(entry) <= {"model", "provider", "api_key", "base_url", "api_mode"}
++
++
++def test_save_skips_empty_overrides(tmp_path):
++    runner = GatewayRunner.__new__(GatewayRunner)
++    runner._MODEL_OVERRIDE_PATH = tmp_path / "gateway_model_overrides.json"
++    runner._session_model_overrides = {
++        "s1": {"provider": "x"},  # pas de model -> ignore
++        "s2": {"model": "m", "provider": "p"},
++    }
++    runner._save_model_overrides()
++    data = json.loads(runner._MODEL_OVERRIDE_PATH.read_text(encoding="utf-8"))
++    assert list(data) == ["s2"]
++
++
++def test_saved_file_round_trips_through_loader(tmp_path, monkeypatch):
++    runner = GatewayRunner.__new__(GatewayRunner)
++    runner._MODEL_OVERRIDE_PATH = tmp_path / "gateway_model_overrides.json"
++    runner._session_model_overrides = {
++        "s1": {"model": "m", "provider": "p", "api_key": "k",
++               "base_url": "http://h/v1", "api_mode": "chat_completions",
++               "credential_pool": _FakeCredentialPool()},
++    }
++    runner._save_model_overrides()
++    loader = GatewayRunner.__new__(GatewayRunner)
++    loader._MODEL_OVERRIDE_PATH = runner._MODEL_OVERRIDE_PATH
++    restored = loader._load_model_overrides()
++    assert restored["s1"]["model"] == "m"
++    assert restored["s1"]["api_key"] == "k"
+diff --git a/tests/gateway/test_telegram_model_picker.py b/tests/gateway/test_telegram_model_picker.py
+index eb25dcff393..85251070454 100644
+--- a/tests/gateway/test_telegram_model_picker.py
++++ b/tests/gateway/test_telegram_model_picker.py
+@@ -60,6 +60,7 @@ class TestTelegramModelPicker:
+         query.data = "mb"
+         query.message = MagicMock()
+         query.message.chat_id = 12345
++        query.message.message_thread_id = None
+         query.from_user = MagicMock()
+         query.answer = AsyncMock()
+         query.edit_message_text = AsyncMock()
+@@ -129,21 +130,53 @@ async def test_group_model_picker_switch_follows_callback_allowlist(monkeypatch,
+     assert ("-100777" in adapter._model_picker_state) is not switches
+ 
+ 
++@pytest.mark.asyncio
++async def test_model_picker_state_isolated_by_forum_topic():
++    adapter = _make_adapter()
++    first = {
++        "providers": [{"slug": "provider-a", "name": "Provider A", "models": ["model-a"]}],
++        "current_model": "old-a", "current_provider": "old-a-provider", "session_key": "topic-a",
++        "on_model_selected": AsyncMock(), "msg_id": 10,
++    }
++    second = {
++        "providers": [{"slug": "provider-b", "name": "Provider B", "models": ["model-b"]}],
++        "current_model": "old-b", "current_provider": "old-b-provider", "session_key": "topic-b",
++        "on_model_selected": AsyncMock(), "msg_id": 11,
++    }
++    key_a = adapter._model_picker_state_key("-100777", 101)
++    key_b = adapter._model_picker_state_key("-100777", 202)
++    adapter._model_picker_state[key_a] = first
++    adapter._model_picker_state[key_b] = second
++    adapter._picker_show_models = AsyncMock()
++    query = SimpleNamespace(
++        message=SimpleNamespace(message_thread_id=101), answer=AsyncMock(), edit_message_text=AsyncMock())
++
++    await adapter._handle_model_picker_callback(query, "mp:provider-a", "-100777")
++
++    assert first["selected_provider"] == "provider-a"
++    assert second.get("selected_provider") is None
++    adapter._picker_show_models.assert_awaited_once_with(query, first, 0)
+ 
+ 
+ def test_provider_buttons_show_live_wallet_balances(monkeypatch):
+     monkeypatch.setattr(TelegramAdapter, "_provider_balance", staticmethod(
+-        lambda slug: " · $12.34" if slug == "openrouter" else " · $4.87"))
++        lambda slug: {
++            "openrouter": " · $12.34",
++            "custom:teamorouter": " · $4.87",
++            "custom:[prive]": " · $1.16",
++        }.get(slug, "")))
+     seen = []
+     monkeypatch.setattr("plugins.platforms.telegram.adapter.InlineKeyboardButton",
+                         lambda text, callback_data: seen.append((text, callback_data)) or text)
+     TelegramAdapter._provider_button({"slug": "openrouter", "name": "OpenRouter", "total_models": 5})
+-    TelegramAdapter._provider_button({"slug": "teamorouter", "name": "TeamoRouter", "total_models": 7})
+-    TelegramAdapter._provider_button({"slug": "openai-codex", "name": "Codex", "total_models": 2})
++    TelegramAdapter._provider_button({"slug": "custom:teamorouter", "name": "TeamRouter", "total_models": 7})
++    TelegramAdapter._provider_button({"slug": "custom:[prive]", "name": "[prive]", "total_models": 3})
++    TelegramAdapter._provider_button({"slug": "openai-codex", "name": "ChatGPT (20 $/m)", "total_models": 2})
+     assert seen == [
+-        ("OpenRouter (5) · $12.34", "mp:openrouter"),
+-        ("TeamoRouter (7) · $4.87", "mp:teamorouter"),
+-        ("Codex (2)", "mp:openai-codex"),
++        ("OpenRouter · $12.34", "mp:openrouter"),
++        ("TeamRouter · $4.87", "mp:custom:teamorouter"),
++        ("[prive] · $1.16", "mp:custom:[prive]"),
++        ("ChatGPT (20 $/m)", "mp:openai-codex"),
+     ]
+ 
+ 

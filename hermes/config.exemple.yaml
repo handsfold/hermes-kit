@@ -517,6 +517,7 @@ model_catalog:
     - routeur-duel
     - custom:routeur-duel
     - teamorouter
+    - openrouter
   libelles:
     antigravity: Gemini (20 $/m)
     freellmapi: FreeLLMAPI

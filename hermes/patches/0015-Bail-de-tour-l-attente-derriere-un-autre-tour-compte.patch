@@ -1,0 +1,74 @@
+From 6f62958881e6cc2ca09e729ccf075ee262a4aae3 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Bail de tour : l'attente derriere un autre tour compte comme
+ activite
+
+Un message Telegram arrive pendant un dispatch QG (API server) sur la meme
+session : il attend le bail SQLite sans jamais toucher l'activite, et le
+gateway le declare fige a 15 min alors qu'il est juste en file. Vu le
+2026-10-13 sur le topic 26336 (attente de 24 min). La duree reste bornee
+par LEASE_WAIT_SECONDS.
+
+Retouche: R22
+---
+ agent/turn_facade_lease.py                   |  9 ++++++
+ tests/agent/test_turn_lease_wait_activity.py | 29 ++++++++++++++++++++
+ 2 files changed, 38 insertions(+)
+ create mode 100644 tests/agent/test_turn_lease_wait_activity.py
+
+diff --git a/agent/turn_facade_lease.py b/agent/turn_facade_lease.py
+index ad7f31cdaf8..03e440b9a6c 100644
+--- a/agent/turn_facade_lease.py
++++ b/agent/turn_facade_lease.py
+@@ -334,6 +334,15 @@ def admit_durable_turn_lease(
+     def _on_wait(elapsed: float) -> None:
+         nonlocal reload_needed, announced
+         reload_needed = announced = True
++        # Queued behind another turn on the same session (e.g. a QG dispatch through the API
++        # server): this turn is alive, not stalled. Without the touch the gateway inactivity
++        # watchdog declares it stuck at 15 min. LEASE_WAIT_SECONDS still bounds the wait. (USER, 2026-10-13)
++        touch = getattr(agent, "_touch_activity", None)
++        if callable(touch):
++            try:
++                touch(f"waiting for another turn on this session ({int(elapsed)}s)")
++            except Exception:
++                logger.debug("turn lease wait: activity touch failed", exc_info=True)
+         agent._emit_status(
+             "⏳ Another Hermes process is using this session; "
+             "waiting for it to finish before starting your turn..."
+diff --git a/tests/agent/test_turn_lease_wait_activity.py b/tests/agent/test_turn_lease_wait_activity.py
+new file mode 100644
+index 00000000000..d7f9f37eb49
+--- /dev/null
++++ b/tests/agent/test_turn_lease_wait_activity.py
+@@ -0,0 +1,29 @@
++"""Queued behind another turn on the same session = alive, not stalled (USER, 2026-10-13)."""
++from types import SimpleNamespace
++
++from agent.turn_facade_lease import admit_durable_turn_lease
++
++
++class _Db:
++    def acquire_session_turn_lease(self, session_id, holder, **kwargs):
++        kwargs["on_wait"](0.0)
++        kwargs["on_wait"](42.0)
++        return False  # stop right after the wait: only the callback is under test
++
++
++def test_waiting_for_turn_lease_touches_activity(monkeypatch):
++    touches, statuses = [], []
++    agent = SimpleNamespace(
++        _session_db=_Db(), _persist_disabled=False, _interrupt_requested=False,
++        _touch_activity=lambda desc, **kw: touches.append(desc),
++        _emit_status=statuses.append,
++    )
++    monkeypatch.setattr(
++        "agent.turn_facade_lease._lease_not_acquired_result", lambda *a, **k: {"final_response": "x"})
++    admission = admit_durable_turn_lease(
++        agent, session_id="s1", relay_turn_id="t1", task_context={"platform": "telegram"},
++        conversation_history=[],
++    )
++    assert admission.early_result == {"final_response": "x"}
++    assert len(touches) == 2 and "42s" in touches[1]
++    assert len(statuses) == 2

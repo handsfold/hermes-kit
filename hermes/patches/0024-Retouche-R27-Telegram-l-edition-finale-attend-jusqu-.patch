@@ -1,0 +1,39 @@
+From 2cdd6f189819340b5df87efc503573565c6675f0 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Retouche: R27 Telegram, l'edition finale attend jusqu'a 30 s
+ en flood control (doublons Opsec)
+
+---
+ plugins/platforms/telegram/adapter.py | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/plugins/platforms/telegram/adapter.py b/plugins/platforms/telegram/adapter.py
+index f4d9e5df20d..2b65cd941f2 100644
+--- a/plugins/platforms/telegram/adapter.py
++++ b/plugins/platforms/telegram/adapter.py
+@@ -192,6 +192,9 @@ _TELEGRAM_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+ # machinery (delivery ledger, streaming fallback) owns the wait instead of the coroutine pinning its worker
+ # — a 97-minute penalty on the boot path froze inbound on every platform (#91969).
+ _FLOOD_INLINE_WAIT_CAP_SECS = 5.0
++# R27 : l'edition FINALE d'un message streame attend plus longtemps. Si elle est refusee, l'envoi final
++# repart en nouveau message et l'apercu deja visible fait doublon (Opsec, 7 cas du 02 au 04/11/2026).
++_FLOOD_FINAL_WAIT_CAP_SECS = 30.0
+ 
+ # Shared per-chat outbound budget (#116312): Telegram counts an editMessageText against the
+ # SAME per-chat allowance as a sendMessage, but streaming previews used to pace only edits at
+@@ -3923,11 +3926,12 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+             retry_after = getattr(e, "retry_after", None)
+             if retry_after is not None or "retry after" in err_str:
+                 wait = retry_after if retry_after else 1.0
+-                if wait > _FLOOD_INLINE_WAIT_CAP_SECS:
++                _cap = _FLOOD_FINAL_WAIT_CAP_SECS if finalize else _FLOOD_INLINE_WAIT_CAP_SECS
++                if wait > _cap:
+                     # Log AFTER the cap check: "waiting 33.0s" followed by no wait misled an investigation.
+                     logger.warning(
+                         "[%s] Telegram flood control, refusing edit (retry_after %.1fs > %.0fs inline cap)",
+-                        self.name, wait, _FLOOD_INLINE_WAIT_CAP_SECS)
++                        self.name, wait, _cap)
+                     return _flood_cap_result(wait)
+                 logger.warning("[%s] Telegram flood control, waiting %.1fs", self.name, wait)
+                 await asyncio.sleep(wait)

@@ -1,0 +1,73 @@
+From 810f313f4180262bd2857a23ae6acefd35322cde Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Retouche: R34 /model Codex: union des catalogues de tous les
+ comptes du pool (le compte resolu seul n'avait que 6 modeles)
+
+---
+ hermes_cli/codex_models.py |  7 ++++++-
+ hermes_cli/models.py       | 33 ++++++++++++++++++++++++++++++++-
+ 2 files changed, 38 insertions(+), 2 deletions(-)
+
+diff --git a/hermes_cli/codex_models.py b/hermes_cli/codex_models.py
+index e5cc3f21d0b..51587c2011d 100644
+--- a/hermes_cli/codex_models.py
++++ b/hermes_cli/codex_models.py
+@@ -130,7 +130,12 @@ def codex_catalog_credential_identity() -> str:
+     from agent.credential_pool import _codex_principal_identity
+ 
+     principal = _codex_principal_identity(token)
+-    return ("/".join(principal) if principal else token) + "\n" + route
++    try:  # R34 : le catalogue est l'union du pool, la cle de cache en depend
++        from hermes_cli.auth import read_credential_pool
++        n_pool = len([e for e in read_credential_pool("openai-codex") if e.get("access_token") or e.get("api_key")])
++    except Exception:
++        n_pool = 0
++    return ("/".join(principal) if principal else token) + "\n" + route + "\npool=" + str(n_pool)
+ 
+ 
+ def _ranked_slugs(entries: object) -> list[str]:
+diff --git a/hermes_cli/models.py b/hermes_cli/models.py
+index 8bbbb0baace..ae8b20d987d 100644
+--- a/hermes_cli/models.py
++++ b/hermes_cli/models.py
+@@ -1420,7 +1420,38 @@ def _codex_catalog(normalized: str, force_refresh: bool) -> list[str]:
+             access_token = None
+     except Exception:
+         access_token = None
+-    return get_codex_model_ids(access_token=access_token, base_url=base_url)
++    resultat = get_codex_model_ids(access_token=access_token, base_url=base_url)
++    return _codex_union_comptes(resultat, access_token)
++
++
++def _codex_union_comptes(resultat, access_token):
++    """R34 : plusieurs comptes ChatGPT dans le pool = union des catalogues (USER 15/11).
++
++    Le compte resolu seul peut ne pas voir sol/astra/6.1 alors qu'un autre compte du pool les a.
++    Lecture seule, un echec d'un compte est ignore, l'ordre du compte principal est conserve."""
++    if not access_token:
++        return resultat
++    try:
++        from hermes_cli.auth import _codex_access_token_is_expiring, read_credential_pool
++        from hermes_cli.codex_models import _fetch_models_from_api, _finalize_codex_models
++        vus = list(resultat)
++        ajoutes = []
++        for e in read_credential_pool("openai-codex"):
++            tok = e.get("access_token") or e.get("api_key")
++            if not tok or tok == access_token or _codex_access_token_is_expiring(tok, 0):
++                continue
++            try:
++                autres = _fetch_models_from_api(tok, base_url=e.get("base_url"))
++            except Exception:
++                continue
++            for m in autres or []:
++                if m not in vus and m not in ajoutes:
++                    ajoutes.append(m)
++        if ajoutes:
++            return _finalize_codex_models(vus + ajoutes)
++    except Exception:
++        pass
++    return resultat
+ 
+ 
+ _COPILOT_ACP_SESSION_MEMO_TTL = 300.0  # 5 min; SWR disk cache handles the rest

@@ -1,0 +1,43 @@
+From 23a37de8d0e35f738a9b7e93a741cfc2cdd6639a Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Selecteur /model Telegram : un modele par ligne
+
+Les noms longs (glm-5.3-flash-abliterated...) etaient coupes sur 2 colonnes.
+Boutons pleine largeur, troncature relevee a 60 caracteres (USER, 2026-11-04).
+
+Retouche: R26
+---
+ plugins/platforms/telegram/adapter.py | 11 ++++++-----
+ 1 file changed, 6 insertions(+), 5 deletions(-)
+
+diff --git a/plugins/platforms/telegram/adapter.py b/plugins/platforms/telegram/adapter.py
+index 5cc67da7368..f4d9e5df20d 100644
+--- a/plugins/platforms/telegram/adapter.py
++++ b/plugins/platforms/telegram/adapter.py
+@@ -4407,8 +4407,8 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+     def _picker_back_cancel_row() -> list:
+         return [InlineKeyboardButton(t("platform.telegram.picker.back"), callback_data="mb"), InlineKeyboardButton(t("platform.telegram.picker.cancel"), callback_data="mx")]
+ 
+-    def _paged_keyboard(self, buttons: list, page_meta: dict, nav_prefix: str, tail_row: list) -> tuple:
+-        rows = self._rows_of_two(buttons)
++    def _paged_keyboard(self, buttons: list, page_meta: dict, nav_prefix: str, tail_row: list, par_ligne: int = 2) -> tuple:
++        rows = [buttons[i:i + par_ligne] for i in range(0, len(buttons), par_ligne)]
+         if page_meta["total_pages"] > 1:
+             rows.append(self._picker_nav_row(page_meta["page"], page_meta["total_pages"], nav_prefix))
+         rows.append(tail_row)
+@@ -4448,10 +4448,11 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+         buttons: list = []
+         for i, model_id in enumerate(page_models):
+             short = model_id.split("/")[-1] if "/" in model_id else model_id
+-            if len(short) > 38:
+-                short = short[:35] + "..."
++            if len(short) > 60:
++                short = short[:57] + "..."
+             buttons.append(InlineKeyboardButton(short, callback_data=f"mm:{start + i}"))
+-        return self._paged_keyboard(buttons, page_meta, "mg", self._picker_back_cancel_row())
++        # R26 : un modele par ligne (pleine largeur), sinon Telegram coupe les noms longs.
++        return self._paged_keyboard(buttons, page_meta, "mg", self._picker_back_cancel_row(), par_ligne=1)
+ 
+     async def _picker_edit(self, query, text_md: str, keyboard) -> None:
+         """Re-render the picker message in place (MarkdownV2) and ack the tap."""

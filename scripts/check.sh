@@ -188,7 +188,7 @@ if [ "$CIBLE" = "all" ] || [ "$CIBLE" = "sec" ] || [ "$CIBLE" = "--fast" ]; then
   # l'installateur le télécharge au commit écrit dans install/proxy.commit.
   proxy_epingle() {
     local attendu
-    attendu=$(git ls-tree HEAD proxy 2>/dev/null | awk '{print $3}')
+    attendu=$(git ls-files -s proxy 2>/dev/null | awk '{print $2}')  # l'index : juste avant un commit aussi
     [ -z "$attendu" ] && return 0
     if [ "$(tr -d '[:space:]' < install/proxy.commit 2>/dev/null)" != "$attendu" ]; then
       echo "  install/proxy.commit ne suit pas le sous-module : echo $attendu > install/proxy.commit"

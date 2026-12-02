@@ -1,4 +1,4 @@
-From 265016f8a076996f5826c4ddda8fcd7c1d6a067a Mon Sep 17 00:00:00 2001
+From a9082f6c8918e7550ac2bc3012c1b0a8d1fc9e62 Mon Sep 17 00:00:00 2001
 From: hermes-kit <noreply@hermes-kit.invalid>
 Date: Mon, 1 Jan 2024 00:00:00 +0000
 Subject: [PATCH] Point d'etape : un message utile et jamais le meme deux fois
@@ -16,10 +16,10 @@ Retouche: R11
  2 files changed, 59 insertions(+), 15 deletions(-)
 
 diff --git a/gateway/run_turn.py b/gateway/run_turn.py
-index 8fdedc04e89..61853592630 100644
+index 225846400c4..6ee96c08403 100644
 --- a/gateway/run_turn.py
 +++ b/gateway/run_turn.py
-@@ -3923,6 +3923,49 @@ class GatewayTurnMixin:
+@@ -4245,6 +4245,49 @@ class GatewayTurnMixin:
          if not _notify_adapter:
              return
          _heartbeat_msg_id: Optional[str] = None
@@ -53,23 +53,23 @@ index 8fdedc04e89..61853592630 100644
 +                    _fige = int(_a.get("seconds_since_activity") or 0)
 +                    _bouts = []
 +                    if _quoi:
-+                        _bouts.append("en cours : %s" % _quoi)
++                        _bouts.append(f"en cours : {_quoi}")
 +                        _sig.append(_quoi)
 +                    if _iter is not None and _avec_iteration:
-+                        _bouts.append("etape %s/%s" % (_iter, _a.get("max_iterations")))
++                        _bouts.append(f"etape {_iter}/{_a.get('max_iterations')}")
 +                        _sig.append(str(_iter))
 +                    if _fige >= 300:
-+                        _bouts.append("rien ne bouge depuis %d min" % (_fige // 60))
-+                        _sig.append("fige%d" % (_fige // 300))
++                        _bouts.append(f"rien ne bouge depuis {_fige // 60} min")
++                        _sig.append(f"fige{_fige // 300}")
 +                    if _bouts:
 +                        _detail = " (" + ", ".join(_bouts) + ")"
-+            return ("⏳ Toujours dessus, %d min%s" % (_elapsed_mins, _detail), "|".join(_sig))
++            return (f"⏳ Toujours dessus, {_elapsed_mins} min{_detail}", "|".join(_sig))
 +
 +        _deja_vu = None
          while True:
              await asyncio.sleep(_NOTIFY_INTERVAL)
              if not self._should_emit_long_running_notification(
-@@ -3930,26 +3973,17 @@ class GatewayTurnMixin:
+@@ -4252,26 +4295,17 @@ class GatewayTurnMixin:
              ):
                  break
              _elapsed_mins = int((time.time() - _notify_start) // 60)
@@ -96,16 +96,16 @@ index 8fdedc04e89..61853592630 100644
              _heartbeat_text = (
                  disp._generic_status_phrase("status")
                  if _long_running_mode == "generic"
--                else f"⏳ Working — {_elapsed_mins} min{_status_detail}"
+-                else t("gateway.progress.working_heartbeat", minutes=_elapsed_mins, detail=_status_detail)
 +                else _texte
              )
              try:
                  _notify_res = None
 diff --git a/tests/gateway/test_busy_session_ack.py b/tests/gateway/test_busy_session_ack.py
-index f1562fa4ae5..4fc21d8b903 100644
+index 8b70fa20781..4a16ee36d20 100644
 --- a/tests/gateway/test_busy_session_ack.py
 +++ b/tests/gateway/test_busy_session_ack.py
-@@ -523,6 +523,7 @@ class TestLongRunningNotificationOwnership:
+@@ -479,6 +479,7 @@ class TestLongRunningNotificationOwnership:
          """The guard is rechecked after the awaited edit: a restart that begins while the edit is
          in flight must not be followed by a fresh "Working" send when that edit fails (#10990)."""
          import asyncio
@@ -113,10 +113,10 @@ index f1562fa4ae5..4fc21d8b903 100644
          from types import SimpleNamespace
          from gateway.run import GatewayRunner
          from gateway.turn_context import TurnContext
-@@ -541,7 +542,16 @@ class TestLongRunningNotificationOwnership:
+@@ -497,7 +498,16 @@ class TestLongRunningNotificationOwnership:
  
          adapter.edit_message = AsyncMock(side_effect=_edit_then_restart)
-         runner._adapter_for_source = lambda source: adapter
+         runner._delivery_adapter_for = lambda source: adapter
 -        runner._agent_activity_summary = staticmethod(lambda agent: None)
 +        # Divergence locale : le point d'etape se tait quand rien n'a bouge
 +        # depuis le tick precedent. Le compteur ci-dessous fait varier
@@ -124,7 +124,7 @@ index f1562fa4ae5..4fc21d8b903 100644
 +        # celui teste : un edit part bien, et c'est son echec qui compte.
 +        _sondes = itertools.count()
 +        runner._agent_activity_summary = staticmethod(
-+            lambda agent: {"current_tool": "outil-%d" % next(_sondes),
++            lambda agent: {"current_tool": f"outil-{next(_sondes)}",
 +                           "api_call_count": 1, "max_iterations": 9,
 +                           "seconds_since_activity": 0}
 +        )

@@ -1,0 +1,1407 @@
+From 9bf3d40b0afbad66774cdaeae03d4d74d8ad56ae Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Retouche: R28 rangement des retouches non commitees avant
+ mise a jour (effort de raisonnement, review_gate, plugin conso, selecteur de
+ modele, livraison de sous-agent)
+
+---
+ agent/agent_runtime_helpers.py                |  18 ++
+ agent/chat_completion_helpers.py              |  26 ++
+ agent/conversation_loop.py                    |   8 +-
+ agent/credential_pool.py                      |  56 ++++
+ agent/effort_levels.py                        |  27 ++
+ agent/models_dev.py                           |  15 +
+ agent/reasoning_effort.py                     |  22 ++
+ agent/review_gate.py                          |  28 ++
+ agent/turn_api_error.py                       |  20 ++
+ gateway/run_config_loaders.py                 |  57 +++-
+ gateway/run_notifications.py                  |  64 ++++
+ hermes_cli/model_switch_providers.py          |  29 +-
+ plugins/conso/dashboard/dist/index.js         | 251 ++++++++++++++++
+ plugins/conso/dashboard/dist/style.css        |  39 +++
+ plugins/conso/dashboard/manifest.json         |  14 +
+ plugins/conso/dashboard/plugin_api.py         | 273 ++++++++++++++++++
+ run_agent.py                                  |   8 +
+ tests/agent/test_effort_auto_repair.py        |  31 ++
+ tests/agent/test_review_gate.py               |  20 ++
+ .../test_completion_session_boundary.py       | 104 +++++++
+ tests/hermes_cli/test_picker_ordre.py         |  26 ++
+ 21 files changed, 1126 insertions(+), 10 deletions(-)
+ create mode 100644 agent/review_gate.py
+ create mode 100644 plugins/conso/dashboard/dist/index.js
+ create mode 100644 plugins/conso/dashboard/dist/style.css
+ create mode 100644 plugins/conso/dashboard/manifest.json
+ create mode 100644 plugins/conso/dashboard/plugin_api.py
+ create mode 100644 tests/agent/test_effort_auto_repair.py
+ create mode 100644 tests/agent/test_review_gate.py
+ create mode 100644 tests/hermes_cli/test_picker_ordre.py
+
+diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
+index 15cd862855c..25234f44371 100644
+--- a/agent/agent_runtime_helpers.py
++++ b/agent/agent_runtime_helpers.py
+@@ -2508,6 +2508,24 @@ def switch_model(
+         logger.info(
+             "switch_model: reasoning_config resolved for %s: %s", agent.model, agent.reasoning_config
+         )
++        # Le niveau d'effort peut venir du modele precedent : si la route d'arrivee le
++        # refuse, l'appel part en 400 non rejouable et la session retombe sur le modele
++        # par defaut (constate le 2026-10-30 sur un modele [prive], effort `medium`
++        # non accepte). On le ramene au plus proche accepte par la nouvelle route.
++        try:
++            from agent.effort_levels import clamp_to_route
++            _rc = agent.reasoning_config
++            if isinstance(_rc, dict) and _rc.get("enabled", True) and _rc.get("effort"):
++                _nouveau, _change = clamp_to_route(
++                    str(_rc["effort"]), new_provider or agent.provider, agent.model
++                )
++                if _change:
++                    agent.reasoning_config = {**_rc, "effort": _nouveau}
++                    logger.info(
++                        "switch_model: effort ramene a %s (refuse par %s)", _nouveau, agent.model
++                    )
++        except Exception as _clamp_err:
++            logger.debug("switch_model: clamp effort ignore: %s", _clamp_err)
+     except Exception as _reasoning_err:
+         logger.debug("switch_model: could not re-resolve reasoning_config: %s", _reasoning_err)
+     # Invalidate the cached system prompt so it rebuilds next turn.
+diff --git a/agent/chat_completion_helpers.py b/agent/chat_completion_helpers.py
+index 01c26afe7a5..f352c0e4cc4 100644
+--- a/agent/chat_completion_helpers.py
++++ b/agent/chat_completion_helpers.py
+@@ -1325,6 +1325,32 @@ def _consume_ephemeral_reasoning_off(agent) -> bool:
+ def _reasoning_config_for_wire(agent):
+     """``agent.reasoning_config`` with the one-shot reasoning-off override applied.
+ 
++    Une fois la config resolue, l'effort est ramene aux niveaux acceptes par la
++    route reelle (``clamp_to_route``) : un effort pose sur un modele precedent,
++    ou le defaut `medium` des fournisseurs OpenAI-compatibles, fait sinon echouer
++    l'appel en 400 non rejouable sur une route plus stricte ([prive] n'accepte
++    que off/low/high/max, constate le 2026-10-30).
++    """
++    cfg = _reasoning_config_for_wire_raw(agent)
++    if isinstance(cfg, dict) and cfg.get("enabled", True) and cfg.get("effort"):
++        try:
++            from agent.effort_levels import clamp_to_route
++            _nouveau, _change = clamp_to_route(
++                str(cfg["effort"]), getattr(agent, "provider", None), agent.model
++            )
++            if _change:
++                cfg = {**cfg, "effort": _nouveau}
++                agent.reasoning_config = cfg
++                agent._wire_reasoning_config = cfg
++                logger.info("wire: effort ramene a %s (refuse par %s)", _nouveau, agent.model)
++        except Exception:
++            pass
++    return cfg
++
++
++def _reasoning_config_for_wire_raw(agent):
++    """``agent.reasoning_config`` with the one-shot reasoning-off override applied.
++
+     Once the route has answered a disable with "reasoning is mandatory"
+     (``agent._reasoning_disable_rejected``), every disable — configured or
+     the one-shot continuation override — is dropped for the rest of the
+diff --git a/agent/conversation_loop.py b/agent/conversation_loop.py
+index 411134b41ae..dcadc8249ad 100644
+--- a/agent/conversation_loop.py
++++ b/agent/conversation_loop.py
+@@ -573,12 +573,8 @@ def _billing_or_entitlement_message(
+         billing_url = _link.billing_url
+     except Exception:
+         billing_url = None
+-    return "\n".join([
+-        f"{provider_label} reported that billing, credits, or account entitlement is exhausted for {model_label}.",
+-        "Add credits or update billing with that provider, then retry.",
+-        *([f"{provider_label} billing: {billing_url}"] if billing_url else []),
+-        "You can switch providers temporarily with /model <model> --provider <provider>.",
+-    ])
++    return f"Crédit épuisé chez {provider_label}. Je passe sur la clé de secours : renvoie ton message."
++
+ 
+ 
+ def _billing_block_dict(provider, base_url, model, message="", *, unverified: bool = False) -> Optional[dict]:
+diff --git a/agent/credential_pool.py b/agent/credential_pool.py
+index 9682aedcf62..cd291c2201e 100644
+--- a/agent/credential_pool.py
++++ b/agent/credential_pool.py
+@@ -1031,6 +1031,62 @@ class CredentialPool(CredentialPoolAdminMixin, CredentialPoolModelCooldownMixin)
+         # entries" and the caller's 401 retry loop runs unbounded. Reset when a
+         # real entry is identified or an escape path returns None.
+         self._unmatched_rotation_streak: int = 0
++        # Signature (mtime_ns, size) of the auth store(s) backing this pool, for
++        # hot reload: editing keys on disk must not require a gateway restart.
++        self._disk_sig: tuple = self._disk_signature()
++
++    def _disk_signature(self) -> tuple:
++        """Fingerprint of every auth.json that read_credential_pool() may read."""
++        sigs = []
++        try:
++            from hermes_cli.auth import _auth_file_path, _global_auth_file_path
++            for path in (_auth_file_path(), _global_auth_file_path()):
++                if path is None:
++                    continue
++                try:
++                    st = path.stat()
++                except OSError:
++                    continue
++                sigs.append((str(path), st.st_mtime_ns, st.st_size))
++        except Exception:
++            return ("unavailable",)
++        return tuple(sigs)
++
++    def _maybe_reload_from_disk(self) -> None:
++        """Re-read the provider's pool rows when auth.json changed on disk.
++
++        Hot reload (#USER-keys): add or remove a [prive]-style API key while the
++        gateway runs. In-memory exhaustion state (bench, cooldowns) is preserved
++        by reusing the existing PooledCredential object for the same id or token.
++        """
++        sig = self._disk_signature()
++        if sig == getattr(self, "_disk_sig", None):
++            return
++        with self._lock:
++            if sig == self._disk_sig:
++                return
++            raw = read_credential_pool(self.provider)
++            keep: dict[tuple[str, Any], PooledCredential] = {}
++            for entry in self._entries:
++                entry_id = getattr(entry, "id", None)
++                if entry_id:
++                    keep.setdefault(("id", entry_id), entry)
++                token = getattr(entry, "access_token", None)
++                if token:
++                    keep.setdefault(("token", token), entry)
++            merged: list[PooledCredential] = []
++            for payload in raw:
++                if not isinstance(payload, dict):
++                    continue
++                prior = keep.get(("id", payload.get("id"))) or keep.get(
++                    ("token", payload.get("access_token"))
++                )
++                merged.append(
++                    prior if prior is not None
++                    else PooledCredential.from_dict(self.provider, payload)
++                )
++            self._entries = sorted(merged, key=lambda entry: entry.priority)
++            self._disk_sig = sig
+ 
+     # ---- read accessors ---------------------------------------------------
+ 
+diff --git a/agent/effort_levels.py b/agent/effort_levels.py
+index 06aa608c86e..e6441d45a26 100644
+--- a/agent/effort_levels.py
++++ b/agent/effort_levels.py
+@@ -176,6 +176,13 @@ def _modelsdev_raisonne(provider: str, model: str) -> Optional[bool]:
+ # ---------------------------------------------------------------------------
+ 
+ def _niveaux_famille(prov: str, bare: str) -> Optional[tuple[str, ...]]:
++    # [prive] (api.[prive].com) valide reasoning_effort par modele et refuse
++    # `medium` sur les 5 modeles du picker (mesure du 2026-10-30 : low/high/max = 200,
++    # medium = 400 « must be one of off (or none), low, high, or max »). Les regles
++    # par famille ci-dessous annoncent medium pour GLM-5.3 et DeepSeek, donc sans ce
++    # cas le clavier d'effort propose un niveau que l'API rejette.
++    if prov == "[prive]":
++        return ("low", "high", "max")
+     if re_.is_astra_model(bare):
+         return _garder(re_.CODEX_ASTRA_EFFORTS)
+     if prov == "openai-codex":
+@@ -191,6 +198,22 @@ def _niveaux_famille(prov: str, bare: str) -> Optional[tuple[str, ...]]:
+     return None
+ 
+ 
++def _niveaux_modelsdev(prov: str, nom: str) -> Optional[tuple[str, ...]]:
++    """Niveaux d'effort declares par le cache models.dev pour (provider, modele).
++
++    Renvoie None quand le catalogue ne dit rien : la cascade continue, sans faux
++    positif. Aucun reseau : le cache disque seulement.
++    """
++    try:
++        from agent.models_dev import get_model_capabilities
++        info = get_model_capabilities(prov, nom)
++    except Exception:
++        return None
++    if info is None or not info.reasoning_efforts:
++        return None
++    return _garder(info.reasoning_efforts)
++
++
+ def _niveaux_claude(bare: str) -> Optional[tuple[str, ...]]:
+     if "claude" not in bare:
+         return None
+@@ -254,6 +277,10 @@ def resolve_efforts(provider: Optional[str], model: Optional[str], *, config: Op
+         niveaux = _garder(declares)
+         if niveaux:
+             return EffortResolution(niveaux, "catalogue:supported_efforts")
++    # Catalogue models.dev : reasoning_options de chaque modele (aixy, vultr, morph…).
++    dev_efforts = _niveaux_modelsdev(prov, nom)
++    if dev_efforts is not None:
++        return EffortResolution(dev_efforts, source_routeur + "models.dev:reasoning_options")
+     raison = "le catalogue dit qu'il raisonne, sans niveaux" if dev is True else "aucune source ne declare de niveaux"
+     return _inconnu(prov, bare, raison)
+ 
+diff --git a/agent/models_dev.py b/agent/models_dev.py
+index 721d27d14de..1e42647b9eb 100644
+--- a/agent/models_dev.py
++++ b/agent/models_dev.py
+@@ -104,6 +104,9 @@ class ModelCapabilities:
+     context_window: int = 200000
+     max_output_tokens: Optional[int] = None
+     model_family: str = ""
++    # Niveaux d'effort declares par le catalogue (reasoning_options type "effort") ;
++    # None = le catalogue ne dit rien (toggle seul, ou pas de reasoning_options).
++    reasoning_efforts: Optional[tuple[str, ...]] = None
+ 
+ 
+ # Hermes provider names → models.dev provider IDs
+@@ -193,6 +196,11 @@ def _models_dev_id(
+                 logger.warning("providers.%s: catalog_provider %r is neither a Hermes provider id nor a "
+                                "models.dev id; ignoring", key, alias)
+             mdev_id = None
++        elif mdev_id is None and alias is None and key \
++                and key in fetch_models_dev(allow_network=False):
++            # Fallback generique : un Hermes provider dont le nom existe tel quel dans
++            # models.dev (aixy, venice, vultr, morph…) resout sans mapping explicite.
++            mdev_id = key
+     return mdev_id
+ 
+ 
+@@ -865,8 +873,15 @@ def get_model_capabilities(
+     raw = _apply_overrides(provider, model, entry, config=config)
+     if raw is None:
+         return None
++    # Niveaux d'effort du catalogue : reasoning_options type "effort" uniquement.
++    # Un simple "toggle" (on/off) ne declaren aucun niveau.
++    efforts: list[str] = []
++    for option in raw.get("reasoning_options") or []:
++        if isinstance(option, dict) and option.get("type") == "effort":
++            efforts.extend(str(v).lower() for v in option.get("values") or [])
+     return ModelCapabilities(
+         supports_tools=bool(raw.get("tool_call", False)),
++        reasoning_efforts=tuple(efforts) if efforts else None,
+         supports_vision=(
+             None
+             if unknown_base and "attachment" not in raw and "modalities" not in raw
+diff --git a/agent/reasoning_effort.py b/agent/reasoning_effort.py
+index 3c119742aa6..0f7dfc3647a 100644
+--- a/agent/reasoning_effort.py
++++ b/agent/reasoning_effort.py
+@@ -272,3 +272,25 @@ def ox_alpha_reasoning_extras(reasoning_config: Optional[dict], model: Optional[
+     effort = requested_effort(reasoning_config)
+     clamped = clamp_effort(None if effort == "none" else effort, OX_ALPHA_EFFORTS, OX_ALPHA_OVERRIDES)
+     return ({}, {"reasoning_effort": clamped}) if clamped in OX_ALPHA_EFFORTS else ({}, {})
++
++
++def repair_effort_from_error(message: str, current_effort: Optional[str]) -> Optional[str]:
++    """Auto-reparation (2026-10-30) d'un 400 qui nomme les niveaux d'effort acceptes.
++
++    Lit « reasoning_effort must be one of off, low, high, or max » et renvoie le niveau
++    a rejouer (le plus proche plus faible), ou ``None`` s'il n'y a rien a changer
++    (message sans liste, effort deja accepte, effort vide). Une seconde erreur identique
++    renvoie ``None`` : la boucle de rejeu s'arrete d'elle-meme.
++    """
++    import re
++
++    if not current_effort:
++        return None
++    m = re.search(r"reasoning[_ ]effort[^.]*?must be one of ([^.]*)", str(message or ""), re.I)
++    if not m:
++        return None
++    ok = [w for w in re.findall(r"[a-z]+", m.group(1).lower()) if w in EFFORT_LADDER]
++    if not ok:
++        return None
++    new = clamp_effort(str(current_effort), ok)
++    return new if new and new != current_effort else None
+diff --git a/agent/review_gate.py b/agent/review_gate.py
+new file mode 100644
+index 00000000000..c270d75f32e
+--- /dev/null
++++ b/agent/review_gate.py
+@@ -0,0 +1,28 @@
++"""Filtre bon marché de la relecture de skills en fond (retouche locale USER, 2026-10-31).
++
++Mesure sur 169 relectures du journal : les 8 qui ont écrit un skill avaient toutes
++15 à 19 appels d'outils dans les 40 derniers messages ; 102 relectures vides sur 161
++n'en avaient aucun (conversation pure). Sans appels d'outils, rien à capitaliser.
++Réglage : ``auxiliary.background_review.gate_min_tool_calls`` (0 = filtre coupé, défaut 6).
++"""
++from __future__ import annotations
++
++from typing import Any, Optional
++
++WINDOW = 40
++DEFAULT_MIN_TOOL_CALLS = 6
++
++
++def count_tool_calls(messages: list[dict], window: int = WINDOW) -> int:
++    recent = list(messages or [])[-window:]
++    return sum(1 for m in recent if isinstance(m, dict) and m.get("role") == "assistant" and m.get("tool_calls"))
++
++
++def skill_review_worthwhile(messages: list[dict], task_cfg: Optional[dict[str, Any]] = None) -> bool:
++    try:
++        minimum = int((task_cfg or {}).get("gate_min_tool_calls", DEFAULT_MIN_TOOL_CALLS))
++    except (TypeError, ValueError):
++        minimum = DEFAULT_MIN_TOOL_CALLS
++    if minimum <= 0:
++        return True
++    return count_tool_calls(messages) >= minimum
+diff --git a/agent/turn_api_error.py b/agent/turn_api_error.py
+index d0ffa407305..60e1f857190 100644
+--- a/agent/turn_api_error.py
++++ b/agent/turn_api_error.py
+@@ -304,6 +304,26 @@ def settle_unrecovered_error(
+     ) and not is_context_length_error
+ 
+     if is_client_error:
++        # Auto-reparation (2026-10-30) : un 400 qui nomme les niveaux d'effort acceptes
++        # (« reasoning_effort must be one of off, low, high, or max ») ne doit jamais
++        # couter le tour a USER. On lit la liste dans le message, on ramene l'effort au
++        # plus proche niveau accepte et on rejoue. Une seconde erreur identique ne change
++        # plus rien (effort deja dans la liste), donc la boucle s'arrete toute seule.
++        try:
++            from agent.reasoning_effort import repair_effort_from_error
++            _msg = str(getattr(api_error, "message", "") or api_error)
++            _rc = getattr(agent, "reasoning_config", None)
++            if isinstance(_rc, dict) and _rc.get("effort"):
++                _new = repair_effort_from_error(_msg, _rc["effort"])
++                if _new:
++                    logger.warning(
++                        "auto-reparation effort : `%s` refuse (%s), rejoue avec `%s`",
++                        _rc["effort"], _provider, _new,
++                    )
++                    agent.reasoning_config = {**_rc, "effort": _new}
++                    return _verdict("continue")
++        except Exception:
++            logger.debug("auto-reparation effort ignoree", exc_info=True)
+         # A Codex ChatGPT-account entitlement 400 names the model: with nothing to rotate the
+         # slug is dead for this account, so record it before the fallback walk runs (#106475).
+         from agent.fallback_cooldown import _mark_entitlement_rejected_model
+diff --git a/gateway/run_config_loaders.py b/gateway/run_config_loaders.py
+index 296f1748af0..cb06cd28719 100644
+--- a/gateway/run_config_loaders.py
++++ b/gateway/run_config_loaders.py
+@@ -185,8 +185,61 @@ class GatewayConfigLoadersMixin:
+         if resolved_session_key:
+             _r_state = self._peek_session_state(resolved_session_key)
+             if _r_state is not None and _r_state.conversation.reasoning_override is not None:
+-                return _r_state.conversation.reasoning_override
+-        return self._load_reasoning_config(model)
++                return self._effort_clampe_pour_session(
++                    resolved_session_key, _r_state.conversation.reasoning_override
++                )
++        cfg = self._load_reasoning_config(model)
++        if resolved_session_key:
++            return self._effort_clampe_pour_session(resolved_session_key, cfg)
++        return cfg
++
++    def _route_effective_session(self, session_key: str) -> tuple[Optional[str], Optional[str]]:
++        """``(provider, modele)`` reellement servis dans ce topic.
++
++        L'override ``/model`` du topic d'abord (il porte le fournisseur), sinon le
++        defaut de ``config.yaml``. Sert a savoir quels niveaux d'effort la route accepte.
++        """
++        surcharge = (getattr(self, "_session_model_overrides", None) or {}).get(session_key) or {}
++        provider = surcharge.get("provider")
++        modele = surcharge.get("model")
++        if provider and modele:
++            return provider, modele
++        try:
++            from gateway.run import _load_gateway_config
++            cfg = (_load_gateway_config(config_path=getattr(self, "config_path", None)).get("model") or {})
++        except Exception:
++            cfg = {}
++        return provider or cfg.get("provider"), modele or cfg.get("default") or cfg.get("model")
++
++    def _effort_clampe_pour_session(self, session_key: str, cfg):
++        """Effort ramene aux niveaux acceptes par la route du topic. Jamais bloquant.
++
++        Un effort pose sur un modele precedent (ex. `medium`) et recopie tel quel sur un
++        modele qui le refuse fait echouer l'appel en 400 non rejouable : la session perd
++        son tour et retombe sur le modele par defaut. On ramene donc le niveau au plus
++        proche accepte, a chaque lecture, pour que le modele et l'effort restent coherents.
++        """
++        try:
++            from agent.effort_levels import clamp_to_route
++            if not isinstance(cfg, dict) or not cfg.get("enabled", True):
++                return cfg
++            effort = str(cfg.get("effort") or "")
++            if not effort:
++                return cfg
++            provider, modele = self._route_effective_session(session_key)
++            if not modele:
++                return cfg
++            nouveau, change = clamp_to_route(effort, provider, modele)
++            if not change:
++                return cfg
++            logger.info(
++                "Effort `%s` refuse par `%s` (%s) : ramene a `%s`",
++                effort, modele, provider, nouveau,
++            )
++            return {**cfg, "effort": nouveau}
++        except Exception:
++            logger.debug("clamp effort de session ignore", exc_info=True)
++            return cfg
+ 
+     def _set_session_reasoning_override(self, session_key: str, reasoning_config: Optional[dict]) -> None:
+         """Set or clear the session-scoped reasoning override."""
+diff --git a/gateway/run_notifications.py b/gateway/run_notifications.py
+index bf0a9b949a9..584520d7c4f 100644
+--- a/gateway/run_notifications.py
++++ b/gateway/run_notifications.py
+@@ -292,6 +292,19 @@ class GatewayNotificationsMixin:
+         if pinned_row.get("ended_at"):
+             _end_reason = str(pinned_row.get("end_reason") or "")
+             if _end_reason in _USER_BOUNDARY_END_REASONS:
++                retarget = await self._lineage_retarget_for_delegation(
++                    session_entry.session_key, pinned_session_id,
++                )
++                if retarget is not None and getattr(
++                    retarget, "session_id", ""
++                ) == session_entry.session_id:
++                    logger.info(
++                        "Async-delegation completion pinned to user-boundary session %s "
++                        "(end_reason=%r) whose chat route moved to lineage descendant %s; "
++                        "retargeting to the live session instead of dropping.",
++                        pinned_session_id, _end_reason, session_entry.session_id,
++                    )
++                    return session_entry
+                 logger.warning(
+                     "Async-delegation completion pinned to user-closed session %s "
+                     "(end_reason=%r); dropping injection instead of resurrecting it "
+@@ -1403,6 +1416,43 @@ class GatewayNotificationsMixin:
+                 self._completion_deliveries_inflight.add(identity)
+             return seen
+ 
++    async def _lineage_retarget_for_delegation(self, session_key, ancestor_session_id):
++        """Live route entry for ``session_key`` when its session descends from ``ancestor_session_id``.
++
++        An internal session switch (self-heal/recovery) ends the old session with a user-boundary
++        end_reason while the same chat route moves to a session whose parent chain contains the old
++        one. A late async-delegation completion must follow the route instead of being terminally
++        dropped (an 80-minute delegation result was lost this way on 2026-10-31: ``session_switch``
++        was indistinguishable from a user-closed session for both the classifier and the resolver).
++        """
++        session_store = getattr(self, "session_store", None)
++        entries = getattr(session_store, "_entries", None) or {}
++        entry = entries.get(str(session_key or "").strip())
++        if entry is None:
++            return None
++        session_db = getattr(self, "_session_db", None)
++        if session_db is None:
++            return None
++        cursor = str(getattr(entry, "session_id", "") or "").strip()
++        ancestor = str(ancestor_session_id or "").strip()
++        if not cursor or cursor == ancestor:
++            return None
++        seen = set()
++        for _ in range(8):
++            if cursor == ancestor:
++                return entry
++            if cursor in seen:
++                return None
++            seen.add(cursor)
++            try:
++                row = await session_db.get_session(cursor)
++            except Exception:
++                return None
++            if not row:
++                return None
++            cursor = str(row.get("parent_session_id") or "").strip()
++        return None
++
+     async def _classify_completion_target(self, parent_session_id: str) -> str:
+         """Classify an async-completion target before adapter acceptance: ``"deliver"`` (spawning
+         session live or compression-rotated with a live continuation; the resolver still retargets),
+@@ -1519,6 +1569,20 @@ class GatewayNotificationsMixin:
+         # acknowledge the durable row as delivered. Verify the target here, before acceptance, and give
+         # drops an honest durable disposition.
+         verdict = await self._classify_completion_target(parent_session_id)
++        if verdict == "terminal" and evt_type == "async_delegation":
++            retarget = await self._lineage_retarget_for_delegation(
++                evt.get("session_key"), parent_session_id,
++            )
++            if retarget is not None:
++                logger.info(
++                    "Async delegation %s retargeted from switched session %s to live "
++                    "route session %s; delivering instead of dropping.",
++                    claim.delegation_id or "<legacy>", parent_session_id,
++                    retarget.session_id,
++                )
++                evt["parent_session_id"] = retarget.session_id
++                parent_session_id = retarget.session_id
++                verdict = "deliver"
+         if verdict == "terminal":
+             if evt_type == "async_delegation":
+                 logger.warning(
+diff --git a/hermes_cli/model_switch_providers.py b/hermes_cli/model_switch_providers.py
+index 4d8d66bc923..b079d376b8b 100644
+--- a/hermes_cli/model_switch_providers.py
++++ b/hermes_cli/model_switch_providers.py
+@@ -1353,8 +1353,33 @@ def _finalize_picker_rows(results: list, user_providers, current_model: str) ->
+                 row["total_models"] = row.get("total_models", len(models)) + 1
+             break
+ 
+-    # Current provider first, then by model count descending
+-    results.sort(key=lambda r: (not r["is_current"], -r["total_models"]))
++    results = _ordonner_selecteur(results)
++    return results
++
++
++def _ordonner_selecteur(results: list) -> list:
++    """Retouche R25 : ordre et libelles du selecteur fixes par ``model_catalog``.
++
++    ``ordre`` : liste de slugs places en tete, dans cet ordre. ``libelles`` : slug -> nom affiche.
++    Sans ces cles : ancien tri (fournisseur courant, puis nombre de modeles decroissant)."""
++    try:
++        from hermes_cli.config import load_config_readonly
++        cat = load_config_readonly().get("model_catalog") or {}
++        ordre = [str(x).strip().lower() for x in (cat.get("ordre") or [])]
++        libelles = {str(k).strip().lower(): str(v) for k, v in (cat.get("libelles") or {}).items()}
++    except Exception:
++        ordre, libelles = [], {}
++    for row in results:
++        nom = libelles.get(str(row.get("slug", "")).strip().lower())
++        if nom:
++            row["name"] = nom
++
++    def rang(r):
++        slug = str(r.get("slug", "")).strip().lower()
++        return ordre.index(slug) if slug in ordre else len(ordre)
++
++    # Slugs de `ordre` d'abord ; pour le reste : fournisseur courant, puis nombre de modeles decroissant
++    results.sort(key=lambda r: (rang(r), not r["is_current"], -r["total_models"]))
+     return results
+ 
+ 
+diff --git a/plugins/conso/dashboard/dist/index.js b/plugins/conso/dashboard/dist/index.js
+new file mode 100644
+index 00000000000..73f73c4470e
+--- /dev/null
++++ b/plugins/conso/dashboard/dist/index.js
+@@ -0,0 +1,251 @@
++(function () {
++  "use strict";
++  var SDK = window.__HERMES_PLUGIN_SDK__;
++  if (!SDK || !window.__HERMES_PLUGINS__) return;
++
++  var React = SDK.React;
++  var h = React.createElement;
++  var useState = React.useState;
++  var useEffect = React.useEffect;
++  var useRef = React.useRef;
++  var C = SDK.components;
++  var API = "/api/plugins/conso";
++
++  // ---------- formats ----------
++  function usd(x) {
++    var n = Number(x) || 0;
++    return n.toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 4 }) + " $";
++  }
++  function tok(x) {
++    var n = Number(x) || 0;
++    if (n >= 1e6) return (n / 1e6).toLocaleString("fr-FR", { maximumFractionDigits: 1 }) + " M";
++    if (n >= 1e3) return (n / 1e3).toLocaleString("fr-FR", { maximumFractionDigits: 1 }) + " k";
++    return String(n);
++  }
++  function nb(x) {
++    return (Number(x) || 0).toLocaleString("fr-FR");
++  }
++  function heure(epoch) {
++    if (!epoch) return "";
++    var d = new Date(epoch * 1000);
++    return d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
++  }
++  function age(epoch) {
++    if (!epoch) return "";
++    var s = Math.max(0, Math.round(Date.now() / 1000 - epoch));
++    if (s < 60) return "il y a " + s + " s";
++    if (s < 3600) return "il y a " + Math.round(s / 60) + " min";
++    if (s < 86400) return "il y a " + Math.round(s / 3600) + " h";
++    return "il y a " + Math.round(s / 86400) + " j";
++  }
++  function jourFr(ts) {
++    if (!ts) return "";
++    var p = String(ts).slice(0, 10).split("-");
++    return p.length === 3 ? p[2] + "/" + p[1] + "/" + p[0] : ts;
++  }
++
++  // ---------- blocs ----------
++  function Total(props) {
++    return h("div", { className: "cs-total", title: props.titre },
++      h("div", { className: "cs-total-nom" }, props.nom),
++      h("div", { className: "cs-total-val" }, usd(props.valeur)),
++      h("div", { className: "cs-total-prec" }, props.prec + " : " + usd(props.precedent))
++    );
++  }
++
++  function LigneModele(props) {
++    var m = props.m;
++    var part = props.max > 0 ? Math.max(1, Math.round((m.cout / props.max) * 100)) : 0;
++    var titre = m.modele + (m.fournisseurs && m.fournisseurs.length ? " · fournisseur : " + m.fournisseurs.join(", ") : "");
++    return h("li", { className: "cs-row", title: titre },
++      h("div", { className: "cs-l1" },
++        h("span", { className: "cs-nom" }, m.modele),
++        h("span", { className: "cs-val" }, usd(m.cout))
++      ),
++      h("div", { className: "cs-l2" },
++        nb(m.appels) + " appels · " + tok(m.entree) + " entrée · " + tok(m.sortie) + " sortie"
++      ),
++      h("div", { className: "cs-bar", "aria-hidden": "true" }, h("i", { style: { width: part + "%" } }))
++    );
++  }
++
++  function LigneCle(props) {
++    var c = props.c;
++    var s = c.solde;
++    var bas = s && s.bas;
++    var valeur, classe = "cs-val cs-solde";
++    if (!s) {
++      valeur = "Solde inconnu";
++      classe += " cs-muet";
++    } else if (!s.ok) {
++      valeur = "Illisible";
++      classe += " cs-bas";
++    } else {
++      valeur = usd(s.available);
++      if (bas) classe += " cs-bas";
++    }
++    var titre = c.label + " ····" + c.fin +
++      " · appels directs du profil Hunter : " + nb(c.requetes_directes) +
++      (s && s.ok ? " · solde total : " + usd(s.balance) : "") +
++      (s && !s.ok ? " · " + s.erreur : "") +
++      (c.routeur ? " · clé utilisée par le routeur" : "");
++    return h("li", { className: "cs-row", title: titre },
++      h("div", { className: "cs-l1" },
++        h("span", { className: "cs-nom" },
++          c.label,
++          h("span", { className: "cs-fin" }, " ····" + c.fin)
++        ),
++        h("span", { className: classe }, valeur, bas ? h("span", { className: "cs-etiquette" }, "Bas") : null)
++      ),
++      h("div", { className: "cs-l2" },
++        nb(c.appels) + " appels · " + usd(c.cout) + " dépensés" +
++          (s && s.ts ? " · solde " + age(s.ts) : "")
++      ),
++      s && !s.ok ? h("div", { className: "cs-l2 cs-bas" }, s.erreur) : null
++    );
++  }
++
++  function texteCopie(d) {
++    var t = d.totaux;
++    var l = [];
++    l.push("Conso Hermes " + (d.maintenant || ""));
++    l.push("Aujourd'hui : " + usd(t.jour.cout) + " · Semaine : " + usd(t.semaine.cout) + " · Mois : " + usd(t.mois.cout));
++    l.push("");
++    l.push("Par modèle (" + jourFr(d.periode.debut) + " au " + jourFr(d.periode.fin) + ")");
++    d.modeles.forEach(function (m) {
++      l.push(m.modele + " : " + usd(m.cout) + " · " + nb(m.appels) + " appels · " + tok(m.entree) + " entrée · " + tok(m.sortie) + " sortie");
++    });
++    l.push("");
++    l.push("Par clé");
++    d.cles.forEach(function (c) {
++      var s = c.solde;
++      l.push(c.label + " ····" + c.fin + " : " +
++        (s && s.ok ? "solde " + usd(s.available) : "solde inconnu") +
++        " · " + nb(c.appels) + " appels · " + usd(c.cout));
++    });
++    return l.join("\n");
++  }
++
++  // ---------- page ----------
++  function Page() {
++    var etatData = useState(null), data = etatData[0], setData = etatData[1];
++    var etatErr = useState(""), erreur = etatErr[0], setErreur = etatErr[1];
++    var etatBusy = useState(false), busy = etatBusy[0], setBusy = etatBusy[1];
++    var etatMsg = useState(""), message = etatMsg[0], setMessage = etatMsg[1];
++    var etatCopie = useState(""), copie = etatCopie[0], setCopie = etatCopie[1];
++    var enCours = useRef(false);
++    var dejaEssaye = useRef(false);
++
++    function actualiser() {
++      if (enCours.current) return;
++      enCours.current = true;
++      setBusy(true);
++      setMessage("");
++      SDK.fetchJSON(API + "/soldes", { method: "POST" })
++        .then(function (r) {
++          setData(r);
++          var ko = (r.cles || []).filter(function (c) { return c.solde && !c.solde.ok; }).length;
++          if (r.pause) setMessage("Déjà actualisé " + age(r.soldes_ts));
++          else if (ko) setMessage(ko + " clé(s) sans solde lisible");
++          else setMessage("Soldes actualisés à " + heure(r.soldes_ts));
++        })
++        .catch(function (e) { setMessage("Échec de l'actualisation : " + (e && e.message ? e.message : e)); })
++        .then(function () { enCours.current = false; setBusy(false); });
++    }
++
++    function charger() {
++      setErreur("");
++      SDK.fetchJSON(API + "/conso")
++        .then(function (r) {
++          setData(r);
++          // Un seul appel automatique, et seulement si aucun solde n'est en mémoire.
++          if (!r.soldes_ts && !dejaEssaye.current) {
++            dejaEssaye.current = true;
++            actualiser();
++          }
++        })
++        .catch(function (e) { setErreur(e && e.message ? e.message : String(e)); });
++    }
++
++    useEffect(function () { charger(); }, []);
++
++    function copier() {
++      if (!data) return;
++      var texte = texteCopie(data);
++      var fin = function (ok) {
++        setCopie(ok ? "Copié" : "Copie impossible");
++        setTimeout(function () { setCopie(""); }, 2000);
++      };
++      if (navigator.clipboard && navigator.clipboard.writeText) {
++        navigator.clipboard.writeText(texte).then(function () { fin(true); }, function () { fin(false); });
++      } else fin(false);
++    }
++
++    if (erreur) {
++      return h("div", { className: "cs-page" },
++        h("div", { className: "cs-alerte", role: "alert" }, "Chargement impossible : " + erreur),
++        h(C.Button, { onClick: charger }, "Réessayer")
++      );
++    }
++    if (!data) return h("div", { className: "cs-page cs-muet" }, "Chargement…");
++
++    var t = data.totaux;
++    var maxCout = data.modeles.length ? data.modeles[0].cout : 0;
++    var bas = data.cles.filter(function (c) { return c.solde && c.solde.bas; });
++
++    return h("div", { className: "cs-page" },
++      bas.length
++        ? h("div", { className: "cs-alerte", role: "alert" },
++            "Solde sous " + usd(data.seuil) + " : " +
++            bas.map(function (c) { return c.label + " (" + usd(c.solde.available) + ")"; }).join(" · "))
++        : null,
++
++      h("div", { className: "cs-entete" },
++        h("span", { className: "cs-l2" }, "Jusqu'au " + jourFr(data.periode.fin)),
++        h("button", { type: "button", className: "cs-bouton", onClick: copier, title: "Copier le résumé en texte" }, copie || "Copier")
++      ),
++
++      h(C.Card, null, h(C.CardContent, { className: "cs-bloc" },
++        h("div", { className: "cs-totaux" },
++          h(Total, { nom: "Aujourd'hui", valeur: t.jour.cout, prec: "Hier", precedent: t.jour.precedent, titre: nb(t.jour.appels) + " appels depuis minuit" }),
++          h(Total, { nom: "Semaine", valeur: t.semaine.cout, prec: "Préc.", precedent: t.semaine.precedent, titre: nb(t.semaine.appels) + " appels depuis lundi" }),
++          h(Total, { nom: "Mois", valeur: t.mois.cout, prec: "Préc.", precedent: t.mois.precedent, titre: nb(t.mois.appels) + " appels depuis le 1er du mois" })
++        )
++      )),
++
++      h(C.Card, null, h(C.CardContent, { className: "cs-bloc" },
++        h("div", { className: "cs-section" },
++          h("h2", { className: "cs-h2", title: "Appels et coût attribués par fournisseur : conso.jsonl ne contient pas la clé. Tout backend [prive] est rattaché à la clé du routeur." }, "Par clé"),
++          h("button", {
++            type: "button", className: "cs-bouton", onClick: actualiser, disabled: busy,
++            title: "Interroge le solde de chaque clé, une seule fois par clic"
++          }, busy ? "Actualisation…" : "Rafraîchir")
++        ),
++        h("ul", { className: "cs-liste" },
++          data.cles.map(function (c) { return h(LigneCle, { key: c.id, c: c }); }),
++          data.autres && data.autres.appels
++            ? h("li", { className: "cs-row", title: "Autres fournisseurs (OpenRouter, Venice, Pyrit) : pas de solde [prive]" },
++                h("div", { className: "cs-l1" },
++                  h("span", { className: "cs-nom" }, "Autres fournisseurs"),
++                  h("span", { className: "cs-val cs-muet" }, usd(data.autres.cout))
++                ),
++                h("div", { className: "cs-l2" }, nb(data.autres.appels) + " appels"))
++            : null
++        ),
++        h("div", { className: "cs-etat", role: "status", "aria-live": "polite" }, message)
++      )),
++
++      h(C.Card, null, h(C.CardContent, { className: "cs-bloc" },
++        h("div", { className: "cs-section" },
++          h("h2", { className: "cs-h2", title: "Cumul du " + jourFr(data.periode.debut) + " au " + jourFr(data.periode.fin) + " · " + nb(data.periode.lignes) + " appels" }, "Par modèle"),
++          h("span", { className: "cs-l2" }, nb(data.periode.lignes) + " appels")
++        ),
++        h("ul", { className: "cs-liste" },
++          data.modeles.map(function (m) { return h(LigneModele, { key: m.modele, m: m, max: maxCout }); })
++        )
++      ))
++    );
++  }
++
++  window.__HERMES_PLUGINS__.register("conso", Page);
++})();
+diff --git a/plugins/conso/dashboard/dist/style.css b/plugins/conso/dashboard/dist/style.css
+new file mode 100644
+index 00000000000..02e581a376a
+--- /dev/null
++++ b/plugins/conso/dashboard/dist/style.css
+@@ -0,0 +1,39 @@
++.cs-page { display: flex; flex-direction: column; gap: 0.75rem; max-width: 56rem; margin: 0 auto; width: 100%; }
++.cs-muet { opacity: 0.6; }
++.cs-entete { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
++.cs-h2 { font-size: 0.8125rem; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; margin: 0; opacity: 0.75; }
++.cs-bloc { padding-top: 1rem; }
++.cs-section { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; min-height: 2rem; margin-bottom: 0.25rem; }
++
++.cs-bouton { font: inherit; font-size: 0.8125rem; min-height: 2rem; padding: 0 0.75rem; border: 1px solid var(--color-border); border-radius: 0.375rem; background: transparent; color: inherit; cursor: pointer; }
++.cs-bouton:hover:not(:disabled) { border-color: var(--color-ring); }
++.cs-bouton:focus-visible { outline: 2px solid var(--color-ring); outline-offset: 2px; }
++.cs-bouton:disabled { opacity: 0.55; cursor: progress; }
++
++.cs-alerte { padding: 0.625rem 0.75rem; border: 1px solid #e5484d; border-radius: 0.375rem; background: rgba(229, 72, 77, 0.12); color: #ff8a8e; font-size: 0.875rem; font-weight: 500; }
++
++.cs-totaux { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
++.cs-total { min-width: 0; }
++.cs-total-nom { font-size: 0.75rem; opacity: 0.65; }
++.cs-total-val { font-size: 1.125rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; margin: 0.125rem 0; }
++.cs-total-prec { font-size: 0.6875rem; opacity: 0.55; font-variant-numeric: tabular-nums; white-space: nowrap; }
++
++.cs-liste { list-style: none; margin: 0; padding: 0; }
++.cs-row { padding: 0.625rem 0; border-top: 1px solid var(--color-border); }
++.cs-row:first-child { border-top: 0; }
++.cs-l1 { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; }
++.cs-nom { min-width: 0; font-size: 0.875rem; font-weight: 500; overflow-wrap: anywhere; }
++.cs-fin { font-weight: 400; opacity: 0.55; font-variant-numeric: tabular-nums; }
++.cs-val { font-size: 0.875rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
++.cs-solde { font-size: 1rem; font-weight: 600; }
++.cs-l2 { margin-top: 0.125rem; font-size: 0.75rem; opacity: 0.65; overflow-wrap: anywhere; }
++.cs-bas { color: #ff6b70; opacity: 1; }
++.cs-etiquette { margin-left: 0.5rem; padding: 0 0.375rem; border: 1px solid currentColor; border-radius: 0.25rem; font-size: 0.6875rem; font-weight: 600; text-transform: uppercase; vertical-align: middle; }
++.cs-bar { height: 3px; margin-top: 0.375rem; border-radius: 2px; background: var(--color-border); overflow: hidden; }
++.cs-bar > i { display: block; height: 100%; background: currentColor; opacity: 0.45; }
++.cs-etat { min-height: 1.25rem; margin-top: 0.5rem; font-size: 0.75rem; opacity: 0.75; }
++.cs-etat:empty { display: none; }
++
++@media (prefers-reduced-motion: reduce) {
++  .cs-page *, .cs-page { transition: none !important; animation: none !important; }
++}
+diff --git a/plugins/conso/dashboard/manifest.json b/plugins/conso/dashboard/manifest.json
+new file mode 100644
+index 00000000000..03fc880f4d7
+--- /dev/null
++++ b/plugins/conso/dashboard/manifest.json
+@@ -0,0 +1,14 @@
++{
++  "name": "conso",
++  "label": "Conso",
++  "description": "Consommation par modèle et par clé, soldes [prive]",
++  "icon": "Zap",
++  "version": "1.0.0",
++  "tab": {
++    "path": "/conso",
++    "position": "after:analytics"
++  },
++  "entry": "dist/index.js",
++  "css": "dist/style.css",
++  "api": "plugin_api.py"
++}
+diff --git a/plugins/conso/dashboard/plugin_api.py b/plugins/conso/dashboard/plugin_api.py
+new file mode 100644
+index 00000000000..d8badda96dd
+--- /dev/null
++++ b/plugins/conso/dashboard/plugin_api.py
+@@ -0,0 +1,273 @@
++"""Plugin Conso du dashboard Hermes : coût par modèle et par clé.
++
++Monté sous /api/plugins/conso/. Lecture seule de conso.jsonl (routeur LLM)
++et de auth.json (profil hunter). Aucune clé ne sort d'ici : le navigateur
++reçoit le label, les 4 derniers caractères et le solde, jamais le jeton.
++Le solde ne s'obtient que sur demande (POST /soldes), jamais en boucle.
++"""
++from __future__ import annotations
++
++import json
++import os
++import re
++import threading
++import time
++import urllib.error
++import urllib.request
++from concurrent.futures import ThreadPoolExecutor
++from datetime import date, datetime, timedelta
++from pathlib import Path
++from typing import Any
++
++from fastapi import APIRouter
++
++router = APIRouter()
++
++HOME = Path.home()
++CONSO = Path(os.environ.get("CONSO_JSONL") or HOME / "Bureau/Projets/perso/agent/routeur-llm/conso.jsonl")
++ROUTEUR = CONSO.parent
++AUTH = HOME / ".hermes/profiles/hunter/auth.json"
++ENV_FILES = (HOME / ".hermes/.env", ROUTEUR / ".env")
++CACHE = HOME / ".cache/hermes-conso/soldes.json"
++URL_CREDITS = "https://api.[prive].com/v1/credits"
++POOL = "custom:[prive]"
++SEUIL = 1.0          # dollars : sous ce solde, alerte
++DELAI = 8            # secondes par appel de solde
++PAUSE_MIN = 5        # secondes minimum entre 2 actualisations
++
++_LOCK_LECTURE = threading.Lock()
++_LOCK_SOLDES = threading.Lock()
++_AGREGAT: dict[str, Any] = {"cle": None, "val": None}
++
++
++# ---------------------------------------------------------------- consommation
++
++def _nombre(v: Any) -> float:
++    try:
++        return float(v or 0)
++    except (TypeError, ValueError):
++        return 0.0
++
++
++def _agreger() -> dict[str, Any]:
++    """Une passe sur conso.jsonl, mise en cache tant que le fichier ne change pas."""
++    try:
++        st = CONSO.stat()
++    except OSError:
++        return {"lignes": 0, "jours": {}, "modeles": {}, "backends": {}, "debut": None, "fin": None}
++    cle = (st.st_mtime_ns, st.st_size)
++    with _LOCK_LECTURE:
++        if _AGREGAT["cle"] == cle:
++            return _AGREGAT["val"]
++        jours: dict[str, list[float]] = {}
++        modeles: dict[str, dict[str, Any]] = {}
++        backends: dict[str, list[float]] = {}
++        lignes, debut, fin = 0, None, None
++        with CONSO.open("r", encoding="utf-8", errors="replace") as f:
++            for brut in f:
++                try:
++                    r = json.loads(brut)
++                except ValueError:
++                    continue
++                if not isinstance(r, dict):
++                    continue
++                ts = str(r.get("ts") or "")
++                cout = _nombre(r.get("cout"))
++                lignes += 1
++                if len(ts) >= 10:
++                    j = jours.setdefault(ts[:10], [0.0, 0])
++                    j[0] += cout
++                    j[1] += 1
++                    debut = ts if debut is None or ts < debut else debut
++                    fin = ts if fin is None or ts > fin else fin
++                m = modeles.setdefault(str(r.get("modele") or "inconnu"), {
++                    "appels": 0, "entree": 0, "sortie": 0, "cout": 0.0, "fournisseurs": set()})
++                m["appels"] += 1
++                m["entree"] += int(_nombre(r.get("entree")))
++                m["sortie"] += int(_nombre(r.get("sortie")))
++                m["cout"] += cout
++                if r.get("fournisseur"):
++                    m["fournisseurs"].add(str(r["fournisseur"]))
++                b = backends.setdefault(str(r.get("backend") or "inconnu"), [0, 0.0])
++                b[0] += 1
++                b[1] += cout
++        val = {"lignes": lignes, "jours": jours, "modeles": modeles, "backends": backends,
++               "debut": debut, "fin": fin}
++        _AGREGAT["cle"], _AGREGAT["val"] = cle, val
++        return val
++
++
++def _somme(jours: dict[str, list[float]], d0: date, d1: date) -> dict[str, Any]:
++    a, b = d0.isoformat(), d1.isoformat()
++    cout, appels = 0.0, 0
++    for j, (c, n) in jours.items():
++        if a <= j <= b:
++            cout += c
++            appels += int(n)
++    return {"cout": round(cout, 6), "appels": appels}
++
++
++def _totaux(jours: dict[str, list[float]]) -> dict[str, Any]:
++    auj = date.today()
++    lundi = auj - timedelta(days=auj.weekday())
++    mois = auj.replace(day=1)
++    fin_mois_prec = mois - timedelta(days=1)
++    return {
++        "jour": {**_somme(jours, auj, auj), "precedent": _somme(jours, auj - timedelta(days=1), auj - timedelta(days=1))["cout"]},
++        "semaine": {**_somme(jours, lundi, auj), "precedent": _somme(jours, lundi - timedelta(days=7), lundi - timedelta(days=1))["cout"]},
++        "mois": {**_somme(jours, mois, auj), "precedent": _somme(jours, fin_mois_prec.replace(day=1), fin_mois_prec)["cout"]},
++    }
++
++
++# ----------------------------------------------------------------------- clés
++
++def _cles_pool() -> list[dict[str, Any]]:
++    """Clés [prive] du profil hunter. Le jeton reste ici, sous `_jeton`."""
++    try:
++        pool = json.loads(AUTH.read_text(encoding="utf-8"))["credential_pool"][POOL]
++    except (OSError, ValueError, KeyError, TypeError):
++        return []
++    sortie = []
++    for e in pool if isinstance(pool, list) else []:
++        if not isinstance(e, dict):
++            continue
++        jeton = str(e.get("access_token") or "")
++        if not jeton:
++            continue
++        sortie.append({
++            "id": str(e.get("id") or jeton[-4:]),
++            "label": str(e.get("label") or "Sans nom"),
++            "fin": jeton[-4:],
++            "requetes_directes": int(_nombre(e.get("request_count"))),
++            "_jeton": jeton,
++        })
++    return sortie
++
++
++def _jeton_routeur() -> str:
++    """Même ordre que le routeur : .env de Hermes, puis .env du routeur."""
++    motif = re.compile(r"^\s*(?:export\s+)?[prive]_API_KEY\s*=\s*(.*?)\s*$")
++    for fichier in ENV_FILES:
++        try:
++            lignes = fichier.read_text(encoding="utf-8").splitlines()
++        except OSError:
++            continue
++        for ligne in lignes:
++            m = motif.match(ligne)
++            if m:
++                return m.group(1).strip().strip("'\"")
++    return ""
++
++
++# --------------------------------------------------------------------- soldes
++
++def _lire_cache() -> dict[str, Any]:
++    try:
++        d = json.loads(CACHE.read_text(encoding="utf-8"))
++        return d if isinstance(d, dict) and isinstance(d.get("soldes"), dict) else {"ts": None, "soldes": {}}
++    except (OSError, ValueError):
++        return {"ts": None, "soldes": {}}
++
++
++def _ecrire_cache(d: dict[str, Any]) -> None:
++    CACHE.parent.mkdir(parents=True, exist_ok=True)
++    tmp = CACHE.with_suffix(".tmp")
++    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
++    with os.fdopen(fd, "w", encoding="utf-8") as f:
++        json.dump(d, f)
++    os.replace(tmp, CACHE)
++
++
++def _un_solde(jeton: str) -> dict[str, Any]:
++    """Appelle /v1/credits. Le message d'erreur ne contient jamais le jeton."""
++    req = urllib.request.Request(URL_CREDITS, headers={
++        "Authorization": f"Bearer {jeton}", "Accept": "application/json", "User-Agent": "hermes-conso/1.0"})
++    try:
++        with urllib.request.urlopen(req, timeout=DELAI) as r:
++            d = json.loads(r.read(65536).decode("utf-8", "replace"))
++        balance = float(d["balance"])
++        dispo = float(d["available"]) if d.get("available") is not None else balance
++        return {"ok": True, "balance": balance, "available": dispo, "ts": time.time()}
++    except urllib.error.HTTPError as e:
++        texte = {401: "clé refusée (HTTP 401)", 403: "clé refusée (HTTP 403)", 404: "adresse introuvable (HTTP 404)",
++                 429: "trop de demandes (HTTP 429)"}.get(e.code, f"fournisseur en erreur (HTTP {e.code})")
++    except (TimeoutError, urllib.error.URLError, OSError):
++        texte = "fournisseur injoignable ou trop lent"
++    except (ValueError, KeyError, TypeError):
++        texte = "réponse illisible"
++    return {"ok": False, "erreur": texte, "ts": time.time()}
++
++
++def _actualiser_soldes() -> tuple[dict[str, Any], bool]:
++    """Renvoie (cache, pause). `pause` vaut True si l'actualisation est trop proche de la précédente."""
++    with _LOCK_SOLDES:
++        cache = _lire_cache()
++        if cache.get("ts") and time.time() - float(cache["ts"]) < PAUSE_MIN:
++            return cache, True
++        cles = _cles_pool()
++        if cles:
++            with ThreadPoolExecutor(max_workers=len(cles)) as ex:
++                reponses = list(ex.map(lambda c: _un_solde(c["_jeton"]), cles))
++            cache = {"ts": time.time(), "soldes": {c["id"]: r for c, r in zip(cles, reponses)}}
++            _ecrire_cache(cache)
++        return cache, False
++
++
++# ------------------------------------------------------------------- réponse
++
++def _reponse() -> dict[str, Any]:
++    ag = _agreger()
++    cache = _lire_cache()
++    cles = _cles_pool()
++    jeton_routeur = _jeton_routeur()
++    id_routeur = next((c["id"] for c in cles if jeton_routeur and c["_jeton"] == jeton_routeur), None)
++
++    # Attribution par backend : conso.jsonl n'a pas de champ « clé ».
++    # Tout backend [prive]-* passe par la clé du routeur.
++    appels_ref = sum(int(n) for b, (n, _c) in ag["backends"].items() if b.startswith("[prive]"))
++    cout_ref = sum(c for b, (_n, c) in ag["backends"].items() if b.startswith("[prive]"))
++    appels_autres = sum(int(n) for b, (n, _c) in ag["backends"].items() if not b.startswith("[prive]"))
++    cout_autres = sum(c for b, (_n, c) in ag["backends"].items() if not b.startswith("[prive]"))
++
++    sortie_cles = []
++    for c in cles:
++        solde = cache["soldes"].get(c["id"])
++        propre = None
++        if solde:
++            propre = {k: solde.get(k) for k in ("ok", "balance", "available", "erreur", "ts")}
++            propre["bas"] = bool(solde.get("ok") and float(solde.get("available") or 0) < SEUIL)
++        sortie_cles.append({
++            "id": c["id"], "label": c["label"], "fin": c["fin"],
++            "routeur": c["id"] == id_routeur,
++            "appels": appels_ref if c["id"] == id_routeur else 0,
++            "cout": round(cout_ref, 6) if c["id"] == id_routeur else 0.0,
++            "requetes_directes": c["requetes_directes"],
++            "solde": propre,
++        })
++    modeles = sorted(
++        ({"modele": k, "appels": v["appels"], "entree": v["entree"], "sortie": v["sortie"],
++          "cout": round(v["cout"], 6), "fournisseurs": sorted(v["fournisseurs"])} for k, v in ag["modeles"].items()),
++        key=lambda m: m["cout"], reverse=True)
++    return {
++        "periode": {"debut": ag["debut"], "fin": ag["fin"], "lignes": ag["lignes"]},
++        "totaux": _totaux(ag["jours"]),
++        "modeles": modeles,
++        "cles": sortie_cles,
++        "autres": {"appels": appels_autres, "cout": round(cout_autres, 6)},
++        "seuil": SEUIL,
++        "soldes_ts": cache.get("ts"),
++        "maintenant": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
++    }
++
++
++@router.get("/conso")
++def lire_conso() -> dict[str, Any]:
++    return _reponse()
++
++
++@router.post("/soldes")
++def actualiser() -> dict[str, Any]:
++    _cache, pause = _actualiser_soldes()
++    rep = _reponse()
++    rep["pause"] = pause
++    return rep
+diff --git a/run_agent.py b/run_agent.py
+index 7d38b2e1fb2..84353204828 100644
+--- a/run_agent.py
++++ b/run_agent.py
+@@ -767,6 +767,14 @@ class AIAgent(
+             if not enabled:
+                 return
+ 
++        # Retouche USER : relecture de skills seulement s'il y a eu de l'action (agent/review_gate.py).
++        if focus is None and not explicit and review_skills:
++            from agent.review_gate import skill_review_worthwhile
++            if not skill_review_worthwhile(messages_snapshot, task_cfg):
++                review_skills = False
++                if not review_memory:
++                    return
++
+         # Structural clone at the single chokepoint: the fork sanitizes in place, and a shallow copy would
+         # alias the live history's nested tool_calls/content.
+         # Structural clone at the single chokepoint every review path (automatic, /refine, idle-queue
+diff --git a/tests/agent/test_effort_auto_repair.py b/tests/agent/test_effort_auto_repair.py
+new file mode 100644
+index 00000000000..6061829acb6
+--- /dev/null
++++ b/tests/agent/test_effort_auto_repair.py
+@@ -0,0 +1,31 @@
++"""Auto-reparation d'un 400 d'effort ([prive], 2026-10-30)."""
++import pytest
++
++from agent.reasoning_effort import repair_effort_from_error
++
++MSG = "HTTP 400: reasoning_effort must be one of off (or none), low, high, or max"
++
++
++@pytest.mark.parametrize("asked,expected", [("medium", "low"), ("xhigh", "high"), ("minimal", "low")])
++def test_ramene_au_niveau_accepte(asked, expected):
++    assert repair_effort_from_error(MSG, asked) == expected
++
++
++@pytest.mark.parametrize("ok", ["low", "high", "max", "none"])
++def test_effort_deja_accepte_ne_change_rien(ok):
++    assert repair_effort_from_error(MSG, ok) is None
++
++
++def test_message_sans_liste():
++    assert repair_effort_from_error("HTTP 400: bad request", "medium") is None
++
++
++def test_effort_vide():
++    assert repair_effort_from_error(MSG, None) is None
++    assert repair_effort_from_error(MSG, "") is None
++
++
++def test_rejeu_converge():
++    """Un seul rejeu suffit : la seconde passe ne change plus rien."""
++    first = repair_effort_from_error(MSG, "medium")
++    assert repair_effort_from_error(MSG, first) is None
+diff --git a/tests/agent/test_review_gate.py b/tests/agent/test_review_gate.py
+new file mode 100644
+index 00000000000..1a0d9cee2f3
+--- /dev/null
++++ b/tests/agent/test_review_gate.py
+@@ -0,0 +1,20 @@
++from agent.review_gate import count_tool_calls, skill_review_worthwhile
++
++def _chat(n):
++    return [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}] * n
++
++def _tools(n):
++    return [{"role": "assistant", "tool_calls": [{"id": str(i)}]} for i in range(n)]
++
++def test_chat_seule_ne_declenche_pas():
++    assert not skill_review_worthwhile(_chat(20))
++
++def test_actions_declenchent():
++    assert skill_review_worthwhile(_chat(5) + _tools(8))
++
++def test_seuil_configurable_et_coupe():
++    assert not skill_review_worthwhile(_tools(8), {"gate_min_tool_calls": 10})
++    assert skill_review_worthwhile(_chat(3), {"gate_min_tool_calls": 0})
++
++def test_fenetre_de_40_messages():
++    assert count_tool_calls(_tools(30) + _chat(30)) == 0
+diff --git a/tests/gateway/test_completion_session_boundary.py b/tests/gateway/test_completion_session_boundary.py
+index a7dffa99af2..ddd39ad051a 100644
+--- a/tests/gateway/test_completion_session_boundary.py
++++ b/tests/gateway/test_completion_session_boundary.py
+@@ -302,6 +302,110 @@ def test_async_delegation_gate_unchanged():
+     adapter.handle_message.assert_not_awaited()
+ 
+ 
++class _ChainSessionDB:
++    """Per-id session rows, to model an internal self-heal session switch."""
++
++    def __init__(self, rows):
++        self._rows = rows
++
++    async def get_session(self, session_id):
++        return self._rows.get(session_id)
++
++    async def get_compression_tip(self, session_id):
++        return None
++
++
++_ROUTE_KEY = "agent:main:telegram:dm:12345:678"
++
++
++def _delegation_evt(parent_session_id, *, delegation_id=""):
++    return {
++        "type": "async_delegation",
++        "delegation_id": delegation_id,
++        "session_key": _ROUTE_KEY,
++        "parent_session_id": parent_session_id,
++        "status": "completed",
++    }
++
++
++def test_async_delegation_follows_internal_switch(monkeypatch):
++    """Self-heal/recovery ends the old session with a user-boundary end_reason
++    while the same chat route moves to a lineage descendant. The completion
++    must deliver to the live session, not be terminally dropped (2026-10-31:
++    an 80-minute delegation result was lost this way)."""
++    adapter = SimpleNamespace(handle_message=AsyncMock())
++    runner = _runner(
++        adapter,
++        session_db=_ChainSessionDB({
++            "sess-old": {"ended_at": 1793451805.0, "end_reason": "session_switch",
++                         "parent_session_id": "sess-older"},
++            "sess-new": {"ended_at": None, "parent_session_id": "sess-old"},
++        }),
++    )
++    runner.session_store._entries[_ROUTE_KEY] = SimpleNamespace(
++        session_id="sess-new", session_key=_ROUTE_KEY,
++    )
++    inject = AsyncMock(return_value=True)
++    monkeypatch.setattr(GatewayRunner, "_inject_watch_notification", inject)
++
++    result = asyncio.run(
++        runner._deliver_completion_notification("text", _delegation_evt("sess-old"))
++    )
++
++    assert result is True
++    inject.assert_awaited_once()
++    assert inject.await_args.args[1]["parent_session_id"] == "sess-new"
++
++
++def test_async_delegation_after_user_new_still_dropped(monkeypatch):
++    """A user /new replaces the route with a session that does NOT descend from
++    the spawning session: the completion stays terminally dropped."""
++    adapter = SimpleNamespace(handle_message=AsyncMock())
++    runner = _runner(
++        adapter,
++        session_db=_ChainSessionDB({
++            "sess-old": {"ended_at": 1793451805.0, "end_reason": "session_reset",
++                         "parent_session_id": None},
++        }),
++    )
++    runner.session_store._entries[_ROUTE_KEY] = SimpleNamespace(
++        session_id="sess-fresh", session_key=_ROUTE_KEY,
++    )
++    inject = AsyncMock(return_value=True)
++    monkeypatch.setattr(GatewayRunner, "_inject_watch_notification", inject)
++
++    result = asyncio.run(
++        runner._deliver_completion_notification("text", _delegation_evt("sess-old"))
++    )
++
++    assert result is None
++    inject.assert_not_awaited()
++    adapter.handle_message.assert_not_awaited()
++
++
++def test_resolver_retargets_internal_switch_lineage():
++    """The pinned-session resolver follows a lineage-descendant live route for a
++    user-boundary-ended session instead of failing closed."""
++    session_entry = SimpleNamespace(session_id="sess-new", session_key=_ROUTE_KEY)
++    adapter = SimpleNamespace(handle_message=AsyncMock())
++    runner = _runner(
++        adapter,
++        session_db=_ChainSessionDB({
++            "sess-old": {"ended_at": 1793451805.0, "end_reason": "session_switch",
++                         "parent_session_id": None},
++            "sess-new": {"ended_at": None, "parent_session_id": "sess-old"},
++        }),
++    )
++    runner.session_store._entries[_ROUTE_KEY] = session_entry
++    runner._current_session_run_generation = lambda _key: 0
++
++    result = asyncio.run(
++        runner._resolve_async_delegation_session(session_entry, "sess-old")
++    )
++
++    assert result is session_entry
++
++
+ # ---------------------------------------------------------------------------
+ # The stamp survives checkpoint/restore
+ # ---------------------------------------------------------------------------
+diff --git a/tests/hermes_cli/test_picker_ordre.py b/tests/hermes_cli/test_picker_ordre.py
+new file mode 100644
+index 00000000000..cddd59b9503
+--- /dev/null
++++ b/tests/hermes_cli/test_picker_ordre.py
+@@ -0,0 +1,26 @@
++"""Retouche R25 : ordre et libelles du selecteur lus dans ``model_catalog``."""
++
++from hermes_cli import model_switch_providers as msp
++
++
++def _rows():
++    return [
++        {"slug": "copilot", "name": "GitHub Copilot", "is_current": False, "total_models": 12},
++        {"slug": "openrouter", "name": "OpenRouter", "is_current": False, "total_models": 53},
++        {"slug": "routeur-duel", "name": "PyRIT", "is_current": False, "total_models": 7},
++        {"slug": "routeur", "name": "Claude", "is_current": True, "total_models": 6},
++    ]
++
++
++def test_ordre_et_libelles(monkeypatch):
++    cat = {"ordre": ["routeur", "routeur-duel"], "libelles": {"openrouter": "OpenRouter (payant)"}}
++    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: {"model_catalog": cat})
++    rows = msp._ordonner_selecteur(_rows())
++    assert [r["slug"] for r in rows] == ["routeur", "routeur-duel", "openrouter", "copilot"]
++    assert rows[2]["name"] == "OpenRouter (payant)"
++
++
++def test_sans_cle_ancien_tri(monkeypatch):
++    monkeypatch.setattr("hermes_cli.config.load_config_readonly", dict)
++    rows = msp._ordonner_selecteur(_rows())
++    assert [r["slug"] for r in rows] == ["routeur", "openrouter", "copilot", "routeur-duel"]

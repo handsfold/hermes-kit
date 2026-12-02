@@ -1,4 +1,4 @@
-From 073f045853e75026c760507e3e89667304547263 Mon Sep 17 00:00:00 2001
+From 8ae4f18fd47b443319e295c4737d886651befdf5 Mon Sep 17 00:00:00 2001
 From: hermes-kit <noreply@hermes-kit.invalid>
 Date: Mon, 1 Jan 2024 00:00:00 +0000
 Subject: [PATCH] Voix : la reponse livree par la voie file d'attente part
@@ -14,13 +14,13 @@ Retouche: R08
  1 file changed, 18 insertions(+)
 
 diff --git a/gateway/run_turn.py b/gateway/run_turn.py
-index 38b586bde2a..2eff09243e3 100644
+index cdb3146450b..2c867e4735f 100644
 --- a/gateway/run_turn.py
 +++ b/gateway/run_turn.py
-@@ -3510,6 +3510,24 @@ class GatewayTurnMixin:
-                 )
-             except Exception as e:
-                 logger.warning("Failed to send first response before queued message: %s", e)
+@@ -3800,6 +3800,24 @@ class GatewayTurnMixin:
+                     # The queued lane already uploaded this response's MEDIA: attachments; without
+                     # this the completion path's already_sent rescan uploads every file twice.
+                     result["media_already_delivered"] = _deliver_media
 +            # Voix : cette voie « message arrivé pendant le tour » n'appelait jamais la synthèse,
 +            # d'où une réponse sans audio quand USER écrit avant la fin (2026-10-08). Même règle que
 +            # le chemin normal (_hmwa_deliver_turn_response), envoyée APRÈS le texte, comme le chemin normal.

@@ -1,0 +1,125 @@
+From e2c72164142e06590e5830928acd219648a036d1 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Retouche: R30 config.yaml des adaptateurs et
+ gateway_voice_mode.json relus a chaud (signature mtime+taille)
+
+---
+ gateway/platforms/base.py | 49 +++++++++++++++++++++++++++++++++++++++
+ gateway/run_voice.py      | 29 ++++++++++++++++++++++-
+ 2 files changed, 77 insertions(+), 1 deletion(-)
+
+diff --git a/gateway/platforms/base.py b/gateway/platforms/base.py
+index 197f6dca702..b43e6eccb1a 100644
+--- a/gateway/platforms/base.py
++++ b/gateway/platforms/base.py
+@@ -1963,6 +1963,55 @@ class BasePlatformAdapter(ABC):
+     # resolves the inbound profile via ``runner._profile_name_for_source``.
+     gateway_runner = None  # type: ignore[assignment]
+ 
++    # ---- live platform config -----------------------------------------------
++
++    def _config_file_signature(self) -> Optional[tuple]:
++        """(mtime_ns, size) of the active config.yaml, or None when unreadable."""
++        try:
++            from hermes_constants import get_hermes_home
++            st = (get_hermes_home() / "config.yaml").stat()
++            return (st.st_mtime_ns, st.st_size)
++        except Exception:
++            return None
++
++    def _rebuild_platform_config(self) -> Optional[PlatformConfig]:
++        """Re-read this platform's typed config from the live config.yaml.
++
++        Returns None (keep the current object) when the platform is profile-scoped
++        (multiplex: the wrong home would be read), when the platform section
++        vanished from config, or on any parse error.
++        """
++        try:
++            from gateway.platforms._shared import profile_scoped
++            if profile_scoped():
++                return None
++            from gateway.config import load_gateway_config
++            fresh = load_gateway_config().platforms.get(self.platform)
++        except Exception:
++            return None
++        if fresh is None or not isinstance(getattr(fresh, "extra", None), dict):
++            return None
++        # Preserve defaults injected at instantiation time (group_sessions_per_user, …).
++        for key, value in (getattr(self._config, "extra", None) or {}).items():
++            fresh.extra.setdefault(key, value)
++        return fresh
++
++    @property
++    def config(self) -> PlatformConfig:
++        """The platform config, re-read from config.yaml when the file changed on disk."""
++        sig = self._config_file_signature()
++        if sig is not None and sig != getattr(self, "_config_disk_sig", None):
++            self._config_disk_sig = sig
++            fresh = self._rebuild_platform_config()
++            if fresh is not None:
++                self._config = fresh
++        return self._config
++
++    @config.setter
++    def config(self, value: PlatformConfig) -> None:
++        self._config = value
++        self._config_disk_sig = self._config_file_signature()
++
+     def __init__(self, config: PlatformConfig, platform: Platform):
+         self.config = config
+         self.platform = platform
+diff --git a/gateway/run_voice.py b/gateway/run_voice.py
+index 7d75cc1264d..81e223c9378 100644
+--- a/gateway/run_voice.py
++++ b/gateway/run_voice.py
+@@ -77,6 +77,31 @@ class GatewayVoiceMixin:
+             self._VOICE_MODE_PATH.write_text(payload, encoding="utf-8")
+         except OSError as e:
+             logger.warning("Failed to save voice modes: %s", e)
++        st_sig = None
++        try:
++            _st = self._VOICE_MODE_PATH.stat()
++            st_sig = (_st.st_mtime_ns, _st.st_size)
++        except OSError:
++            pass
++        self._voice_mode_sig = st_sig
++
++    def _reload_voice_modes_from_disk(self) -> None:
++        """Re-read ``gateway_voice_mode.json`` when it changed on disk (hot edit, no restart).
++
++        Mutates ``self._voice_mode`` in place so the getter lambdas bound on live
++        adapters keep seeing the same dict object.
++        """
++        try:
++            _st = self._VOICE_MODE_PATH.stat()
++            sig = (_st.st_mtime_ns, _st.st_size)
++        except OSError:
++            sig = None
++        if sig == getattr(self, "_voice_mode_sig", object()):
++            return
++        self._voice_mode_sig = sig
++        fresh = self._load_voice_modes()
++        self._voice_mode.clear()
++        self._voice_mode.update(fresh)
+ 
+     @staticmethod
+     def _toggle_adapter_auto_tts_set(adapter, chat_id: str, on: bool, *, enable: bool) -> None:
+@@ -107,6 +132,7 @@ class GatewayVoiceMixin:
+     def _sync_voice_mode_state_to_adapter(self, adapter) -> None:
+         """Restore persisted /voice state into a live adapter: ``_auto_tts_default`` from
+         ``voice.auto_tts``; enabled (voice_only/all) / disabled (off) sets from ``_voice_mode``."""
++        self._reload_voice_modes_from_disk()
+         platform = getattr(adapter, "platform", None)
+         if not isinstance(platform, Platform):
+             return
+@@ -370,7 +396,8 @@ class GatewayVoiceMixin:
+         if getattr(event.source.platform, "value", None) == "a2a":
+             return False
+         chat_id = event.source.chat_id
+-        voice_mode = self._voice_mode.get(self._voice_key_for_source(event.source))
++        voice_mode = (self._reload_voice_modes_from_disk(),
++                      self._voice_mode.get(self._voice_key_for_source(event.source)))[1]
+         is_voice_input = event.message_type == MessageType.VOICE
+         adapter = self._delivery_adapter_for(event.source)
+         adapter_auto_tts = False

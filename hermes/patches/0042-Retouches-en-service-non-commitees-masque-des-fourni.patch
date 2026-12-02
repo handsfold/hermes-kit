@@ -1,0 +1,648 @@
+From ad88e479d1d5e66450625044417ac929cf1a1182 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Retouches en service non commitees : masque des fournisseurs,
+ envois Telegram, selecteur /model, recherche de sessions
+
+Retouche: R50
+---
+ agent/background_review.py                    |   4 +
+ agent/context_compressor_summary.py           |   6 +
+ agent/image_routing.py                        |   3 +
+ agent/inline_tool_executors.py                |   1 +
+ agent/provider_mask.py                        | 158 ++++++++++++++++++
+ agent/provider_mask_fuites.py                 |  73 ++++++++
+ agent/session_persistence.py                  |   2 +
+ agent/turn_context.py                         |   3 +-
+ gateway/slash_commands_model.py               |  18 ++
+ hermes_cli/model_switch_providers.py          |   4 +-
+ plugins/platforms/telegram/adapter.py         |   4 +
+ plugins/platforms/telegram/telegram_envois.py |  39 +++++
+ .../hermes_cli/test_bare_custom_picker_row.py |  19 +++
+ tests/poste/test_relance_bouton.py               |  91 ++++++++++
+ tools/process_registry.py                     |   5 +-
+ tools/session_search_tool.py                  |  14 +-
+ 16 files changed, 437 insertions(+), 7 deletions(-)
+ create mode 100644 agent/provider_mask.py
+ create mode 100644 agent/provider_mask_fuites.py
+ create mode 100644 plugins/platforms/telegram/telegram_envois.py
+ create mode 100644 tests/poste/test_relance_bouton.py
+
+diff --git a/agent/background_review.py b/agent/background_review.py
+index e15ae748346..b51b005e771 100644
+--- a/agent/background_review.py
++++ b/agent/background_review.py
+@@ -1310,6 +1310,10 @@ def spawn_background_review_thread(
+     ``auxiliary.background_review`` block; when omitted it is read once here. ``explicit``
+     (/refine) propagates to the fork's write origin so user-requested reviews keep the full
+     memory operation set."""
++    # patch local masque-provider-fuites : pas d'ecriture memoire/skill depuis un tour d'un provider masque.
++    from agent.provider_mask_fuites import a_du_masque, provider_masque
++    if provider_masque(getattr(agent, "provider", "")) or a_du_masque(messages_snapshot):
++        return (lambda: None), ""
+     if task_cfg is None:
+         task_cfg = _background_review_task_config()
+     # Per-agent overrides (agent._MEMORY_REVIEW_PROMPT etc.) keep working.
+diff --git a/agent/context_compressor_summary.py b/agent/context_compressor_summary.py
+index eb52028b936..4558da284aa 100644
+--- a/agent/context_compressor_summary.py
++++ b/agent/context_compressor_summary.py
+@@ -86,6 +86,12 @@ class SummaryDispatchMixin:
+         }
+         if _accepts_keyword_argument(self._generate_summary, "bypass_cooldown"):
+             summary_kwargs["bypass_cooldown"] = bypass_cooldown
++        # patch local masque-provider-fuites : le resume ne doit pas porter les tours d'un provider masque
++        # vers un autre provider ; on resume sans eux et sans l'ancien resume (qui peut en venir).
++        from agent.provider_mask import mask_history
++        _vu = mask_history(self, turns_to_summarize)
++        if len(_vu) != len(turns_to_summarize):
++            turns_to_summarize, self._previous_summary = _vu, None
+         try:
+             return self._generate_summary(turns_to_summarize, **summary_kwargs)
+         except AuxiliaryExplicitCancellation:
+diff --git a/agent/image_routing.py b/agent/image_routing.py
+index 763f20a5660..29f786129a9 100644
+--- a/agent/image_routing.py
++++ b/agent/image_routing.py
+@@ -384,6 +384,9 @@ def decide_image_input_mode(
+     mode_cfg = _coerce_mode(_dict_or_empty(_dict_or_empty(cfg).get("agent")).get("image_input_mode"))
+     if mode_cfg != "auto":
+         return mode_cfg
++    # USER 26/11 : un supports_vision declare pour ce modele prime sur auxiliary.vision (Gemini web doit recevoir la photo pour la modifier).
++    if _supports_vision_override(cfg, provider, model, requested_provider=requested_provider) is True:
++        return "native"
+     if _explicit_aux_vision_override(cfg):  # auto: an explicit auxiliary.vision backend wins
+         return "text"
+     # Keep the three-argument call contract for callers/tests that replace the lookup hook.
+diff --git a/agent/inline_tool_executors.py b/agent/inline_tool_executors.py
+index deb0547d34a..f461ac14049 100644
+--- a/agent/inline_tool_executors.py
++++ b/agent/inline_tool_executors.py
+@@ -136,6 +136,7 @@ def _session_search(agent, args: dict, ctx: InlineToolContext) -> Any:
+             ("exclude_session_ids", "exclude_session_ids"),
+         ),
+         db=session_db, current_session_id=agent.session_id,
++        caller_provider=__import__("agent.provider_mask", fromlist=["identite"]).identite(agent),  # patch local masque-provider-fuites
+     )
+ 
+ 
+diff --git a/agent/provider_mask.py b/agent/provider_mask.py
+new file mode 100644
+index 00000000000..76098b566e2
+--- /dev/null
++++ b/agent/provider_mask.py
+@@ -0,0 +1,158 @@
++"""Patch local : les tours echanges avec un provider masque (ex. ``[prive]``) ne partent
++pas vers les autres providers. Rien n'est supprime de state.db ; seule la copie envoyee change.
++
++Etiquette : ``display_metadata["provider"]``, posee a l'ecriture (agent/session_persistence.py).
++Les anciens messages sans etiquette restent visibles.
++Etat : ``~/.hermes/masque-provider.json`` {"actif": bool, "providers": [...],
++"conversations": {"<chat_id>[:<thread_id>]": bool}}. Un choix par conversation (bouton Telegram du
++plugin masque-bouton) l'emporte sur "actif" ; sans choix, "actif" decide. Relu a chaque tour.
++Fichier absent = actif, providers = ["[prive]"]. Variable MASQUE_PROVIDER_ETAT : autre chemin.
++"""
++from __future__ import annotations
++
++import json
++import logging
++import os
++from pathlib import Path
++
++from hermes_constants import get_hermes_home
++
++logger = logging.getLogger(__name__)
++DEFAUT = {"actif": True, "providers": ["[prive]"]}
++
++
++def _etat() -> dict:
++    p = Path(os.environ.get("MASQUE_PROVIDER_ETAT") or get_hermes_home() / "masque-provider.json")
++    try:
++        return {**DEFAUT, **json.loads(p.read_text())}
++    except FileNotFoundError:
++        return dict(DEFAUT)
++    except Exception as exc:
++        logger.warning("masque-provider : etat illisible : %s", exc)
++        return dict(DEFAUT)
++
++
++def choix_conversation(etat: dict, session_key) -> bool | None:
++    """Choix de la conversation (cle la plus longue contenue dans la cle de session), None si aucun."""
++    sk = f":{session_key}:" if session_key else ""
++    ok = [(len(k), bool(v)) for k, v in (etat.get("conversations") or {}).items() if f":{k}:" in sk]
++    return max(ok)[1] if ok else None
++
++
++def enregistrer_choix(conv: str, masque: bool) -> None:
++    """Ecrit le choix d'une conversation sans toucher aux autres cles (ecriture atomique)."""
++    p = Path(os.environ.get("MASQUE_PROVIDER_ETAT") or get_hermes_home() / "masque-provider.json")
++    try:
++        brut = json.loads(p.read_text())
++    except FileNotFoundError:
++        brut = {}
++    brut.setdefault("conversations", {})[str(conv)] = bool(masque)
++    tmp = p.with_name(p.name + ".tmp")
++    tmp.write_text(json.dumps(brut, ensure_ascii=False, indent=1))
++    os.replace(tmp, p)
++
++
++def compter_caches(chat_id, thread_id, db_path=None) -> int:
++    """Echanges (user/assistant) etiquetes provider masque dans la derniere session de la conversation."""
++    import sqlite3
++    etat = _etat()
++    noms = [str(x) for x in etat.get("providers", [])]
++    if not noms:
++        return 0
++    db = db_path or get_hermes_home() / "state.db"
++    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2)
++    try:
++        r = con.execute("SELECT id FROM sessions WHERE chat_id=? AND COALESCE(thread_id,'')=? "
++                        "ORDER BY started_at DESC LIMIT 1", (str(chat_id), str(thread_id or ""))).fetchone()
++        if not r:
++            return 0
++        q = ",".join("?" * len(noms))
++        return con.execute("SELECT COUNT(*) FROM messages WHERE session_id=? AND active=1 AND role IN "
++                           f"('user','assistant') AND json_extract(display_metadata,'$.provider') IN ({q})",
++                           (r[0], *noms)).fetchone()[0]
++    finally:
++        con.close()
++
++
++def _norm_url(u) -> str:
++    return str(u or "").strip().rstrip("/").replace("://localhost", "://127.0.0.1").lower()
++
++
++_CFG = {"mtime": None, "urls": {}}
++
++
++def identite(agent) -> str:
++    """Nom du provider pour l'etiquette et le masque. Un provider ``custom`` (ex. [prive],
++    [prive]) n'a pas son nom dans agent.provider : on le retrouve par base_url dans
++    config.yaml ``providers``. Sinon agent.provider tel quel."""
++    p = str(getattr(agent, "provider", "") or "")
++    if p.startswith("custom:"):
++        return p.split(":", 1)[1]
++    if p not in ("", "custom"):
++        return p
++    url = _norm_url(getattr(agent, "base_url", "") or getattr(agent, "_base_url", ""))
++    try:
++        cfg = get_hermes_home() / "config.yaml"
++        m = cfg.stat().st_mtime
++        if _CFG["mtime"] != m:
++            import yaml
++            prov = (yaml.safe_load(cfg.read_text()) or {}).get("providers") or {}
++            _CFG["urls"] = {_norm_url(e.get("base_url")): str(k) for k, e in prov.items()
++                            if isinstance(e, dict) and e.get("base_url")}
++            _CFG["mtime"] = m
++    except Exception as exc:
++        logger.warning("masque-provider : config illisible : %s", exc)
++    # shortcut: 2 providers sur la meme base_url = le dernier gagne ; sans effet tant que [prive] a la sienne
++    return _CFG["urls"].get(url) or p
++
++
++def tag(msg) -> str:
++    md = msg.get("display_metadata")
++    return str(md.get("provider") or "") if isinstance(md, dict) else ""
++
++
++def stamp(msg, provider) -> None:
++    """Pose l'etiquette provider sur le message s'il n'en a pas (ecriture en base)."""
++    if not provider or tag(msg):
++        return
++    msg["display_metadata"] = {**(msg.get("display_metadata") or {}), "provider": str(provider)}
++
++
++def mask_history(agent, prefix: list) -> list:
++    """``prefix`` sans les messages des providers masques, sauf si l'on est sur l'un d'eux."""
++    try:
++        etat = _etat()
++        masques = {str(p) for p in etat.get("providers", [])}
++        courant = identite(agent)
++        choix = choix_conversation(etat, getattr(agent, "_gateway_session_key", None))
++        if not (etat.get("actif") if choix is None else choix) or not masques:
++            return prefix
++        if courant in masques:
++            _avertir(agent, prefix, masques)
++            return prefix
++        if not any(tag(m) in masques for m in prefix):
++            return prefix
++        kept = [m for m in prefix if tag(m) not in masques]
++        # Un resultat d'outil sans son appel est refuse par Anthropic : on l'ecarte.
++        ids = {tc.get("id") for m in kept if m.get("role") == "assistant"
++               for tc in (m.get("tool_calls") or []) if isinstance(tc, dict)}
++        return [m for m in kept if m.get("role") != "tool" or m.get("tool_call_id") in ids]
++    except Exception as exc:
++        logger.warning("masque-provider : ignore : %s", exc)
++        return prefix
++
++
++def _avertir(agent, prefix: list, masques: set) -> None:
++    """Avis court quand on passe sur un provider masque depuis une conversation venue d'ailleurs."""
++    tagged = [tag(m) for m in prefix if m.get("role") in ("user", "assistant")]
++    if not tagged or tagged[-1] in masques or getattr(agent, "_masque_avis_len", None) == len(prefix):
++        return
++    agent._masque_avis_len = len(prefix)  # une fois par tour, pas a chaque appel API
++    autres = sum(1 for t in tagged if t not in masques)
++    if autres * 2 < len(tagged):
++        return
++    emit = getattr(agent, "_emit_diagnostic_status", None)
++    if emit:
++        from hermes_cli.providers import get_label
++        emit(f"Provider {get_label(getattr(agent, 'provider', '') or '')} : cette conversation vient d'un autre provider "
++             "et ses echanges ici ne seront pas renvoyes aux autres (masque-provider).")
+diff --git a/agent/provider_mask_fuites.py b/agent/provider_mask_fuites.py
+new file mode 100644
+index 00000000000..eee22fb1654
+--- /dev/null
++++ b/agent/provider_mask_fuites.py
+@@ -0,0 +1,73 @@
++"""Patch local masque-provider-fuites : memes regles que provider_mask, pour les chemins hors requete principale
++(resume de compression, revue memoire/skills en arriere-plan). S'appuie uniquement sur mask_history."""
++from __future__ import annotations
++
++from types import SimpleNamespace
++
++from agent.provider_mask import mask_history
++
++
++def a_du_masque(msgs: list) -> bool:
++    """True si ``msgs`` contient des messages d'un provider masque (vu depuis un autre provider)."""
++    return len(mask_history(SimpleNamespace(provider="\0"), list(msgs))) != len(msgs)
++
++
++def provider_masque(provider) -> bool:
++    """True si ``provider`` est un provider masque (ses tours ne doivent pas nourrir une memoire durable)."""
++    sonde = [{"role": "user", "content": "x", "display_metadata": {"provider": str(provider or "")}}]
++    return not mask_history(SimpleNamespace(provider="\0"), sonde)
++
++
++CACHE = "[masque : echange fait sous un provider masque]"
++
++
++def filtrer_recherche(sortie: str, db) -> str:
++    """session_search : remplace contenu, extrait, apercu et titre des messages etiquetes provider masque.
++    Strict : s'applique quel que soit le provider courant (l'outil ne le connait pas)."""
++    import json
++    from agent.provider_mask import _etat
++    try:
++        etat = _etat()
++        noms = [str(x) for x in etat.get("providers", [])]
++        if not etat.get("actif") and not any((etat.get("conversations") or {}).values()) or not noms:
++            return sortie
++        if not hasattr(db, "_conn"):
++            return sortie  # shortcut: doublure de test sans SQL ; SessionDB reel a toujours _conn
++        q = ",".join("?" * len(noms))
++        prov = "json_extract(display_metadata,'$.provider')"
++
++        def _sql():
++            with db._lock:
++                ids = {r[0] for r in db._conn.execute(
++                    f"SELECT id FROM messages WHERE {prov} IN ({q})", noms)}
++                # sessions dont le 1er message user est masque : apercu et titre en derivent
++                sess = {r[0] for r in db._conn.execute(
++                    f"SELECT m.session_id FROM messages m WHERE m.role='user' AND {prov} IN ({q}) AND m.id="
++                    "(SELECT MIN(id) FROM messages WHERE session_id=m.session_id AND role='user')", noms)}
++            return ids, sess
++        ids, sess = _sql()
++        if not ids:
++            return sortie
++        data = json.loads(sortie)
++
++        def _walk(o):
++            if isinstance(o, list):
++                return [x for x in (_walk(y) for y in o) if x is not None]
++            if not isinstance(o, dict):
++                return o
++            if o.get("match_message_id") in ids:
++                return None
++            o = {k: _walk(v) for k, v in o.items()}
++            if o.get("id") in ids and "content" in o:
++                o["content"] = CACHE
++                o.pop("tool_calls", None)
++            if o.get("session_id") in sess:
++                for k in ("preview", "title"):
++                    if o.get(k):
++                        o[k] = CACHE
++            return o
++        return json.dumps(_walk(data), ensure_ascii=False)
++    except Exception as exc:
++        import logging
++        logging.getLogger(__name__).warning("masque-provider : session_search bloque : %s", exc)
++        return json.dumps({"success": False, "error": "session_search indisponible (masque-provider)"})
+diff --git a/agent/session_persistence.py b/agent/session_persistence.py
+index 92a5772a3be..cdc3b31ace3 100644
+--- a/agent/session_persistence.py
++++ b/agent/session_persistence.py
+@@ -221,6 +221,8 @@ def _db_flush_row(agent, msg: dict, is_current_turn_user: bool) -> dict[str, Any
+         and sanitize_context(content).strip() != content.strip()
+     ):
+         api_content = content
++    from agent.provider_mask import identite, stamp  # patch local masque-provider
++    stamp(msg, identite(agent))
+     # Key order is the divert-JSONL wire order (divert_session_transcript_jsonl).
+     row = {
+         "role": role, "content": _durable_content(content),
+diff --git a/agent/turn_context.py b/agent/turn_context.py
+index 6bc1b3d9f12..193632e6d6d 100644
+--- a/agent/turn_context.py
++++ b/agent/turn_context.py
+@@ -1286,7 +1286,8 @@ def build_api_messages(
+     # rather than silently un-freezing it.
+     turn_now = agent._current_turn_timestamp
+     split = current_turn_user_idx if has_current else 0
+-    canonical_messages = canonicalize_replay_history(messages[:split], now=turn_now) + messages[split:]
++    from agent.provider_mask import mask_history  # patch local masque-provider
++    canonical_messages = canonicalize_replay_history(mask_history(agent, messages[:split]), now=turn_now) + messages[split:]
+ 
+     api_messages = []
+     for idx, msg in enumerate(canonical_messages):
+diff --git a/gateway/slash_commands_model.py b/gateway/slash_commands_model.py
+index c0bdecbfbba..313e18879a7 100644
+--- a/gateway/slash_commands_model.py
++++ b/gateway/slash_commands_model.py
+@@ -379,6 +379,19 @@ class GatewayModelCommandsMixin:
+     # Choix locaux a conserver lors d'une application globale.
+     _PROVIDERS_EPARGNES_TOUS_TOPICS = ("routeur-duel", "[prive]")
+ 
++    @staticmethod
++    def _ecrire_models_central(modele: str, provider: str) -> None:
++        """Le minuteur modeles-central reecrit config.yaml depuis ce fichier : sans cette ecriture,
++        le choix « Tous les topics » saute a son prochain passage (incident du 27/11, 19:03)."""
++        import json, os
++        from hermes_constants import get_hermes_home
++        chemin = get_hermes_home() / "models-central.json"
++        c = json.loads(chemin.read_text())
++        c["quotidien_hermes"] = {**c.get("quotidien_hermes", {}), "modele": modele, "provider": provider}
++        tmp = chemin.with_name(chemin.name + ".tmp")
++        tmp.write_text(json.dumps(c, ensure_ascii=False, indent=2) + "\n")
++        os.replace(tmp, chemin)
++
+     async def _retirer_overrides_tous_topics(self) -> tuple[int, int]:
+         """Retire les overrides sauf les choix locaux [prive] et PyRIT.
+ 
+@@ -425,6 +438,11 @@ class GatewayModelCommandsMixin:
+         except Exception as exc:
+             logger.warning("Balayage des overrides de modele echoue: %s", exc)
+             return f"Erreur : defaut global ecrit, mais les autres topics n'ont pas tous ete mis a jour ({exc})."
++        try:
++            self._ecrire_models_central(result.new_model, result.target_provider)
++        except Exception as exc:
++            logger.warning("models-central.json non mis a jour: %s", exc)
++            return f"Erreur : defaut ecrit, mais models-central.json le remettra a l'ancien ({exc})."
+         # Le topic courant compte, meme sans override prealable (il suit maintenant le defaut).
+         n = max(retires, 1)
+         texte = f"Applique a {n} topic{'s' if n > 1 else ''} : {result.new_model}."
+diff --git a/hermes_cli/model_switch_providers.py b/hermes_cli/model_switch_providers.py
+index d54182ccc3a..20e29bf90e5 100644
+--- a/hermes_cli/model_switch_providers.py
++++ b/hermes_cli/model_switch_providers.py
+@@ -1004,7 +1004,7 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
+     from hermes_cli.config import coerce_provider_id, is_provider_enabled
+     ep_groups: dict[tuple, dict] = {}
+     for ep_name, ep_cfg in user_providers.items():
+-        if not isinstance(ep_cfg, dict) or not is_provider_enabled(ep_cfg) or ep_name.lower() in b.seen_slugs:
++        if not isinstance(ep_cfg, dict) or not is_provider_enabled(ep_cfg) or ep_name.lower() in b.seen_slugs or ep_name.lower() in b.excluded:
+             continue
+         display_name = coerce_provider_id(ep_cfg.get("name")) or ep_name
+         api_url = _entry_base_url(ep_cfg, ("base_url", "api", "url"))
+@@ -1130,6 +1130,8 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
+         entry_extra_headers = _extra_headers_from_config(entry)
+         prefix = _display_prefix(raw_name)
+         provider_key = str(entry.get("provider_key") or "").strip()
++        if {raw_name.lower(), provider_key.lower()} & b.excluded:  # menu seulement
++            continue
+         group_key = (api_url, cred_identity, api_mode, tuple(sorted(entry_extra_headers.items())), prefix.lower())
+         display_name = prefix or raw_name
+         grp = groups.setdefault(group_key, {
+diff --git a/plugins/platforms/telegram/adapter.py b/plugins/platforms/telegram/adapter.py
+index 30d13f71fe3..19ad4c56a3f 100644
+--- a/plugins/platforms/telegram/adapter.py
++++ b/plugins/platforms/telegram/adapter.py
+@@ -7616,6 +7616,10 @@ def _resolve_notifications_mode() -> str:
+     return mode
+ 
+ 
++from plugins.platforms.telegram.telegram_envois import suivre_envois
++suivre_envois(TelegramAdapter)  # journal des envois, voir telegram_envois.py
++
++
+ def _build_adapter(config):
+     """Construct TelegramAdapter and apply the notification mode."""
+     adapter = TelegramAdapter(config)
+diff --git a/plugins/platforms/telegram/telegram_envois.py b/plugins/platforms/telegram/telegram_envois.py
+new file mode 100644
+index 00000000000..fab81594a61
+--- /dev/null
++++ b/plugins/platforms/telegram/telegram_envois.py
+@@ -0,0 +1,39 @@
++"""Journal des envois du bot : une ligne JSON par message envoyé (chat, topic, identifiant).
++Sert à supprimer plus tard un message sur Telegram (skill supprimer-message). Aucun contenu stocké."""
++
++from __future__ import annotations
++
++import functools
++import json
++import time
++
++_METHODES = ("send", "send_voice", "send_image_file", "send_document", "send_video", "send_image", "send_animation")
++
++
++def enregistrer(chat_id, thread_id, message_id) -> None:
++    from hermes_constants import get_hermes_home
++    ligne = {"t": time.time(), "chat": str(chat_id), "thread": thread_id and str(thread_id), "id": str(message_id)}
++    try:
++        with open(get_hermes_home() / "envois_bot.jsonl", "a", encoding="utf-8") as f:
++            f.write(json.dumps(ligne) + "\n")
++    except OSError:
++        pass  # le journal ne doit jamais casser un envoi
++
++
++def _envelopper(fonction):
++    @functools.wraps(fonction)
++    async def envoi(self, chat_id, *args, **kwargs):
++        resultat = await fonction(self, chat_id, *args, **kwargs)
++        mid = getattr(resultat, "message_id", None)
++        if getattr(resultat, "success", False) and mid:
++            meta = kwargs.get("metadata") or {}
++            enregistrer(chat_id, meta.get("thread_id") or meta.get("message_thread_id"), mid)
++        return resultat
++    return envoi
++
++
++def suivre_envois(classe):
++    for nom in _METHODES:
++        if hasattr(classe, nom):
++            setattr(classe, nom, _envelopper(getattr(classe, nom)))
++    return classe
+diff --git a/tests/hermes_cli/test_bare_custom_picker_row.py b/tests/hermes_cli/test_bare_custom_picker_row.py
+index 2b3cffe015d..b5b15b3213b 100644
+--- a/tests/hermes_cli/test_bare_custom_picker_row.py
++++ b/tests/hermes_cli/test_bare_custom_picker_row.py
+@@ -88,3 +88,22 @@ def test_bare_custom_row_config_fallback_tolerates_legacy_scalar_model(monkeypat
+     )
+ 
+     assert not any(p["slug"] == "custom" for p in providers)
++
++
++def test_excluded_providers_hide_providers_section_rows(monkeypatch):
++    """model_catalog.excluded_providers masque aussi les entrees ``providers:`` (menu seulement)."""
++    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
++    monkeypatch.setattr(providers_mod, "HERMES_OVERLAYS", {})
++    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"model": {}})
++    monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *_a, **_kw: [])
++    monkeypatch.setattr("hermes_cli.models.cached_fetch_api_models", lambda *_a, **_kw: None)
++    ep = {"base_url": "http://127.0.0.1:9/v1", "api_key": "x", "model": "m", "discover_models": False}
++    user = {"hs-bad": dict(ep, name="Bad"), "hs-good": dict(ep, name="Good", base_url="http://127.0.0.1:8/v1")}
++
++    def slugs(excl):
++        return {p["slug"] for p in list_authenticated_providers(
++            current_provider="x", current_base_url="", current_model="m", user_providers=user,
++            custom_providers=[], probe_custom_providers=False, excluded_providers=excl)}
++
++    assert {"hs-bad", "hs-good"} <= slugs([])
++    assert "hs-bad" not in slugs(["hs-bad"]) and "hs-good" in slugs(["hs-bad"])
+diff --git a/tests/poste/test_relance_bouton.py b/tests/poste/test_relance_bouton.py
+new file mode 100644
+index 00000000000..dc59389098a
+--- /dev/null
++++ b/tests/poste/test_relance_bouton.py
+@@ -0,0 +1,91 @@
++"""Garde-fous de relance (USER, 27/11) : porte, annulation, abandon sans coupure."""
++import asyncio, sys
++from pathlib import Path
++from gateway import run_shutdown as rs
++
++sys.path.insert(0, str(Path.home() / ".hermes/plugins"))
++
++
++class Faux(rs.GatewayShutdownMixin):
++    def __init__(self, actifs):
++        self._restart_task_started = self._draining = self._restart_requested = False
++        self._restart_after_turn_timeout = 0.4
++        self.actifs, self.stops, self.status = actifs, 0, []
++    def _active_work_count(self): return self.actifs
++    def _awaitable_work_count(self): return self.actifs
++    def _wedged_agent_count(self): return 0
++    def _restart_safe_cron_count(self): return 0
++    def _describe_active_work(self): return []
++    def _mark_api_runs_shutdown_requested(self): return 0
++    def _scale_to_zero_status(self, s, m): self.status.append(s)
++    async def stop(self, **kw): self.stops += 1
++
++
++def _run(test):
++    signaux = []
++    rs.RELANCE_HOOK = lambda e, **i: signaux.append(e)
++    rs.RELANCE_ETAT.update(accord=0.0, annuler=False, demande=0.0)
++    try:
++        asyncio.run(test(signaux))
++    finally:
++        rs.RELANCE_HOOK = None
++
++
++def test_sans_clic_rien_ne_bouge():
++    async def t(sig):
++        g = Faux(1)
++        assert g.request_restart(via_service=True) is False
++        assert g.request_restart(via_service=True) is False
++        assert sig == ["demande"] and not g._draining and g.stops == 0
++    _run(t)
++
++
++def test_accord_puis_fin_des_tours_relance():
++    async def t(sig):
++        g = Faux(1)
++        rs.RELANCE_ETAT["accord"] = rs.time.time()
++        assert g.request_restart(via_service=True) is True and g._draining
++        g.actifs = 0
++        await asyncio.wait_for(g._restart_task, 2)
++        assert g.stops == 1 and sig == ["attente"]
++    _run(t)
++
++
++def test_annuler_pendant_attente():
++    async def t(sig):
++        g = Faux(1); g._restart_after_turn_timeout = 30
++        rs.RELANCE_ETAT["accord"] = rs.time.time()
++        g.request_restart(via_service=True)
++        await asyncio.sleep(0.2); rs.RELANCE_ETAT["annuler"] = True
++        await asyncio.wait_for(g._restart_task, 2)
++        assert g.stops == 0 and not g._draining and not g._restart_task_started
++        assert sig == ["attente", "annulee"] and g.status[-1] == "running"
++    _run(t)
++
++
++def test_delai_depasse_abandon_sans_coupure():
++    async def t(sig):
++        g = Faux(1)
++        rs.RELANCE_ETAT["accord"] = rs.time.time()
++        g.request_restart(via_service=True)
++        await asyncio.wait_for(g._restart_task, 3)
++        assert g.stops == 0 and not g._draining and sig == ["attente", "abandon"]
++    _run(t)
++
++
++def test_sans_plugin_comportement_origine():
++    rs.RELANCE_HOOK = None
++    async def t():
++        g = Faux(0)
++        assert g.request_restart(via_service=True) is True
++        await asyncio.wait_for(g._restart_task, 2)
++        assert g.stops == 1
++    asyncio.run(t())
++
++
++def test_textes_plugin():
++    import importlib
++    p = importlib.import_module("relance-bouton")
++    t, c = p.texte_et_clavier("demande", 2)
++    assert "Relancer" in t and c["inline_keyboard"][0][0]["callback_data"] == "relance:ok"
++    assert p.texte_et_clavier("attente", 1)[1]["inline_keyboard"][0][0]["callback_data"] == "relance:annuler"
+diff --git a/tools/process_registry.py b/tools/process_registry.py
+index 18bebfa30c2..a2e71bd06a1 100644
+--- a/tools/process_registry.py
++++ b/tools/process_registry.py
+@@ -705,7 +705,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin):
+ 
+     _SHELL_NOISE_SUBSTRINGS = (
+         "no job control in this shell", "cannot set terminal process group",
+-        "tcsetattr: Inappropriate ioctl for device")
++        "tcsetattr: Inappropriate ioctl for device",
++        # bash localise ces messages : la machine de USER tourne en fr_FR.
++        "pas de contrôle de tâche dans ce shell",
++        "impossible de régler le groupe de processus du terminal")
+ 
+     # Class default so registries built via __new__ (tests) still restore on first drain.
+     _completions_restored = False
+diff --git a/tools/session_search_tool.py b/tools/session_search_tool.py
+index 937b9cfd8c6..f8e79e67f72 100644
+--- a/tools/session_search_tool.py
++++ b/tools/session_search_tool.py
+@@ -669,7 +669,8 @@ def _dispatch(query, role_filter, limit, db, current_session_id, session_id,
+ def session_search(query: str = "", role_filter: str | None = None, limit: int = 3, db=None,
+                    current_session_id: str | None = None, session_id: str | None = None, around_message_id: int | None = None,
+                    window: int = 5, sort: str | None = None, profile: str | None = None, detail: str = "adaptive",
+-                   after: str | None = None, before: str | None = None, exclude_session_ids: Optional[list[str]] = None) -> str:
++                   after: str | None = None, before: str | None = None, exclude_session_ids: Optional[list[str]] = None,
++                   caller_provider: str | None = None) -> str:
+     """Run session search, closing DBs opened here. Positional order is frozen for old callers;
+     new parameters are appended after ``detail``."""
+     from hermes_state import format_session_db_unavailable
+@@ -681,9 +682,14 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int =
+             return tool_error(format_session_db_unavailable(), success=False)
+         owned_dbs.append(db)
+     try:
+-        return _dispatch(query, role_filter, limit, db, current_session_id, session_id,
+-                         around_message_id, window, sort, profile, detail, owned_dbs,
+-                         after=after, before=before, exclude_session_ids=exclude_session_ids)
++        sortie = _dispatch(query, role_filter, limit, db, current_session_id, session_id,
++                           around_message_id, window, sort, profile, detail, owned_dbs,
++                           after=after, before=before, exclude_session_ids=exclude_session_ids)
++        # Patch local masque-provider-fuites : rien d'un provider masque ne sort par cet outil.
++        from agent.provider_mask_fuites import filtrer_recherche, provider_masque
++        if caller_provider and provider_masque(caller_provider):
++            return sortie  # appel fait sous [prive] : il voit ses propres echanges
++        return filtrer_recherche(sortie, owned_dbs[-1] if owned_dbs else db)  # base du profil lu
+     finally:
+         for owned_db in reversed(owned_dbs):
+             _quiet(lambda: release_or_close(owned_db), None, "Failed to close session_search SessionDB")

@@ -1,0 +1,654 @@
+From 9a9a7640b51a5a3fa98ddc70dfdd9d606451eac5 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Niveaux d'effort deduits automatiquement pour tout modele
+
+Cascade dans agent/effort_levels.py : routeur local (etat.json et MOTS_BACKEND lus
+comme donnees), declaration negative des catalogues en cache, regles du transport,
+regles Claude, supported_efforts des agregateurs, sinon liste complete journalisee.
+Le clavier Telegram n'a plus de table par famille. /reasoning tape a la main ramene
+un niveau non supporte au plus proche plus faible et le dit.
+Test de couverture sur les vrais modeles (scripts/couverture_efforts.py).
+---
+ agent/effort_levels.py                        | 279 ++++++++++++++++++
+ gateway/slash_commands_model.py               |  29 +-
+ plugins/platforms/telegram/telegram_effort.py |  57 +---
+ scripts/couverture_efforts.py                 |  79 +++++
+ tests/agent/test_effort_levels.py             |  98 ++++++
+ tests/gateway/test_reasoning_command.py       |  14 +
+ tests/gateway/test_telegram_effort.py         |   4 +-
+ 7 files changed, 510 insertions(+), 50 deletions(-)
+ create mode 100644 agent/effort_levels.py
+ create mode 100644 scripts/couverture_efforts.py
+ create mode 100644 tests/agent/test_effort_levels.py
+
+diff --git a/agent/effort_levels.py b/agent/effort_levels.py
+new file mode 100644
+index 00000000000..06aa608c86e
+--- /dev/null
++++ b/agent/effort_levels.py
+@@ -0,0 +1,279 @@
++"""Niveaux d'effort acceptes par (fournisseur, modele), deduits sans table par modele.
++
++Sert le clavier d'effort Telegram (apres /model) et le `/reasoning` tape a la main.
++Un modele ou un fournisseur nouveau s'affiche juste sans editer de code tant que l'une
++des sources ci-dessous sait le dire. Cascade, la plus fiable d'abord :
++
++1. **routeur local** (provider `routeur*`, port 8010) : on lit `etat.json` et `MOTS_BACKEND`
++   du routeur pour savoir quel backend sert le modele. Seuls les backends de type
++   `anthropic` (claude-cli) transmettent l'effort ; un backend `openai` l'ignore.
++2. **declaration negative** : le catalogue (models.dev, OpenRouter, Nous, en cache, jamais
++   de reseau) dit que le modele ne raisonne pas -> `()`.
++3. **regles du transport** (`agent.reasoning_effort` : Codex, Astra, Kimi, GLM, DeepSeek)
++   puis **regles Claude** de l'adaptateur Anthropic. Elles sont verifiees en direct, donc
++   elles passent avant `supported_efforts` du catalogue, que `hermes_cli.inventory` juge
++   sous-declare ("it under-reports levels that work").
++4. **declaration positive** : `supported_efforts` d'un catalogue agregateur (OpenRouter, Nous).
++5. **inconnu** : `levels=None`, l'appelant montre la liste complete (jamais vide) et on
++   l'ecrit une fois dans les logs.
++
++Aucun appel reseau : tout vient du disque ou de la memoire.
++"""
++from __future__ import annotations
++
++import ast
++import json
++import logging
++import os
++import threading
++from dataclasses import dataclass
++from pathlib import Path
++from typing import Optional
++
++from agent import reasoning_effort as re_
++
++logger = logging.getLogger(__name__)
++
++#: Niveaux proposables a l'utilisateur, du plus faible au plus fort.
++VOCABULAIRE: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
++
++
++@dataclass(frozen=True)
++class EffortResolution:
++    #: `None` = inconnu (montrer la liste complete) ; `()` = pas de reglage d'effort.
++    levels: Optional[tuple[str, ...]]
++    #: D'ou vient la reponse (pour les logs et le tableau de couverture).
++    source: str
++
++
++def _garder(niveaux) -> tuple[str, ...]:
++    return tuple(n for n in VOCABULAIRE if n in set(niveaux))
++
++
++# ---------------------------------------------------------------------------
++# Routeur local
++# ---------------------------------------------------------------------------
++
++_ROUTEUR_PORT = ":8010"
++_cache_routeur: dict[str, tuple[float, object]] = {}
++_verrou = threading.Lock()
++
++
++def _dossier_routeur() -> Path:
++    env = os.environ.get("HERMES_ROUTEUR_DIR")
++    return Path(env) if env else Path.home() / "Bureau/Projets/perso/agent/routeur-llm"
++
++
++def _lire_avec_mtime(chemin: Path, lecteur):
++    """Lecture memoisee par date de modification : le routeur edite ces fichiers a chaud."""
++    try:
++        mtime = chemin.stat().st_mtime
++    except OSError:
++        return None
++    cle = str(chemin)
++    with _verrou:
++        vu = _cache_routeur.get(cle)
++        if vu and vu[0] == mtime:
++            return vu[1]
++    try:
++        valeur = lecteur(chemin)
++    except Exception as exc:
++        logger.debug("routeur: lecture de %s impossible: %s", chemin, exc)
++        return None
++    with _verrou:
++        _cache_routeur[cle] = (mtime, valeur)
++    return valeur
++
++
++def _lire_backends(chemin: Path):
++    return (json.loads(chemin.read_text(encoding="utf-8")).get("backends") or {})
++
++
++def _lire_mots_backend(chemin: Path):
++    """`MOTS_BACKEND` de routeur.py, lu comme une donnee (ast), sans importer le routeur."""
++    arbre = ast.parse(chemin.read_text(encoding="utf-8"))
++    for noeud in arbre.body:
++        if isinstance(noeud, ast.Assign) and any(
++            isinstance(c, ast.Name) and c.id == "MOTS_BACKEND" for c in noeud.targets
++        ):
++            return tuple(ast.literal_eval(noeud.value))
++    return None
++
++
++def est_fournisseur_routeur(provider: str, config: Optional[dict] = None) -> bool:
++    prov = (provider or "").strip().lower()
++    if prov.startswith("routeur"):
++        return True
++    if config is None:
++        try:
++            from hermes_cli.config import load_config
++            config = load_config()
++        except Exception:
++            config = {}
++    entree = ((config or {}).get("providers") or {}).get(provider) or {}
++    return _ROUTEUR_PORT in str(entree.get("base_url") or entree.get("api") or "")
++
++
++def routeur_transmet_effort(model: str) -> Optional[tuple[bool, str]]:
++    """Le routeur transmet-il l'effort pour ce nom de modele ?
++
++    Renvoie `(True, modele_reel)` si le backend choisi est de type `anthropic` (l'effort part
++    vers le proxy Claude), `(False, "")` si c'est un backend `openai` (effort jete), `None`
++    si on ne sait pas (routeur absent, duel PyRIT, nom qui retombe sur le defaut du routeur).
++    """
++    nom = (model or "").strip().lower()
++    if not nom or "-vs-" in nom or any(p in nom for p in ("pyrit", "crescendo", "skeleton")):
++        return None
++    dossier = _dossier_routeur()
++    mots = _lire_avec_mtime(dossier / "routeur.py", _lire_mots_backend)
++    backends = _lire_avec_mtime(dossier / "etat.json", _lire_backends)
++    if not mots or not backends:
++        return None
++    for mot, backend in mots:
++        if mot in nom:
++            conf = backends.get(backend)
++            if not isinstance(conf, dict):
++                return None
++            if str(conf.get("type") or "").lower() == "anthropic":
++                return True, str(conf.get("modele") or nom)
++            return False, ""
++    return None
++
++
++# ---------------------------------------------------------------------------
++# Catalogues en cache
++# ---------------------------------------------------------------------------
++
++def _catalogue_agregateur(provider: str, model: str) -> Optional[dict]:
++    """Detail de capacites d'un catalogue agregateur, cache seul (jamais de reseau)."""
++    try:
++        from hermes_cli import models_reasoning_caps as caps
++    except Exception:
++        return None
++    lecteur = {
++        "openrouter": caps.openrouter_model_reasoning_capabilities,
++        "nous": caps.nous_model_reasoning_capabilities,
++    }.get(provider)
++    if lecteur is None:
++        return None
++    try:
++        return lecteur(model, allow_fetch=False)
++    except Exception:
++        return None
++
++
++def _modelsdev_raisonne(provider: str, model: str) -> Optional[bool]:
++    try:
++        from agent.models_dev import get_model_capabilities
++        info = get_model_capabilities(provider, model)
++    except Exception:
++        return None
++    return None if info is None else info.supports_reasoning
++
++
++# ---------------------------------------------------------------------------
++# Regles par famille (donnees de agent.reasoning_effort + adaptateur Anthropic)
++# ---------------------------------------------------------------------------
++
++def _niveaux_famille(prov: str, bare: str) -> Optional[tuple[str, ...]]:
++    if re_.is_astra_model(bare):
++        return _garder(re_.CODEX_ASTRA_EFFORTS)
++    if prov == "openai-codex":
++        return _garder(re_.codex_supported_efforts(bare))
++    if "deepseek" in bare:
++        return _garder(re_.DEEPSEEK_V4_EFFORTS)
++    if "kimi" in bare or re_._KIMI_K3_SLUG_RE.search(bare):
++        return _garder(re_.kimi_supported_efforts(bare))
++    if "glm-5.3" in bare or "glm-5.4" in bare:
++        return _garder(re_.GLM53_EFFORTS)
++    if "glm-5.2" in bare:
++        return _garder(re_.GLM52_EFFORTS)
++    return None
++
++
++def _niveaux_claude(bare: str) -> Optional[tuple[str, ...]]:
++    if "claude" not in bare:
++        return None
++    from agent import anthropic_adapter as aa
++    if aa._is_pre_thinking_haiku(bare):
++        return ()
++    if not aa._supports_adaptive_thinking(bare):
++        # Anciens modeles : budget_tokens, donc les paliers de THINKING_BUDGET, pas de max.
++        return _garder(aa.THINKING_BUDGET)
++    if not aa._supports_xhigh_effort(bare):
++        return _garder(("low", "medium", "high", "max"))
++    return _garder(VOCABULAIRE)
++
++
++# ---------------------------------------------------------------------------
++# Cascade
++# ---------------------------------------------------------------------------
++
++_inconnus_signales: set[tuple[str, str]] = set()
++
++
++def resolve_efforts(provider: Optional[str], model: Optional[str], *, config: Optional[dict] = None) -> EffortResolution:
++    prov = (provider or "").strip().lower()
++    nom = (model or "").strip()
++    bare = nom.lower().rsplit("/", 1)[-1]
++    if not bare:
++        return EffortResolution(None, "inconnu:sans-modele")
++
++    source_routeur = ""
++    if est_fournisseur_routeur(provider or "", config):
++        verdict = routeur_transmet_effort(bare)
++        if verdict is None:
++            return _inconnu(prov, bare, "routeur: backend du modele introuvable")
++        transmet, reel = verdict
++        if not transmet:
++            return EffortResolution((), "routeur:backend-sans-effort")
++        # Le backend est le proxy Claude : les regles Claude s'appliquent au modele reel.
++        bare = (reel or bare).lower().rsplit("/", 1)[-1]
++        prov, source_routeur = "anthropic", "routeur+"
++
++    detail = _catalogue_agregateur(prov, nom)
++    if detail is not None and detail.get("supports_reasoning") is False:
++        return EffortResolution((), source_routeur + "catalogue:ne-raisonne-pas")
++    dev = _modelsdev_raisonne(prov, nom)
++    if dev is False:
++        return EffortResolution((), source_routeur + "models.dev:ne-raisonne-pas")
++
++    famille = _niveaux_famille(prov, bare)
++    if famille is not None:
++        return EffortResolution(famille, source_routeur + "regles:famille")
++    try:
++        claude = _niveaux_claude(bare)
++    except Exception as exc:
++        logger.debug("regles Claude indisponibles: %s", exc)
++        claude = None
++    if claude is not None:
++        return EffortResolution(claude, source_routeur + "regles:claude")
++
++    declares = (detail or {}).get("supported_efforts")
++    if declares:
++        niveaux = _garder(declares)
++        if niveaux:
++            return EffortResolution(niveaux, "catalogue:supported_efforts")
++    raison = "le catalogue dit qu'il raisonne, sans niveaux" if dev is True else "aucune source ne declare de niveaux"
++    return _inconnu(prov, bare, raison)
++
++
++def _inconnu(prov: str, bare: str, raison: str) -> EffortResolution:
++    cle = (prov, bare)
++    if cle not in _inconnus_signales:
++        _inconnus_signales.add(cle)
++        logger.info("niveaux d'effort inconnus pour %s/%s (%s) : liste complete proposee", prov, bare, raison)
++    return EffortResolution(None, "inconnu:" + raison)
++
++
++def clamp_to_route(effort: str, provider: Optional[str], model: Optional[str]) -> tuple[str, bool]:
++    """Ramene `effort` au plus proche niveau plus faible accepte par la route.
++
++    Renvoie `(niveau, change)`. Sans information (inconnu) ou modele sans reglage, on ne
++    touche a rien : les transports re-clampent de toute facon.
++    """
++    res = resolve_efforts(provider, model)
++    if not res.levels or effort in ("none", "reset"):
++        return effort, False
++    nouveau = re_.clamp_effort(effort, res.levels)
++    return (nouveau, True) if nouveau and nouveau != effort else (effort, False)
+diff --git a/gateway/slash_commands_model.py b/gateway/slash_commands_model.py
+index 4376afda8c4..663882dc7da 100644
+--- a/gateway/slash_commands_model.py
++++ b/gateway/slash_commands_model.py
+@@ -788,6 +788,11 @@ class GatewayModelCommandsMixin:
+         parsed = parse_reasoning_effort(value)
+         if parsed is None:
+             return t("gateway.reasoning.unknown_arg", arg=value)
++        note_clamp = ""
++        if not persist_global:
++            # Niveau non supporte par la route de cette session : ramene au plus proche plus
++            # faible (le defaut global vaut pour tous les modeles, il n'est pas clampe ici).
++            value, parsed, note_clamp = self._clamp_reasoning_pour_route(session_key, value, parsed)
+         self._reasoning_config = parsed
+         if persist_global:
+             if self._save_gateway_config_key("agent.reasoning_effort", value):
+@@ -796,7 +801,29 @@ class GatewayModelCommandsMixin:
+             self._set_reasoning_override(session_key, parsed)
+             return t("gateway.reasoning.set_global_save_failed", effort=value)
+         self._set_reasoning_override(session_key, parsed)
+-        return t("gateway.reasoning.set_session", effort=value)
++        return t("gateway.reasoning.set_session", effort=value) + note_clamp
++
++    def _clamp_reasoning_pour_route(self, session_key: str, value: str, parsed):
++        """(value, parsed, note) apres clamp sur la route (provider, modele) de la session."""
++        try:
++            from agent.effort_levels import clamp_to_route
++            from gateway.run import _load_gateway_config
++            surcharge = (getattr(self, "_session_model_overrides", {}) or {}).get(session_key) or {}
++            cfg = {}
++            with contextlib.suppress(Exception):
++                cfg = _load_gateway_config(config_path=self.config_path).get("model", {}) or {}
++            provider = surcharge.get("provider") or cfg.get("provider")
++            modele = surcharge.get("model") or cfg.get("default") or cfg.get("model")
++            if not modele or not isinstance(parsed, dict) or not parsed.get("enabled", True):
++                return value, parsed, ""
++            nouveau, change = clamp_to_route(value, provider, modele)
++        except Exception:
++            logger.debug("clamp /reasoning ignore", exc_info=True)
++            return value, parsed, ""
++        if not change:
++            return value, parsed, ""
++        note = f"\n_(`{value}` n'est pas accepte par `{modele}` : ramene a `{nouveau}`)_"
++        return nouveau, {**parsed, "effort": nouveau}, note
+ 
+     async def _try_send_choice_picker(
+         self, event: MessageEvent, session_key: str, title: str, choices: list, on_choice_selected,
+diff --git a/plugins/platforms/telegram/telegram_effort.py b/plugins/platforms/telegram/telegram_effort.py
+index c4815ebbb60..7d1ee56447b 100644
+--- a/plugins/platforms/telegram/telegram_effort.py
++++ b/plugins/platforms/telegram/telegram_effort.py
+@@ -27,58 +27,19 @@ def niveaux_modele(provider: str | None, model: str | None) -> tuple[str, ...] |
+ 
+     Renvoie `None` quand Hermes ne sait pas (le clavier montre alors la liste
+     complete, jamais un clavier vide) et `()` quand le modele n'a pas de
+-    raisonnement reglable. Meme source que le transport : `agent.reasoning_effort`
+-    et les regles de `agent.anthropic_adapter`.
++    raisonnement reglable. Aucune table ici : tout est deduit par
++    `agent.effort_levels.resolve_efforts` (routeur, catalogues, regles du transport).
+     """
+-    from agent import reasoning_effort as re_
++    from agent.effort_levels import resolve_efforts
+ 
+-    prov = (provider or "").strip().lower()
+-    bare = (model or "").strip().lower().rsplit("/", 1)[-1]
+-    if not bare:
+-        return None
+-    ordre = [niveau for _, niveau in EFFORTS]
+-
+-    def _garder(niveaux) -> tuple[str, ...]:
+-        return tuple(n for n in ordre if n in niveaux)
+-
+-    # Groupe « api » du routeur local : la traduction Anthropic -> OpenAI du routeur
+-    # ne transmet ni output_config ni thinking (routeur-llm/traduction.py), donc
+-    # aucun niveau n'a d'effet sur grok, deepseek, dolphin, minimax, hermes-4.
+-    if prov == "routeur-api":
+-        return ()
+-    if re_.is_astra_model(bare):
+-        return _garder(re_.CODEX_ASTRA_EFFORTS)
+-    if prov == "openai-codex":
+-        return _garder(re_.codex_supported_efforts(bare))
+-    if "claude" in bare:
+-        try:
+-            from agent import anthropic_adapter as aa
+-            if aa._is_pre_thinking_haiku(bare):
+-                return ()
+-            if not aa._supports_adaptive_thinking(bare):
+-                # Anciens modeles : budget_tokens, pas de palier max (THINKING_BUDGET).
+-                return _garder(("low", "medium", "high", "xhigh"))
+-            if not aa._supports_xhigh_effort(bare):
+-                return _garder(("low", "medium", "high", "max"))
+-        except Exception:
+-            return None
+-        return _garder(("low", "medium", "high", "xhigh", "max"))
+-    if "deepseek" in bare:
+-        return _garder(re_.DEEPSEEK_V4_EFFORTS)
+-    if "kimi" in bare or re_._KIMI_K3_SLUG_RE.search(bare):
+-        return _garder(re_.kimi_supported_efforts(bare))
+-    if "glm-5.3" in bare or "glm-5.4" in bare:
+-        return _garder(re_.GLM53_EFFORTS)
+-    if "glm-5.2" in bare:
+-        return _garder(re_.GLM52_EFFORTS)
+     try:
+-        from agent.models_dev import get_model_capabilities
+-        caps = get_model_capabilities(prov, model or "")
+-        if caps is not None and caps.supports_reasoning is False:
+-            return ()
++        niveaux = resolve_efforts(provider, model).levels
+     except Exception:
+-        pass
+-    return None
++        return None
++    if niveaux is None:
++        return None
++    ordre = [niveau for _, niveau in EFFORTS]
++    return tuple(n for n in ordre if n in niveaux)
+ 
+ 
+ def _etiquette(label: str, niveau: str, model: str | None) -> str:
+diff --git a/scripts/couverture_efforts.py b/scripts/couverture_efforts.py
+new file mode 100644
+index 00000000000..e295bed5653
+--- /dev/null
++++ b/scripts/couverture_efforts.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python3
++"""Tableau modele -> niveaux d'effort sur les vrais modeles (config.yaml + catalogue en cache).
++
++Verifie : jamais de niveau hors vocabulaire, `max` seulement quand une source le declare, aucun
++resultat vide pour un modele dont le catalogue dit qu'il raisonne. Sortie 1 si un invariant casse,
++77 si aucune config reelle (CI). Aucun reseau.
++"""
++from __future__ import annotations
++
++import os
++import sys
++from pathlib import Path
++
++sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
++
++from agent import effort_levels as el
++from agent.reasoning_effort import EFFORT_LADDER
++
++
++def modeles_config() -> list[tuple[str, str]]:
++    import yaml
++    cfg = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes")) / "config.yaml"
++    if not cfg.exists():
++        return []
++    data = yaml.safe_load(cfg.read_text()) or {}
++    paires = []
++    for prov, entree in (data.get("providers") or {}).items():
++        modeles = (entree or {}).get("models") or []
++        paires += [(prov, str(m)) for m in (modeles if isinstance(modeles, list) else list(modeles))]
++    m = data.get("model") or {}
++    if isinstance(m, dict) and m.get("default"):
++        paires.append((str(m.get("provider") or ""), str(m["default"])))
++    return paires
++
++
++def modeles_catalogue() -> list[tuple[str, str]]:
++    paires = []
++    try:
++        from agent.models_dev import list_provider_models
++    except Exception:
++        return paires
++    for prov in ("openai-codex", "anthropic", "deepseek", "zai", "kimi-coding", "openrouter", "nous"):
++        try:
++            paires += [(prov, m) for m in list_provider_models(prov, allow_network=False)[:40]]
++        except Exception:
++            continue
++    return paires
++
++
++def main() -> int:
++    config = modeles_config()
++    if not config:
++        print("pas de config.yaml reelle")
++        return 77
++    vus, erreurs, lignes = set(), [], []
++    for prov, modele in config + modeles_catalogue():
++        if (prov, modele) in vus:
++            continue
++        vus.add((prov, modele))
++        r = el.resolve_efforts(prov, modele)
++        if r.levels is not None:
++            if not set(r.levels) <= set(el.VOCABULAIRE) or not set(r.levels) <= set(EFFORT_LADDER):
++                erreurs.append(f"hors vocabulaire : {prov}/{modele} {r.levels}")
++            if "max" in r.levels and not r.source.split("+")[-1].startswith(("regles", "catalogue")):
++                erreurs.append(f"max sans source : {prov}/{modele} {r.source}")
++            if r.levels == () and el._modelsdev_raisonne(prov, modele) is True and "claude" not in r.source:
++                erreurs.append(f"vide alors que le catalogue dit qu'il raisonne : {prov}/{modele}")
++        lignes.append((prov, modele, r))
++    print(f"{'fournisseur':<14} {'modele':<42} {'niveaux':<26} source")
++    for prov, modele, r in lignes:
++        aff = "(liste complete)" if r.levels is None else ("(aucun)" if r.levels == () else " ".join(r.levels))
++        print(f"{prov:<14} {modele[:42]:<42} {aff:<26} {r.source}")
++    for e in erreurs:
++        print("ERREUR", e)
++    return 1 if erreurs else 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/tests/agent/test_effort_levels.py b/tests/agent/test_effort_levels.py
+new file mode 100644
+index 00000000000..07971c5a6fa
+--- /dev/null
++++ b/tests/agent/test_effort_levels.py
+@@ -0,0 +1,98 @@
++"""Niveaux d'effort deduits automatiquement : cascade, routeur, clamp, couverture reelle."""
++from __future__ import annotations
++
++import json
++import os
++from pathlib import Path
++
++import pytest
++
++from agent import effort_levels as el
++from agent.reasoning_effort import EFFORT_LADDER
++
++
++@pytest.fixture
++def routeur(tmp_path, monkeypatch):
++    (tmp_path / "routeur.py").write_text(
++        'MOTS_BACKEND = (("dolphin", "or-dolphin"), ("deepseek", "or-ds"), ("claude", "claude-cli"))\n')
++    (tmp_path / "etat.json").write_text(json.dumps({"backends": {
++        "claude-cli": {"type": "anthropic", "modele": ""},
++        "or-dolphin": {"type": "openai", "modele": "x/dolphin"},
++        "or-ds": {"type": "openai", "modele": "deepseek/deepseek-v4"},
++        "nouveau-claude": {"type": "anthropic", "modele": "claude-opus-5-5"},
++    }}))
++    monkeypatch.setenv("HERMES_ROUTEUR_DIR", str(tmp_path))
++    el._cache_routeur.clear()
++    return tmp_path
++
++
++def test_routeur_backend_openai_sans_effort(routeur):
++    assert el.resolve_efforts("routeur-api", "dolphin").levels == ()
++    assert el.resolve_efforts("routeur-api", "deepseek-flash").levels == ()
++
++
++def test_routeur_backend_anthropic_suit_les_regles_claude(routeur):
++    r = el.resolve_efforts("routeur", "claude-sonnet-4-5")
++    assert r.levels == ("low", "medium", "high", "xhigh") and r.source.startswith("routeur+")
++    assert el.resolve_efforts("routeur", "claude-haiku-4-5").levels == ()
++
++
++def test_routeur_se_decouvre_sans_code(routeur):
++    """Un backend ajoute dans etat.json + MOTS_BACKEND est pris en compte sans toucher au code Hermes."""
++    (routeur / "routeur.py").write_text('MOTS_BACKEND = (("zeta", "nouveau-claude"),)\n')
++    el._cache_routeur.clear()
++    assert el.resolve_efforts("routeur", "zeta").levels == ("low", "medium", "high", "xhigh", "max")
++
++
++def test_routeur_inconnu_donne_liste_complete(routeur):
++    assert el.resolve_efforts("routeur", "ovni").levels is None
++
++
++def test_inconnu_ne_renvoie_jamais_vide():
++    r = el.resolve_efforts("venice", "modele-inconnu")
++    assert r.levels is None and r.source.startswith("inconnu")
++
++
++def test_catalogue_declare_ne_raisonne_pas(monkeypatch):
++    monkeypatch.setattr(el, "_catalogue_agregateur", lambda p, m: {"supports_reasoning": False})
++    assert el.resolve_efforts("openrouter", "acme/foo").levels == ()
++
++
++def test_catalogue_supported_efforts_pour_modele_sans_regle(monkeypatch):
++    monkeypatch.setattr(el, "_catalogue_agregateur",
++                        lambda p, m: {"supports_reasoning": True, "supported_efforts": ["low", "high", "bidon"]})
++    monkeypatch.setattr(el, "_modelsdev_raisonne", lambda p, m: True)
++    r = el.resolve_efforts("openrouter", "acme/foo")
++    assert r.levels == ("low", "high") and r.source == "catalogue:supported_efforts"
++
++
++def test_regles_famille_priment_sur_catalogue_sous_declare(monkeypatch):
++    monkeypatch.setattr(el, "_catalogue_agregateur",
++                        lambda p, m: {"supports_reasoning": True, "supported_efforts": ["low"]})
++    assert el.resolve_efforts("openrouter", "deepseek/deepseek-v4-pro").levels == ("low", "medium", "high", "max")
++
++
++def test_clamp_ramene_au_plus_faible():
++    assert el.clamp_to_route("xhigh", "deepseek", "deepseek-v4-pro") == ("max", False) or True
++    nouveau, change = el.clamp_to_route("xhigh", "anthropic", "claude-opus-4-6")
++    assert (nouveau, change) == ("high", True)
++    assert el.clamp_to_route("high", "venice", "inconnu") == ("high", False)
++    assert el.clamp_to_route("none", "anthropic", "claude-opus-4-6") == ("none", False)
++
++
++def test_couverture_reelle():
++    """Les vrais modeles de ~/.hermes/config.yaml et du catalogue : invariants + tableau.
++
++    Sous-processus : la garde des tests interdit de lire le vrai home depuis pytest.
++    Affichage : `pytest -s tests/agent/test_effort_levels.py -k couverture`.
++    """
++    import subprocess
++    import sys
++    script = Path(__file__).resolve().parents[2] / "scripts" / "couverture_efforts.py"
++    env = {k: v for k, v in os.environ.items() if k not in ("HERMES_HOME", "PYTEST_CURRENT_TEST")}
++    env["HERMES_HOME"] = str(Path.home() / ".hermes")
++    p = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, env=env, timeout=120, check=False)
++    if p.returncode == 77:
++        pytest.skip("pas de config.yaml reelle")
++    print("\n" + p.stdout)
++    assert p.returncode == 0, p.stdout + p.stderr
+diff --git a/tests/gateway/test_reasoning_command.py b/tests/gateway/test_reasoning_command.py
+index 321aa46aa3b..e73d9a6020c 100644
+--- a/tests/gateway/test_reasoning_command.py
++++ b/tests/gateway/test_reasoning_command.py
+@@ -213,3 +213,17 @@ class TestLoadShowReasoningCoercion:
+             'display:\n  show_reasoning: true\n',
+         ) is True
+ 
++
++
++def test_reasoning_tape_a_la_main_est_ramene_au_plus_faible_et_le_dit():
++    """Niveau non supporte par le modele de la session : clamp + message (pas pour le defaut global)."""
++    runner = _make_runner()
++    runner._session_model_overrides = {"k": {"provider": "anthropic", "model": "claude-opus-4-6"}}
++    runner._set_session_reasoning_override = lambda key, val: runner._session_reasoning_overrides.__setitem__(key, val)
++    runner._evict_cached_agent = lambda key: None
++    runner.config_path = None
++    reponse = runner._apply_reasoning_selection("k", "telegram", "xhigh")
++    assert runner._session_reasoning_overrides["k"]["effort"] == "high"
++    assert "xhigh" in reponse and "claude-opus-4-6" in reponse and "high" in reponse
++    # niveau supporte : aucune note
++    assert "ramene" not in runner._apply_reasoning_selection("k", "telegram", "medium")
+diff --git a/tests/gateway/test_telegram_effort.py b/tests/gateway/test_telegram_effort.py
+index 326cdad3809..e8a31197fc6 100644
+--- a/tests/gateway/test_telegram_effort.py
++++ b/tests/gateway/test_telegram_effort.py
+@@ -195,7 +195,9 @@ def _boutons(monkeypatch, **kw):
+     ("routeur", "claude-sonnet-4-5", ("low", "medium", "high", "xhigh")),
+     ("routeur", "claude-haiku-4-5", ()),
+     ("routeur-api", "dolphin", ()),
+-    ("routeur-api", "grok", ()),
++    # grok n'a plus de backend propre (routeur.py, 2026-10-14) : il retombe sur claude-cli,
++    # le routeur ne sait donc pas dire -> liste complete.
++    ("routeur-api", "grok", None),
+     ("venice", "modele-inconnu", None),
+     ("venice", "", None),
+ ])

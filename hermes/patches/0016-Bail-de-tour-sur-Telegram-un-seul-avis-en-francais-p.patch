@@ -1,0 +1,140 @@
+From fb58997981f9b03b1f2420b8554ce79e30ad7409 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Bail de tour : sur Telegram, un seul avis en francais pendant
+ l'attente
+
+Un message ecrit dans un topic pendant qu'un dispatch du QG tourne sur la
+meme session attendait derriere le bail avec un statut anglais mis a jour
+toutes les 15 s. Sur Telegram : un seul avis, en francais, qui nomme le QG
+quand le detenteur du bail est l'API server. Les autres surfaces gardent
+le comportement d'origine.
+
+Retouche: R23
+---
+ agent/turn_facade_lease.py                   | 27 +++++++++++
+ tests/agent/test_turn_lease_wait_activity.py | 48 ++++++++++++++++++--
+ 2 files changed, 70 insertions(+), 5 deletions(-)
+
+diff --git a/agent/turn_facade_lease.py b/agent/turn_facade_lease.py
+index 03e440b9a6c..a20243cef01 100644
+--- a/agent/turn_facade_lease.py
++++ b/agent/turn_facade_lease.py
+@@ -294,6 +294,21 @@ def _durable_session_exists(db, session_id: str) -> Optional[bool]:
+         return None
+ 
+ 
++def _lease_holder_platform(db, session_id: str) -> str:
++    """``platform=`` field of the current turn-lease holder, or "" when unknown. Read-only, never raises."""
++    try:
++        with db._read_ctx() as conn:
++            row = conn.execute(
++                "SELECT holder FROM session_turn_leases WHERE conversation_id = ?",
++                (db._session_turn_lease_key_on_conn(conn, session_id),),
++            ).fetchone()
++        holder = str(row[0]) if row else ""
++    except Exception:
++        logger.debug("turn lease wait: holder lookup failed", exc_info=True)
++        return ""
++    return holder.rsplit(":platform=", 1)[1] if ":platform=" in holder else ""
++
++
+ def admit_durable_turn_lease(
+     agent, *, session_id: str, relay_turn_id: str, task_context: dict[str, Any],
+     conversation_history: Optional[list[dict[str, Any]]],
+@@ -343,6 +358,18 @@ def admit_durable_turn_lease(
+                 touch(f"waiting for another turn on this session ({int(elapsed)}s)")
+             except Exception:
+                 logger.debug("turn lease wait: activity touch failed", exc_info=True)
++        if task_context.get("platform") == "telegram":
++            # USER reads French and hates a counter that keeps moving: one notice, said once,
++            # naming the QG when the holder is its API-server dispatch. (USER, 2026-10-13)
++            if elapsed < 1.0:
++                qg = _lease_holder_platform(db, session_id) == "api_server"
++                agent._emit_status(
++                    "⏳ Je finis d'abord le travail lancé depuis le QG sur ce sujet, "
++                    "puis je réponds à ton message." if qg else
++                    "⏳ Un autre travail tourne sur ce sujet : je le finis, "
++                    "puis je réponds à ton message."
++                )
++            return
+         agent._emit_status(
+             "⏳ Another Hermes process is using this session; "
+             "waiting for it to finish before starting your turn..."
+diff --git a/tests/agent/test_turn_lease_wait_activity.py b/tests/agent/test_turn_lease_wait_activity.py
+index d7f9f37eb49..f172ccf18fc 100644
+--- a/tests/agent/test_turn_lease_wait_activity.py
++++ b/tests/agent/test_turn_lease_wait_activity.py
+@@ -1,29 +1,67 @@
+-"""Queued behind another turn on the same session = alive, not stalled (USER, 2026-10-13)."""
++"""Queued behind another turn on the same session = alive, not stalled, and told once in
++French on Telegram (USER, 2026-10-13)."""
++from contextlib import contextmanager
+ from types import SimpleNamespace
+ 
++import pytest
++
+ from agent.turn_facade_lease import admit_durable_turn_lease
+ 
+ 
+ class _Db:
++    def __init__(self, holder="pid=1:turn=q:platform=api_server"):
++        self.holder = holder
++
++    @contextmanager
++    def _read_ctx(self):
++        holder = self.holder
++        yield SimpleNamespace(execute=lambda *a: SimpleNamespace(
++            fetchone=lambda: (holder,) if holder else None))
++
++    def _session_turn_lease_key_on_conn(self, conn, session_id):
++        return session_id
++
+     def acquire_session_turn_lease(self, session_id, holder, **kwargs):
+         kwargs["on_wait"](0.0)
+         kwargs["on_wait"](42.0)
+         return False  # stop right after the wait: only the callback is under test
+ 
+ 
+-def test_waiting_for_turn_lease_touches_activity(monkeypatch):
++def _admit(monkeypatch, platform, db=None):
+     touches, statuses = [], []
+     agent = SimpleNamespace(
+-        _session_db=_Db(), _persist_disabled=False, _interrupt_requested=False,
++        _session_db=db or _Db(), _persist_disabled=False, _interrupt_requested=False,
+         _touch_activity=lambda desc, **kw: touches.append(desc),
+         _emit_status=statuses.append,
+     )
+     monkeypatch.setattr(
+         "agent.turn_facade_lease._lease_not_acquired_result", lambda *a, **k: {"final_response": "x"})
+     admission = admit_durable_turn_lease(
+-        agent, session_id="s1", relay_turn_id="t1", task_context={"platform": "telegram"},
++        agent, session_id="s1", relay_turn_id="t1", task_context={"platform": platform},
+         conversation_history=[],
+     )
+     assert admission.early_result == {"final_response": "x"}
++    return touches, statuses
++
++
++@pytest.mark.parametrize("platform", ["telegram", "desktop"])
++def test_waiting_for_turn_lease_touches_activity(monkeypatch, platform):
++    touches, _ = _admit(monkeypatch, platform)
+     assert len(touches) == 2 and "42s" in touches[1]
+-    assert len(statuses) == 2
++
++
++def test_telegram_gets_one_french_notice_naming_the_qg(monkeypatch):
++    _, statuses = _admit(monkeypatch, "telegram")
++    assert statuses == ["⏳ Je finis d'abord le travail lancé depuis le QG sur ce sujet, "
++                        "puis je réponds à ton message."]
++
++
++@pytest.mark.parametrize("holder", ["pid=2:turn=c:platform=cron", ""])
++def test_telegram_notice_without_qg_holder_stays_generic(monkeypatch, holder):
++    _, statuses = _admit(monkeypatch, "telegram", _Db(holder))
++    assert len(statuses) == 1 and "QG" not in statuses[0]
++
++
++def test_other_surfaces_keep_upstream_notices(monkeypatch):
++    _, statuses = _admit(monkeypatch, "desktop")
++    assert len(statuses) == 2 and statuses[0].startswith("⏳ Another Hermes process")

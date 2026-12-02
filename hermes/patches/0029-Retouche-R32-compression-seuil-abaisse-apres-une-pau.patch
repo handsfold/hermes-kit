@@ -1,0 +1,109 @@
+From c26a5d12699a743e27fac5c5a26ec92304188891 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Retouche: R32 compression: seuil abaisse apres une pause plus
+ longue que le TTL du cache (compression.cold_after_seconds, cold_threshold)
+
+---
+ agent/context_compressor.py        | 31 +++++++++++++++++++++-
+ tests/agent/test_cold_threshold.py | 42 ++++++++++++++++++++++++++++++
+ 2 files changed, 72 insertions(+), 1 deletion(-)
+ create mode 100644 tests/agent/test_cold_threshold.py
+
+diff --git a/agent/context_compressor.py b/agent/context_compressor.py
+index 4f1c5c54dc0..805e3654f8a 100644
+--- a/agent/context_compressor.py
++++ b/agent/context_compressor.py
+@@ -3018,6 +3018,29 @@ class ContextCompressor(
+             return False
+         return not self._provider_omits_usage
+ 
++    def _cold_threshold_tokens(self) -> int:
++        """Seuil abaisse (tokens) si la session est restee inactive au moins ``compression.cold_after_seconds``.
++        0 = inactif (defaut). Marque aussi l'instant de cet appel ; ``should_compress_info`` tourne a chaque
++        iteration, donc seule une vraie pause entre deux tours depasse le delai."""
++        now = time.time()
++        last = getattr(self, "_cold_last_ts", None)
++        self._cold_last_ts = now
++        if last is None:
++            return 0
++        try:
++            cached = getattr(self, "_cold_cfg_cache", None)
++            if cached is None or now - cached[0] > 60:
++                from hermes_cli.config import load_config_readonly
++                cfg = (load_config_readonly() or {}).get("compression") or {}
++                cached = (now, float(cfg.get("cold_after_seconds", 0) or 0), float(cfg.get("cold_threshold", 0) or 0))
++                self._cold_cfg_cache = cached
++            _, after, frac = cached
++            if after > 0 and 0 < frac < 1 and now - last >= after:
++                return int(self.context_length * frac)
++        except Exception:
++            return 0
++        return 0
++
+     def should_compress(self, prompt_tokens: int | None = None) -> bool:
+         """True when compression should run now (anti-thrash included; see :meth:`should_compress_info` for the reason)."""
+         return self.should_compress_info(prompt_tokens)[0]
+@@ -3027,7 +3050,13 @@ class ContextCompressor(
+         ``reason`` is None unless compression is needed but blocked: ``"cooldown:<seconds>"`` or
+         ``"ineffective"``. Callers should surface a warning when it is non-None."""
+         tokens = prompt_tokens if prompt_tokens is not None else self.last_prompt_tokens
+-        if tokens < self.threshold_tokens:
++        # Retouche R32 : apres une pause plus longue que le TTL du cache, le prochain tour reecrit tout le
++        # contexte au tarif d'ecriture. Compresser d'abord (resume sur un autre modele) rend cette ecriture petite.
++        threshold = self.threshold_tokens
++        cold = self._cold_threshold_tokens()
++        if cold and cold < threshold:
++            threshold = cold
++        if tokens < threshold:
+             return False, None
+         if self._automatic_compression_blocked():
+             return False, self._compression_block_reason() or "blocked"
+diff --git a/tests/agent/test_cold_threshold.py b/tests/agent/test_cold_threshold.py
+new file mode 100644
+index 00000000000..64f7fb5ea19
+--- /dev/null
++++ b/tests/agent/test_cold_threshold.py
+@@ -0,0 +1,42 @@
++"""R32 : seuil de compression abaisse apres une pause plus longue que le TTL du cache."""
++import time
++from types import SimpleNamespace
++
++import hermes_cli.config as hc
++from agent.context_compressor import ContextCompressor
++
++
++def _fake(last_ts):
++    return SimpleNamespace(_cold_last_ts=last_ts, context_length=200_000)
++
++
++def _cfg(monkeypatch, after=3600, frac=0.25):
++    monkeypatch.setattr(hc, "load_config_readonly",
++                        lambda: {"compression": {"cold_after_seconds": after, "cold_threshold": frac}})
++
++
++def test_premier_appel_jamais_froid(monkeypatch):
++    _cfg(monkeypatch)
++    assert ContextCompressor._cold_threshold_tokens(_fake(None)) == 0
++
++
++def test_pause_longue_abaisse_le_seuil(monkeypatch):
++    _cfg(monkeypatch)
++    assert ContextCompressor._cold_threshold_tokens(_fake(time.time() - 7200)) == 50_000
++
++
++def test_pause_courte_ne_change_rien(monkeypatch):
++    _cfg(monkeypatch)
++    assert ContextCompressor._cold_threshold_tokens(_fake(time.time() - 60)) == 0
++
++
++def test_desactive_par_defaut(monkeypatch):
++    _cfg(monkeypatch, after=0, frac=0)
++    assert ContextCompressor._cold_threshold_tokens(_fake(time.time() - 7200)) == 0
++
++
++def test_deuxieme_appel_du_meme_tour_ne_rejoue_pas(monkeypatch):
++    _cfg(monkeypatch)
++    f = _fake(time.time() - 7200)
++    assert ContextCompressor._cold_threshold_tokens(f) == 50_000
++    assert ContextCompressor._cold_threshold_tokens(f) == 0

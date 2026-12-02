@@ -1,0 +1,92 @@
+From 695ca65afb8d746409189a28b7aded91f83038b0 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Retouche: R35 web search: tavily rejoint l'anneau keyless en
+ repli de searxng
+
+Repli demande par USER : si searxng echoue, le sauvetage one-shot passe
+desormais par tavily (en-tete X-Tavily-Access-Mode: keyless) apres exa,
+parallel, firecrawl et keenable. Teste en reel : tavily_search_keyless
+renvoie des resultats, search_with_failover('searxng') sert via l'anneau.
+---
+ agent/web_search_registry.py             |  2 +-
+ plugins/web/keyless_mcp.py               | 28 +++++++++++++++++++++++-
+ tests/tools/test_web_keyless_fallback.py | 10 ++++-----
+ 3 files changed, 33 insertions(+), 7 deletions(-)
+
+diff --git a/agent/web_search_registry.py b/agent/web_search_registry.py
+index d6918152081..667b3513e0f 100644
+--- a/agent/web_search_registry.py
++++ b/agent/web_search_registry.py
+@@ -66,7 +66,7 @@ _LEGACY_PREFERENCE = ("firecrawl", "parallel", "tavily", "perplexity", "exa", "s
+ # resort, i.e. zero web credentials and no importable ddgs. Unpinned keyless
+ # traffic round-robins across the ring per request; an explicit `hermes tools`
+ # pick bypasses this walk. Disable with ``web.keyless_fallback: false``.
+-_KEYLESS_PREFERENCE = ("exa", "parallel", "firecrawl", "keenable")
++_KEYLESS_PREFERENCE = ("exa", "parallel", "firecrawl", "keenable", "tavily")
+ 
+ 
+ def _keyless_preference() -> tuple:
+diff --git a/plugins/web/keyless_mcp.py b/plugins/web/keyless_mcp.py
+index a29d9261b3e..8c632636fba 100644
+--- a/plugins/web/keyless_mcp.py
++++ b/plugins/web/keyless_mcp.py
+@@ -336,8 +336,34 @@ def keenable_extract_keyless(urls: list[str]) -> list[dict[str, Any]]:
+     return _per_url(urls, _fetch, "keenable")
+ 
+ 
++# --- Tavily keyless (api.tavily.com, en-tete X-Tavily-Access-Mode: keyless) ---
++def tavily_search_keyless(query: str, limit: int = 5) -> dict[str, Any]:
++    from plugins.web.tavily.provider import (
++        SEARCH_LIMIT_CAP, _SEARCH_PAYLOAD, _normalize_tavily_search_results, _tavily_request,
++    )
++
++    def _rows() -> list[dict[str, Any]]:
++        payload = {"query": query, "max_results": min(limit, SEARCH_LIMIT_CAP), **_SEARCH_PAYLOAD}
++        # api_key="" force l'en-tete keyless meme si TAVILY_API_KEY est pose.
++        return _normalize_tavily_search_results(_tavily_request("search", payload, api_key=""))
++
++    return _search("tavily", _rows, Exception, lambda exc: f"Keyless Tavily search failed: {exc}.")
++
++
++def tavily_extract_keyless(urls: list[str]) -> list[dict[str, Any]]:
++    from plugins.web.tavily.provider import _normalize_tavily_documents, _tavily_request
++
++    def _fetch(url: str) -> dict[str, Any]:
++        raw = _tavily_request("extract", {"urls": [url], "include_images": False}, api_key="")
++        docs = _normalize_tavily_documents(raw) or []
++        doc = docs[0] if docs else {}
++        return _page(url, doc.get("title") or "", doc.get("content") or "")
++
++    return _per_url(urls, _fetch, "tavily")
++
++
+ # --- Round-robin ring + next-in-line failover (rate-limited free tiers) -------
+-_KEYLESS_RING = ("exa", "parallel", "firecrawl", "keenable")
++_KEYLESS_RING = ("exa", "parallel", "firecrawl", "keenable", "tavily")
+ 
+ # Late-bound lookups (not bare references) so ``patch.object(keyless_mcp, "<vendor>_search_keyless")``
+ # is honored at call time. Tests also ``setitem`` these dicts directly.
+diff --git a/tests/tools/test_web_keyless_fallback.py b/tests/tools/test_web_keyless_fallback.py
+index 0bdd90f0740..1bc8ec958a8 100644
+--- a/tests/tools/test_web_keyless_fallback.py
++++ b/tests/tools/test_web_keyless_fallback.py
+@@ -386,13 +386,13 @@ class TestResolutionOrder:
+         assert keyless_mcp._ring_order("keenable")[0] == "keenable"
+ 
+     def test_tavily_is_not_a_ring_member(self):
+-        """Tavily is opt-in keyless; zero-config rotation must not include it."""
++        """Tavily is a ring member (repli de secours USER, 2026-11-17)."""
+         from plugins.web import keyless_mcp
+ 
+-        assert "tavily" not in keyless_mcp._KEYLESS_RING
+-        assert "tavily" not in keyless_mcp._KEYLESS_SEARCHERS
+-        assert "tavily" not in keyless_mcp._KEYLESS_EXTRACTORS
+-        assert "tavily" not in registry._KEYLESS_PREFERENCE
++        assert "tavily" in keyless_mcp._KEYLESS_RING
++        assert "tavily" in keyless_mcp._KEYLESS_SEARCHERS
++        assert "tavily" in keyless_mcp._KEYLESS_EXTRACTORS
++        assert "tavily" in registry._KEYLESS_PREFERENCE
+ 
+     def test_registry_keyless_disabled_returns_none(self, fresh_registry, monkeypatch):
+         monkeypatch.setattr(registry, "_read_config_key", lambda *p: None)

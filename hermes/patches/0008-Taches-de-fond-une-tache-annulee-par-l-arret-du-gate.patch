@@ -1,4 +1,4 @@
-From 3a01ad322bc6b6fa2ba7d87c3ae4be2b628f1d7f Mon Sep 17 00:00:00 2001
+From 2fa84c37685d90b57c2d27869c1a808178cd5a39 Mon Sep 17 00:00:00 2001
 From: hermes-kit <noreply@hermes-kit.invalid>
 Date: Mon, 1 Jan 2024 00:00:00 +0000
 Subject: [PATCH] Taches de fond : une tache annulee par l'arret du gateway
@@ -14,10 +14,10 @@ Retouche: R10
  1 file changed, 20 insertions(+), 1 deletion(-)
 
 diff --git a/gateway/run_turn.py b/gateway/run_turn.py
-index 2eff09243e3..8fdedc04e89 100644
+index 2c867e4735f..225846400c4 100644
 --- a/gateway/run_turn.py
 +++ b/gateway/run_turn.py
-@@ -2303,13 +2303,32 @@ class GatewayTurnMixin:
+@@ -2537,15 +2537,34 @@ class GatewayTurnMixin:
                          )
                          await sender(chat_id=source.chat_id, metadata=_thread_metadata, **{key: media_path})
  
@@ -38,13 +38,15 @@ index 2eff09243e3..8fdedc04e89 100644
 +            except Exception:
 +                logger.exception("Background task %s: cancel notice not sent", task_id)
 +            raise
-         except Exception as e:
+         except Exception:
              logger.exception("Background task %s failed", task_id)
+             # Automatic failure diagnostic (the task produced no requested result to deliver).
 -            with suppress(Exception):
 +            try:
-                 await adapter.send(
-                     chat_id=source.chat_id, content=f"❌ Background task {task_id} failed: {e}",
-                     metadata=_thread_metadata,
+                 await adapter.emit_warning(
+                     source.chat_id,
+                     t("gateway.background.failed", preview=_bg_prompt_preview(prompt)),
+                     metadata=_thread_metadata, logical_platform=source.platform,
                  )
 +            except Exception:
 +                logger.exception("Background task %s: failure notice not sent", task_id)

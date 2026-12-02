@@ -29,6 +29,8 @@ HK_HOME=${HK_HOME:-$HOME/.hermes-kit}
 HERMES_HOME=${HERMES_HOME:-$HOME/.hermes}
 # Full SHA: the upstream installer rejects an abbreviated SHA.
 HERMES_COMMIT=345cd2b057a452236de401d3534b8502a7465e8d  # tag v2026.9.14
+# HK_PATCHES=1: the patch series starts from this upstream main commit (see hermes/patches/BASE.txt)
+HERMES_PATCHES_BASE=97a9ae8ee55d31bebce49f1fb6b5ef775323976a
 JOURNAL=${HK_JOURNAL:-/tmp/hermes-kit-install.log}
 ETAT_DIR="$HOME/.config/hermes-kit"
 export DEBIAN_FRONTEND=noninteractive
@@ -440,13 +442,19 @@ dire "optional kit patches on Hermes (git am)"
     echo "  patches already applied"
   else
     git stash -q >>"$JOURNAL" 2>&1 || true
-    git checkout -q -B hermes-kit "$HERMES_COMMIT" >>"$JOURNAL" 2>&1 || fatal "cannot check out Hermes $HERMES_COMMIT"
+    git cat-file -e "$HERMES_PATCHES_BASE^{commit}" 2>/dev/null \
+      || git fetch -q --depth 1 https://github.com/NousResearch/hermes-agent.git "$HERMES_PATCHES_BASE" >>"$JOURNAL" 2>&1 \
+      || fatal "cannot fetch Hermes $HERMES_PATCHES_BASE"
+    git checkout -q -B hermes-kit "$HERMES_PATCHES_BASE" >>"$JOURNAL" 2>&1 || fatal "cannot check out Hermes $HERMES_PATCHES_BASE"
     # git am needs an identity: local to the clone, never the user's.
     git config user.name  "hermes-kit"
     git config user.email "noreply@hermes-kit.invalid"
     if git am -q "$HK_HOME"/hermes/patches/*.patch >>"$JOURNAL" 2>&1; then
       echo "$empreinte" > "$marque"
-      echo "  $(git rev-list --count "$HERMES_COMMIT..HEAD") patches applied"
+      echo "  $(git rev-list --count "$HERMES_PATCHES_BASE..HEAD") patches applied"
+      # The base is newer than the tag: refresh the Python dependencies of the venv.
+      if command -v uv >/dev/null; then uv pip install -q --python venv/bin/python -e . >>"$JOURNAL" 2>&1
+      else venv/bin/python -m pip install -q -e . >>"$JOURNAL" 2>&1; fi || avert "Hermes dependencies not refreshed: see the log"
     else
       git am --abort >>"$JOURNAL" 2>&1 || true
       avert "patches not applied (Hermes stays on the official base): see the log"
@@ -457,7 +465,7 @@ else
   # Default: official Hermes at the tested tag, plugins only.
   git -C "$HA" checkout -q "$HERMES_COMMIT" >>"$JOURNAL" 2>&1 || avert "could not pin Hermes to $HERMES_COMMIT"
 fi
-ok "Hermes: $(git -C "$HA" rev-parse --short HEAD) (tag v2026.9.14$([ "${HK_PATCHES:-0}" = 1 ] && echo ' + kit patches'))"
+ok "Hermes: $(git -C "$HA" rev-parse --short HEAD) ($([ "${HK_PATCHES:-0}" = 1 ] && echo 'main 97a9ae8 + kit patches' || echo 'tag v2026.9.14'))"
 etape_ok
 
 # --------------------------------------------- 7. Telegram bot
