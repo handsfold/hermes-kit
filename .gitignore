@@ -43,3 +43,6 @@ auth.json
 sessions/
 logs/
 *.log
+
+# Worktrees de travail du proxy : locaux, jamais versionnés
+proxy-worktrees/

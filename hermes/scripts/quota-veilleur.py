@@ -88,7 +88,29 @@ def poster(texte, boutons=None):
     urllib.request.urlopen(f"https://api.telegram.org/bot{tok}/sendMessage",
                            data, timeout=20).read()
 
+def usage_proxy(max_age=900):
+    """Quota du compte actif du proxy le plus recent (comptes.json + comptes-quota.json,
+    releve a chaque tour). Meme forme que api/oauth/usage. None si rien de frais.
+    shortcut: un seul compte alimente la serie, le plus recemment mesure; agreger si besoin."""
+    d = f"{HOME}/.config/claude-proxy"
+    try:
+        actifs = [c["nom"] for c in json.load(open(f"{d}/comptes.json"))["comptes"] if not c.get("desactive")]
+        q = json.load(open(f"{d}/comptes-quota.json"))
+    except (OSError, ValueError, KeyError):
+        return None
+    frais = [q[n] for n in actifs if n in q and q[n].get("j7") is not None
+             and time.time() - q[n].get("le", 0) / 1000 < max_age]
+    if not frais:
+        return None
+    m = max(frais, key=lambda x: x["le"])
+    iso = lambda e: time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(e))
+    return {"five_hour": None if m.get("h5") is None else {"utilization": m["h5"] * 100, "resets_at": None},
+            "seven_day": {"utilization": m["j7"] * 100, "resets_at": iso(m["j7_reset"])}}
+
 def usage():
+    u = usage_proxy()
+    if u:
+        return u
     tok = json.load(open(CREDS))["claudeAiOauth"]["accessToken"]
     req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage",
         headers={"Authorization": f"Bearer {tok}",

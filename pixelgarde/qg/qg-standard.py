@@ -72,7 +72,7 @@ def modele_repli():
 
 def codex_prompt_central(prompt, caller):
     return _MODELES.codex_prompt(prompt, caller=caller,
-                                 role="quotidien_hermes", timeout=90)
+                                 role="auxiliaire_leger", timeout=90)
 # Au-dela, la conversation precedente est une autre conversation : on ne lui
 # ressort pas une proposition vieille d'une heure parce qu'il a dit « oui ».
 OUBLI_S = 20 * 60
@@ -466,8 +466,19 @@ def profil():
     return "\n\n# PROFIL : COMMENT USER RÉPOND (pour les boutons)\n" + t[:3000] if t else ""
 
 
-def message_systeme(etat):
-    s = CONSIGNE + profil() + "\n\n# CONTEXTE CHARGÉ À L'INSTANT\n" + contexte()
+def message_systeme(etat, ecran=False):
+    if not ecran:
+        s = CONSIGNE + profil() + "\n\n# CONTEXTE CHARGÉ À L'INSTANT\n" + contexte()
+    else:
+        # Panneau Ecrire : la consigne du mode interdit de parler des rapports.
+        # Etats des topics, rapports et reponses recentes pesaient 16 200 car
+        # sur 32 000 (mesure du 2026-12-02) ; seuls les noms servent, pour un
+        # envoi demande depuis le mode question. Le profil ne sert qu'aux
+        # boutons, que repondre, seduire et traduire rendent vides.
+        sans_boutons = os.environ.get("VOIX_MODE") in ("repondre", "seduire", "traduire")
+        s = (CONSIGNE + ("" if sans_boutons else profil())
+             + "\n\n# CONTEXTE CHARGÉ À L'INSTANT\n## Topics (noms exacts pour cible)\n"
+             + ", ".join(t["nom"] for t in topics()))
     p = etat.get("proposition")
     if p:
         s += ("\n\n## PROPOSITION EN ATTENTE DE SON OUI\nTopic : {nom}\n"
@@ -532,6 +543,9 @@ def modele_rapport(ident):
         return None
 
 
+_CLE_OK = ""   # derniere cle du pool qui a repondu : elle repasse en tete
+
+
 def appeler_direct(route, systeme, phrase):
     """Appel HTTP au fournisseur du topic, cles du pool en rotation."""
     import urllib.request
@@ -544,7 +558,14 @@ def appeler_direct(route, systeme, phrase):
         corps["reasoning_effort"] = "low"
     dernier = None
     txt = ""
-    for cle in (route.get("cles") or [route.get("api_key")]):
+    cles = [c for c in (route.get("cles") or [route.get("api_key")]) if c]
+    # Le 2026-12-02 a 2h34, 3 cles du pool repondaient 402 « paiement requis » :
+    # la rotation les essayait avant la seule cle financee, tout echouait, et le
+    # telephone affichait « le backend n'a rien envoye ». Une cle qui a marche
+    # passe devant ; une cle qui repond 402 passe derriere.
+    if _CLE_OK in cles:
+        cles.insert(0, cles.pop(cles.index(_CLE_OK)))
+    for cle in cles:
         if route.get("api_mode") == "anthropic_messages":
             url = base + ("/messages" if base.endswith("/v1") else "/v1/messages")
             ent = {"x-api-key": cle, "anthropic-version": "2023-06-01"}
@@ -552,18 +573,64 @@ def appeler_direct(route, systeme, phrase):
             url = base + "/chat/completions"
             ent = {"Authorization": "Bearer " + cle}
         ent["Content-Type"] = "application/json"
-        try:
-            req = urllib.request.Request(url, json.dumps(corps).encode(), ent)
-            with urllib.request.urlopen(req, timeout=60) as f:
-                rep = json.loads(f.read().decode("utf-8"))
-            txt = (rep["choices"][0]["message"].get("content") if "choices" in rep
-                   else "".join(b.get("text", "") for b in rep.get("content", []))) or ""
-            if txt.strip():
-                return txt
-        except Exception as e:
-            dernier = e
-            continue
+        delai = route.get("timeout") or 25
+        for essai in (1, 2):   # une reponse vide arrive parfois : on redemande
+            try:
+                req = urllib.request.Request(url, json.dumps(corps).encode(), ent)
+                with urllib.request.urlopen(req, timeout=delai) as f:
+                    rep = json.loads(f.read().decode("utf-8"))
+                txt = (rep["choices"][0]["message"].get("content") if "choices" in rep
+                       else "".join(b.get("text", "") for b in rep.get("content", []))) or ""
+                if txt.strip():
+                    globals()["_CLE_OK"] = cle
+                    return txt
+            except urllib.error.HTTPError as e:
+                dernier = e
+                if e.code == 402:
+                    break          # cle sans fonds : inutile de reessayer
+                if e.code in (502, 503, 504, 522) and essai == 2:
+                    break          # fournisseur en panne : passer a la cle suivante
+            except Exception as e:
+                dernier = e
     raise RuntimeError("direct en echec : {}".format(dernier))
+
+
+SECOURS = {"[prive]-glm": "deepseek-v4.1-flash-abliterated-fast",
+           "deepseek-v4.1-flash-abliterated-fast": "[prive]-glm"}
+# Modele du routeur local 8010, autre fournisseur : mesure a 0,9-1,4 s.
+LUNA = "gpt-6-luna-notools"
+
+
+def appeler_rapide(modele, systeme, phrase):
+    """Ecrit : l'API [prive] en direct, sans le routeur (mesure 2026-12-02).
+
+    Le routeur 8010 ajoutait 6 a 10 s et rendait parfois son propre texte
+    « (le backend n'a rien renvoye) » a la place de la reponse. Ici le pool de
+    cles est lu dans auth.json, la cle qui a deja repondu passe en tete, et une
+    cle vide ou sans fonds (402) est sautee.
+    """
+    nom = modele[:-len("-notools")] if modele.endswith("-notools") else modele
+    # Les noms du routeur ne sont pas ceux de l'API : sans cette table, l'appel
+    # direct rendait 404 et retombait sur le routeur lent (mesure 2026-12-02).
+    nom = {"[prive]-glm": "glm-5.3-flash-abliterated",
+           "[prive]-minimax": "minimax-m3.1-flash",
+           "[prive]-deepseek": "deepseek-v4.1-flash-abliterated"}.get(nom, nom)
+    route = {"provider": "[prive]", "base_url": "https://api.[prive].com/v1",
+             "model": nom, "cles": cles_[prive]()}
+    if not route["cles"]:
+        raise RuntimeError("aucune cle [prive] dans auth.json")
+    return appeler_direct(route, systeme, phrase)
+
+
+def cles_[prive]():
+    """Les cles du pool [prive], la derniere qui a repondu en tete."""
+    try:
+        A = json.load(open("$HOME/.hermes/auth.json"))
+        cl = A["credential_pool"]["custom:[prive]"]
+        cl = sorted(cl, key=lambda e: e.get("priority", 9))
+        return [e["access_token"] for e in cl if e.get("access_token")]
+    except Exception:
+        return []
 
 
 def appeler(modele, systeme, historique, phrase, max_tokens=900, timeout=60):
@@ -1062,7 +1129,6 @@ def tour(phrase):
             ensure_ascii=False)})
         ecrire_etat(etat)
         return dire
-    systeme = message_systeme(etat)
     # Question tapee dans Creeper avec l'ecran joint (2.45) : ecrire.sh lit
     # l'ecran par ADB et pose son texte dans VOIX_ECRAN. Il va dans le
     # message systeme, pas dans l'historique : un ecran ne se rejoue pas.
@@ -1073,6 +1139,7 @@ def tour(phrase):
             ecran_ctx = open(chemin_ecran, encoding="utf-8", errors="replace").read()[:5000]
         except OSError:
             ecran_ctx = ""
+    systeme = message_systeme(etat, ecran=bool(ecran_ctx))
     if ecran_ctx:
         systeme += (
             "\n\n## ECRAN DU TELEPHONE DE USER (priorite sur tout le reste)\n"
@@ -1117,15 +1184,32 @@ def tour(phrase):
             " rapport. », mot pour mot, sans résumé.")
     # Un 500 passager du routeur (jeton OAuth expire le 2026-10-23 a 18:09)
     # ne doit pas arriver a USER : un 2e essai apres 4 s, puis l'echec.
+    # Ecran (2026-12-02) : le fournisseur repond en 6 a 15 s, parfois 30 a 50.
+    # Au-dela de 20 s on relance tout de suite, une seule fois (40 s), sans pause.
     brut = None
-    for essai in (1, 2):
+    for essai in (1, 2, 3):
         try:
-            brut = appeler(modele, systeme, [] if ecran_ctx else etat["historique"], dit)
+            # 2026-12-02 : sur le mode ecrit, l'API [prive] est jointe en
+            # direct au lieu du routeur. Mesure sur le meme prompt : 4 a 6 s
+            # contre 10 a 16 s, et le routeur rendait parfois son propre texte
+            # « (le backend n'a rien renvoye) » au lieu d'une reponse.
+            if ecran_ctx and essai < 3:
+                # Essai 2 : autre modele du meme fournisseur. Essai 3 : le
+                # routeur local, qui joint un autre fournisseur quand
+                # [prive] rend 503 (panne vue de 05h00 a 05h11).
+                secours = SECOURS.get(modele, modele) if essai == 2 else modele
+                brut = appeler_rapide(secours, systeme, dit)
+            elif ecran_ctx:
+                brut = appeler(LUNA, systeme, [], dit, timeout=25)
+            else:
+                brut = appeler(modele, systeme, [] if ecran_ctx else etat["historique"], dit,
+                               timeout=(20 if essai == 1 else 40) if ecran_ctx else 60)
+            if not (brut or "").strip() or "backend n'a rien" in (brut or ""):
+                raise RuntimeError("reponse vide du routeur")
             break
         except Exception as e:
             journal("echec appel {} (essai {}) : {}".format(modele, essai, e))
-            if essai == 1:
-                time.sleep(4)
+            time.sleep(2 if essai == 1 else 1)
     if brut is None:
         return "Le standard ne répond pas. Redis ta phrase dans un instant."
     d = extraire(brut)

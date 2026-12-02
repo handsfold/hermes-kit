@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Ancien nom, garde pour ses appelants (hermes-maj-sure, quota-veilleur, voix-veille...).
-# Depuis le 2026-12-01 (simplifier, centraliser) : plus d'attente du calme.
+# Depuis le 2026-12-01 (USER : « simplifier, centraliser ») : plus d'attente du calme.
 # Le gateway draine, les tours et sous-taches reprennent seuls au retour.
 # Gateway seul ici ; proxy + gateway : ~/.local/bin/relance-tout.
 set -uo pipefail

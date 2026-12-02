@@ -203,7 +203,7 @@ def cmd_etat():
 
 
 def llm(prompt, timeout=180):
-    return codex_prompt(prompt, caller="qg:resumer", role="quotidien_hermes",
+    return codex_prompt(prompt, caller="qg:resumer", role="auxiliaire_leger",
                         timeout=timeout)
 
 

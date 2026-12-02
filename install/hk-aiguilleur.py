@@ -48,9 +48,12 @@ MODELE = os.environ.get(
     "HK_EMBED_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 )
 # No company name in the path: the public copy is de-identified by sed, a literal name breaks there.
-MODELE_CACHE = os.environ.get("HK_EMBED_CACHE") or str(next(
-    iter(sorted((HOME / "Bureau/Projets/business").glob("*/index/modeles"))),
-    HOME / ".cache/hk-aiguilleur/modeles"))
+MODELE_CACHE = os.environ.get("HK_EMBED_CACHE") or str(
+    next(
+        iter(sorted((HOME / "Bureau/Projets/business").glob("*/index/modeles"))),
+        HOME / ".cache/hk-aiguilleur/modeles",
+    )
+)
 DEFAUT = {
     "seuil": 0.9,
     "marge": 0.05,
@@ -113,8 +116,8 @@ def desactivees():
 
 def skills():
     """{name: {path, desc, when, body, units}} for every installed skill, first root wins."""
-    off, out = desactivees(), {}
-    for i, racine in enumerate(RACINES):
+    out = {}
+    for racine in RACINES:
         if not racine.exists():
             continue
         # os.walk with followlinks: rglob skips linked folders, and a skill
@@ -725,8 +728,14 @@ def diagnostic_http(exc):
     error = payload.get("error", {}) if isinstance(payload, dict) else {}
     if not isinstance(error, dict):
         error = {}
-    safe = lambda v: str(v) if isinstance(v, (str, int)) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", str(v)) else "-"
-    message = str(error.get("message") or payload.get("message") or "") if isinstance(payload, dict) else ""
+
+    def safe(v):
+        ok = isinstance(v, (str, int)) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", str(v))
+        return str(v) if ok else "-"
+
+    message = ""
+    if isinstance(payload, dict):
+        message = str(error.get("message") or payload.get("message") or "")
     classes = {
         "invalid": r"invalid|malformed|required|missing|must be",
         "model": r"\bmodel\b",
@@ -736,8 +745,10 @@ def diagnostic_http(exc):
         "auth": r"unauthori[sz]ed|forbidden|credential|api key",
         "capacity": r"overload|capacity|busy|temporarily unavailable",
     }
-    flags = ",".join(name for name, pattern in classes.items() if re.search(pattern, message, re.I)) or "-"
-    detail = f"type={safe(error.get('type') or payload.get('type') if isinstance(payload, dict) else '')}"
+    flags = [name for name, pattern in classes.items() if re.search(pattern, message, re.I)]
+    flags = ",".join(flags) or "-"
+    typ = (error.get("type") or payload.get("type")) if isinstance(payload, dict) else ""
+    detail = f"type={safe(typ)}"
     detail += f" code={safe(error.get('code'))} param={safe(error.get('param'))} flags={flags}"
     return detail
 

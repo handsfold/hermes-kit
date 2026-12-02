@@ -1,4 +1,4 @@
-# Hook bounded-build-output — limites, enregistrement, fixture
+# Hook bounded-build-output - limites, enregistrement, fixture
 
 ## Ce que fait le couple
 - `bounded-build-output.py` (hook PreToolUse/Bash) : NE execute JAMAIS la
@@ -58,7 +58,7 @@ cd <projet avec pytest>
 claude -p "Execute exactement cette commande Bash, rien d'autre : pytest --version"
 ```
 Effet attendu : la session indique (ou le journal apparait sous
-`scratch/bounded-build/`) que la commande a ete enveloppee — preuve que le
+`scratch/bounded-build/`) que la commande a ete enveloppee - preuve que le
 hook a repondu `updatedInput`. Les 12 tests automatiques, eux, simulent le
 hook par sous-processus avec le meme JSON d'entree que Claude Code :
 entierement deterministes, aucun modele.

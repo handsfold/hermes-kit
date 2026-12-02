@@ -10,7 +10,7 @@
       "schedule_display": "45 7 * * *",
       "repeat": {
         "times": null,
-        "completed": 97
+        "completed": 99
       },
       "deliver": "local",
       "script": "qg-resumer.py",
@@ -27,7 +27,7 @@
       "schedule_display": "35 9,19 * * *",
       "repeat": {
         "times": null,
-        "completed": 130
+        "completed": 133
       },
       "deliver": "telegram:__QG_CHAT__:__COACH_THREAD__",
       "model": "deepseek-flash",

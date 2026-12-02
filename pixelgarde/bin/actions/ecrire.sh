@@ -16,7 +16,7 @@ Q="${ECRIRE_TEXTE:-}"
 # Mode (2.48) : question | repondre | resumer. Un mode sans consigne de USER est
 # permis (« Repondre » d'un toucher) ; seul « question » exige un texte.
 MODE="${ECRIRE_MODE:-question}"
-case "$MODE" in question|repondre|resumer|traduire|seduire) ;; *) MODE=question ;; esac
+case "$MODE" in question|repondre|ouverture|resumer|traduire|seduire) ;; *) MODE=question ;; esac
 CONV="${ECRIRE_CONV:-}"
 [ -n "$Q" ] || [ "$MODE" != question ] || exit 1
 TMP="$(mktemp -d)"; trap 'rm -rf "${TMP:?}"' EXIT
@@ -36,7 +36,10 @@ etape() {
 if [ "$MODE" = traduire ]; then
   etape "Je traduis"
   : > "$PIXEL_TMP/pixel-ecran-ctx.txt"
-  grep -v '^muet:' "$ICI/../../qg/modes/traduire.md" > "$PIXEL_TMP/pixel-ecrire-consigne.txt"
+  MODELE_FICHE=$(sed -n 's/^modele:[[:space:]]*//p' "$ICI/../../qg/modes/traduire.md" | head -1)
+  [ -n "$MODELE_FICHE" ] && export QG_STANDARD_MODELE="$MODELE_FICHE"
+  grep -v '^muet:' "$ICI/../../qg/modes/traduire.md" | grep -v '^modele:' \
+    > "$PIXEL_TMP/pixel-ecrire-consigne.txt"
   [ -e "$PIXEL_TMP/pixel-voix" ] || bash "$ICI/voixdebut.sh"
   VOIX_MODE=traduire VOIX_ECRAN="$PIXEL_TMP/pixel-ecran-ctx.txt" \
     VOIX_CONSIGNE="$PIXEL_TMP/pixel-ecrire-consigne.txt" VOIX_MUET=1 VOIX_CONV="$CONV" \
@@ -53,9 +56,11 @@ etape "Je lis ton écran"
 ADB_REEL=/usr/lib/android-sdk/platform-tools/adb
 lire_ecran() {
   rm -f "${TMP:?}/ui.xml"
-  timeout 15 adb -s "$ADDR" shell uiautomator dump --windows /sdcard/ui-ecrire.xml >/dev/null 2>&1 \
-    || timeout 15 adb -s "$ADDR" shell uiautomator dump /sdcard/ui-ecrire.xml >/dev/null 2>&1
-  timeout 10 adb -s "$ADDR" pull /sdcard/ui-ecrire.xml "$TMP/ui.xml" >/dev/null 2>&1
+  # Dump et lecture en un seul aller-retour ADB (2026-12-02 : le pull separe
+  # coutait 70 a 100 ms de plus a chaque tour).
+  timeout 15 adb -s "$ADDR" exec-out 'f=/sdcard/ui-ecrire.xml; { uiautomator dump --windows $f || uiautomator dump $f; } >/dev/null 2>&1 && cat $f' \
+    > "${TMP:?}/ui.xml" 2>/dev/null
+  grep -q '<hierarchy' "${TMP:?}/ui.xml" 2>/dev/null || rm -f "${TMP:?}/ui.xml"
   [ -s "$TMP/ui.xml" ]
 }
 # Sans ADB (2.61) : l'appli a deja poste l'arbre des vues au relais (Ecran.java).
@@ -152,7 +157,7 @@ echo "ecrire : $(wc -c < "$TMP/ecran.cut") octets d'ecran" >&2
 # Carte d'identite precoce (2.57) : qui est la personne a l'ecran, lu en 1 s,
 # avant le modele. Le panneau bascule dans SA conversation pendant l'attente.
 CIBLE=""
-if [ "$MODE" = repondre ] || [ "$MODE" = resumer ] || [ "$MODE" = seduire ]; then
+if [ "$MODE" = repondre ] || [ "$MODE" = resumer ] || [ "$MODE" = seduire ] || [ "$MODE" = ouverture ]; then
   python3 "$ICI/../personnes.py" carte "$TMP/ecran.cut" "$CONV" > "$TMP/carte.json" 2>/dev/null
   if [ -s "$TMP/carte.json" ]; then
     adb -s "$ADDR" push "$TMP/carte.json" "$TEL/ecrire-carte.json" >/dev/null 2>&1

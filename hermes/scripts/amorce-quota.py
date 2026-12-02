@@ -104,7 +104,7 @@ def fin_fenetre_codex():
 def ping_codex():
     try:
         codex_prompt("ok", caller="systemd:amorce-quota.service",
-                     role="quotidien_hermes", timeout=240, ephemeral=False)
+                     role="auxiliaire_leger", timeout=240, ephemeral=False)
         return 0
     except Exception as e:
         note(f"codex: ping échoué ({type(e).__name__})")

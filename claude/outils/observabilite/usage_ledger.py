@@ -113,7 +113,7 @@ def main():
     out=report(Path(a.db),a.day)
     if a.json:print(json.dumps(out,ensure_ascii=False,indent=2))
     else:
-        print(f"Registre {a.day} — Claude {out['coverage']['claude_native_events']}; Hermès cumuls {out['coverage']['hermes_cumulative_rows']}; proxy vues {out['coverage']['proxy_views']}; quotas % non observé")
+        print(f"Registre {a.day} - Claude {out['coverage']['claude_native_events']}; Hermès cumuls {out['coverage']['hermes_cumulative_rows']}; proxy vues {out['coverage']['proxy_views']}; quotas % non observé")
         print('Total global indisponible: chevauchement' if out['overlap_uncertain'] else 'Sources présentées séparément; aucune addition globale.')
         for g in out['groups'][:25]:print(f"{g['source']} | {g['model']} | session={g['session']} parent={g['parent_session']} topic={g['topic']} appelant={g['caller']} | in={g['input_tokens']} out={g['output_tokens']} cache_lu={g['cache_read_tokens']} cache_ecrit={g['cache_write_tokens']} estimé={g['estimated_cost_usd']} réel={g['actual_cost_usd']} coûts={g['cost_statuses']}/{g['cost_sources']} [{g['kind']}]")
 if __name__=='__main__':main()

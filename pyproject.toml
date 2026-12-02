@@ -8,7 +8,7 @@ dependencies = []
 line-length = 100
 # claude, hermes, pixelgarde : contenu importe tel quel depuis l'installation d'origine, pas le code du kit
 # install/skills : skills tiers importees telles quelles (ex. auto-jailbreak sur PyRIT)
-exclude = ["archive", ".venv", "claude", "hermes", "pixelgarde", "proxy", "install/skills"]  # proxy : sous-module, son propre controle
+exclude = ["archive", ".venv", "claude", "hermes", "pixelgarde", "proxy", "install/skills", "proxy-worktrees"]  # proxy : sous-module, son propre controle
 
 [tool.ruff.lint]
 # Le réglage importe moins que l'obligation d'écrire POURQUOI.

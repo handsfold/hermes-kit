@@ -49,7 +49,7 @@ Mesure du 2026-08-31 : 64 tours coupes en 7 jours par ce geste. Le gateway met
 60 a 90 s a s'arreter, il attend le `claude` qui redige, et finit au SIGKILL :
 la reponse en cours est perdue, et celles des autres topics avec elle.
 
-Le geste correct, la commande unique (01/12) : proxy puis gateway, sans attente.
+Le geste correct, la commande unique (USER, 01/12) : proxy puis gateway, sans attente.
 Les tours et sous-taches survivent et reprennent seuls :
 
   ~/.local/bin/relance-tout          (gateway seul : ~/.local/bin/hermes-relance)

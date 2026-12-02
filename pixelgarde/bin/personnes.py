@@ -173,9 +173,22 @@ def lire_ecran(chemin_ecran):
     return appli, " | ".join(entete), msgs
 
 
+# Titres d'ecran qui ne sont pas un nom (2026-12-02) : deux personnes
+# differentes donnaient le meme dossier « discussions » ou « tinder ».
+TITRES_APPLI = {norm(x) for x in list(APPLIS.values()) + [
+    "Messages", "Message", "Discussions", "Discussion", "Chats", "Chat", "Conversations",
+    "Inbox", "Boite de reception", "Matchs", "Matches", "Contacts", "Direct", "Nouveau message"]}
+
+
 def nom_contact(entete):
-    """Le nom du contact = premiere ligne de l'en-tete de l'ecran (2.54)."""
-    return (entete or "").split(" | ")[0].strip()
+    """Le nom du contact = premiere ligne de l'en-tete de l'ecran (2.54).
+
+    Vide si c'est un titre d'appli ou un nom tronque (« Marie-Ch… ») : deux
+    personnes y tombaient sur le meme dossier (2026-12-02)."""
+    t = (entete or "").split(" | ")[0].strip()
+    if norm(t) in TITRES_APPLI or t.endswith("…") or t.endswith("..."):
+        return ""
+    return t
 
 
 def texte_ecran(chemin_ecran):
@@ -217,17 +230,27 @@ def style_de_vj(personnes):
             ).format(len(textes), med, avec_emoji, top, point_fin, maj, ex)
 
 
-def identifier(personnes, appli, entete, msgs):
+def identifier(personnes, appli, entete, msgs, par_messages=None):
     """(dossier, preuve) : le titre IDENTIQUE d'abord, puis les messages deja vus.
 
     Le titre seul se trompe quand l'appli ecrit un libelle a sa place ; les
     messages, eux, sont propres a une conversation. 2 messages communs (ou 1
-    message long) sur le MEME reseau suffisent (2026-10-23)."""
+    message long) sur le MEME reseau suffisent (2026-10-23).
+
+    2026-12-02 : seuls les messages de l'AUTRE comptent (USER envoie la meme
+    accroche a plusieurs matchs), et un nom lisible en en-tete qui n'est pas
+    connu = nouvelle personne, jamais l'ancienne par ses messages."""
     p = trouver(personnes, appli, entete)
     if p:
         return p, "titre"
+    if par_messages is None:
+        par_messages = not norm(nom_contact(entete))
+    if not par_messages:
+        return None, ""
     vus = {}
     for c, t in msgs:
+        if c != "G":
+            continue
         n = norm(t)
         if len(n) >= 8:
             vus[n] = len(n)
@@ -235,7 +258,8 @@ def identifier(personnes, appli, entete, msgs):
         return None, ""
     meilleur, score = None, 0
     for x in personnes:
-        connus = {norm(m.get("t", "")) for m in x.get("messages", []) if m.get("app") == appli}
+        connus = {norm(m.get("t", "")) for m in x.get("messages", [])
+                  if m.get("app") == appli and m.get("c") == "G"}
         communs = [n for n in vus if n in connus]
         if not communs:
             continue
@@ -375,7 +399,7 @@ def fiche_courte(p):
         p["id"], p.get("nom", "?"), apps or "?", (p.get("resume") or "pas de resume")[:140])
 
 
-def dossier(p):
+def dossier(p, a_l_ecran=()):
     L = ["DOSSIER de {} (id={}) :".format(p.get("nom", "?"), p["id"])]
     apps = ", ".join("{} ({})".format(c.get("appli", "?"), c.get("nom", "?")) for c in p.get("comptes", []))
     L.append("Reseaux ou ils se parlent : " + (apps or "?"))
@@ -385,7 +409,8 @@ def dossier(p):
         L.append("Resume : " + p["resume"])
     for f in p.get("faits", [])[-12:]:
         L.append("Fait connu : " + f)
-    msgs = p.get("messages", [])[-40:]
+    # Les messages deja a l'ecran partent dans le bloc <ecran> : pas deux fois.
+    msgs = [m for m in p.get("messages", [])[-40:] if m["t"] not in a_l_ecran]
     if msgs:
         L.append("Echange complet depuis le debut (les plus anciens en haut ; USER = toi, Elle = l'autre) :")
         for m in msgs:
@@ -414,7 +439,7 @@ def contexte(chemin_ecran):
         sortie.append("Aucune personne connue pour l'instant : cette conversation sera la premiere.")
     if p:
         sortie.append("\nCette conversation correspond au dossier suivant. Reprends le fil, ne repars JAMAIS de zero :")
-        sortie.append(dossier(p))
+        sortie.append(dossier(p, {t for _, t in msgs}))
     else:
         cand = liens(perso, appli, tete, msgs)
         fortes = [c for c in cand if c[1] == "forte"]
@@ -518,7 +543,8 @@ def maj(chemin_ecran, chemin_rep, chemin_pers, consigne=""):
         tete = nom
     if not tete:
         return  # rien d'identifiable : on ne cree pas un dossier anonyme
-    p, preuve = identifier(perso, appli, tete, msgs)
+    # Le nom du modele sert a nommer, pas a sauter la preuve par les messages.
+    p, preuve = identifier(perso, appli, tete, msgs, par_messages=not nom_contact(entete))
     if p and preuve == "messages":
         sys.stderr.write("reconnu par ses messages : {}\n".format(p["id"]))
     lie = str(info.get("meme_que") or "").strip()
@@ -610,11 +636,19 @@ def carte_tot(chemin_ecran, conv):
     """Carte d'identite en 2 s, avant tout appel au modele (2026-10-23).
 
     Le panneau la lit pendant l'attente et bascule dans la conversation de cette
-    personne. Sortie : une ligne JSON, ou rien si l'ecran n'est pas une messagerie."""
+    personne. Sortie : une ligne JSON. Personne non reconnue (ecran vide, hors
+    messagerie, nom absent) : carte sans pid avec « inconnu » (2026-12-02), pour
+    que le panneau ne range pas la reponse en silence chez la personne d'avant."""
     perso = toutes()
     appli, entete, msgs = lire_ecran(chemin_ecran)
+
+    def inconnu(raison):
+        return json.dumps({"conv": conv, "pid": "", "nom": "", "reseau": appli, "pseudo": "",
+                           "autres": [], "cible": "", "inconnu": raison}, ensure_ascii=False)
+    if not msgs and not entete:
+        return inconnu("écran vide")
     if appli not in APPLIS.values():
-        return ""
+        return inconnu("pas une messagerie")
     tete = nom_contact(entete)
     p, preuve = identifier(perso, appli, tete, msgs)
     if p:
@@ -625,7 +659,7 @@ def carte_tot(chemin_ecran, conv):
                            "pseudo": compte.get("nom", "") or tete, "autres": autres,
                            "cible": convs[-1] if convs else "", "preuve": preuve}, ensure_ascii=False)
     if not tete:
-        return ""
+        return inconnu("nom absent")
     # Personne neuve : on pose tout de suite son dossier (2.58). Le panneau recoit
     # un pid des la carte precoce ; sans lui, la conversation restait sans
     # identite et la personne suivante s'y collait.

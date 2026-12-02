@@ -299,7 +299,11 @@ class Gestion(BaseHTTPRequestHandler):
         except ValueError:
             return self.repondre(400)
         if u.path == "/appui":
-            ligne = " ".join(str(d.get("ligne", "")).split())[:200]
+            # 2200 et non 200 : le texte est en hexadecimal (2 caracteres par
+            # octet), donc un message de 100 caracteres en fait 200 et plus.
+            # Coupe a 200, la ligne finissait sur un demi-octet et le garde
+            # repondait « texte illisible » (USER, 2026-12-02).
+            ligne = " ".join(str(d.get("ligne", "")).split())[:2200]
             # Meme format que cmd.txt : "<millisecondes> <id>".
             if not re.match(r"^[0-9]{10,16} \S", ligne):
                 return self.repondre(400)
