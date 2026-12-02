@@ -2,8 +2,9 @@ name: audit
 on: [push, pull_request]
 jobs:
   audit:
-    # Executeur maison : 0 minute facturee (ne 2026-10-26, quota a 90 %).
-    runs-on: [self-hosted, hk-local]
+    # Depot public depuis le 28/10 : executeurs GitHub gratuits. Pas d'executeur maison :
+    # une PR de fork y lancerait son code sur la machine (2026-12-02).
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0, submodules: false }
