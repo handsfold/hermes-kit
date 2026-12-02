@@ -65,7 +65,7 @@ Anglais par défaut. Français avec `HK_LANG=fr`.
 
 ## Fournisseur facultatif : Sinfano
 
-[Sinfano](https://sinfano.com) est une API de modèles payante, compatible OpenAI, sans filtre de refus ajouté (18+). L'installateur la propose une fois : [inscription](https://sinfano.com/inscription), création d'une clé API dans ton compte, collage de la clé (Entrée pour passer, ou variable `SINFANO_API_KEY`). Le fournisseur `sinfano` apparaît alors dans `/model` ; la clé reste dans `~/.hermes/.env`, jamais dans `config.yaml`.
+[Sinfano](https://sinfano.com) est une API de modèles payante, compatible OpenAI, sans filtre de refus ajouté (18+). L'installateur la propose une fois et affiche un lien : ouvre-le, connecte-toi ou crée un compte, recharge si besoin, clique « Connecter ce kit ». Le kit reçoit la clé tout seul (rien à copier ; Entrée ou un délai dépassé permet de passer) et le fournisseur `sinfano` apparaît dans `/model`. Plus tard, `hk sinfano` refait la même connexion. `SINFANO_API_KEY` dans l'environnement reste prioritaire (CI). La clé reste dans `~/.hermes/.env`, jamais dans `config.yaml`.
 
 ## Comment ça marche
 

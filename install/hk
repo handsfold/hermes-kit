@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # hk: drive the hermes-kit installation (proxy + Hermes gateway).
-# Usage: hk status|start|stop|restart|logs|update|doctor|reparer|telemetrie [on|off|voir]|coauteur [on|off|voir]|audit|annuler
+# Usage: hk status|start|stop|restart|logs|update|doctor|reparer|telemetrie [on|off|voir]|coauteur [on|off|voir]|audit|annuler|sinfano
 set -uo pipefail
 
 ETAT_DIR="$HOME/.config/hermes-kit"
@@ -211,11 +211,11 @@ case "${1:-status}" in
     [ -f "$outil" ] || { echo "hk-audit.py not found (update the kit: hk update)"; exit 1; }
     shift; exec python3 "$outil" "$@" ;;
   annuler) exec "$0" audit --annuler ;;
-  verifier|banc)
+  verifier|banc|sinfano)
     # The kit clone first, then next to this script (hk run from the repo).
     outil="$HK_HOME/install/hk-$1.py"
     [ -f "$outil" ] || outil="$(dirname "$(readlink -f "$0")")/hk-$1.py"
     [ -f "$outil" ] || { echo "hk-$1.py not found (update the kit: hk update)"; exit 1; }
     shift; exec python3 "$outil" "$@" ;;
-  *) echo "usage: hk status|start|stop|restart|logs|update|doctor|reparer|telemetrie [on|off|voir]|coauteur [on|off|voir]|verifier <skill>|banc <skill>|audit [--avant|--migrer|--json]|annuler"; exit 2 ;;
+  *) echo "usage: hk status|start|stop|restart|logs|update|doctor|reparer|telemetrie [on|off|voir]|coauteur [on|off|voir]|verifier <skill>|banc <skill>|audit [--avant|--migrer|--json]|annuler|sinfano"; exit 2 ;;
 esac

@@ -21,6 +21,7 @@ if [ -n "${SINFANO_API_KEY:-}" ]; then
 else
   [ "$decl" = False ] && [ "$cle" = 0 ]; verdict $? "Sinfano : sans cle, rien declare"
 fi
+"$PY" -m py_compile "$(cat "$HOME/.config/hermes-kit/home" 2>/dev/null || echo "$HOME/.hermes-kit")/install/hk-sinfano.py"; verdict $? "hk sinfano : script present et valide"
 command -v hermes-relance >/dev/null; verdict $? "hermes-relance installe (relance sans perte)"
 if [ "${HK_PATCHES:-0}" = 1 ]; then
   HA="$HERMES_HOME/hermes-agent"

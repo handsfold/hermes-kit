@@ -65,7 +65,7 @@ English by default. French with `HK_LANG=fr`.
 
 ## Optional provider: Sinfano
 
-[Sinfano](https://sinfano.com) is a paid, OpenAI-compatible model API with no added refusal filter (18+). The installer offers it once: [sign up](https://sinfano.com/inscription), create an API key in your account, paste it (Enter to skip, or set `SINFANO_API_KEY`). The `sinfano` provider then appears in `/model`; the key is stored in `~/.hermes/.env`, never in `config.yaml`.
+[Sinfano](https://sinfano.com) is a paid, OpenAI-compatible model API with no added refusal filter (18+). The installer offers it once and prints a link: open it, log in or sign up, top up if needed, click "Connect this kit". The kit receives the key by itself (no copy-paste; Enter or a timeout skips), and the `sinfano` provider appears in `/model`. Later, run `hk sinfano` for the same login. `SINFANO_API_KEY` in the environment still wins (CI). The key is stored in `~/.hermes/.env`, never in `config.yaml`.
 
 ## How it works
 

@@ -536,14 +536,14 @@ fi
 ok "auto-jailbreak skill: $([ "$HK_AUTOJB" = oui ] && echo yes || echo no)"
 
 # ------------------------------------- 7 ter. Sinfano (optional, uncensored model)
-# Empty answer = skip. Without a terminal: SINFANO_API_KEY from the environment, else skipped.
+# SINFANO_API_KEY from the environment wins (CI). Otherwise, with a terminal: device login
+# (link + code, no key to paste); Enter or a timeout skips. Without a terminal: skipped.
 if [ -z "${SINFANO_API_KEY:-}" ] && [ -n "$TTY" ]; then
   {
     echo
     echo "Optional: Sinfano (https://sinfano.com) is a paid AI model service with no added refusal filter (18+)."
-    echo "  Sign up: https://sinfano.com/inscription   then create an API key in your account."
   } > "$TTY"
-  demander_facultatif SINFANO_API_KEY "Sinfano API key (Enter to skip)"
+  SINFANO_API_KEY=$(HK_HOME="$HK_HOME" HK_LANG="${HK_LANG:-en}" python3 "$HK_HOME/install/hk-sinfano.py" --stdout 2> "$TTY") || SINFANO_API_KEY=""
 fi
 case "${SINFANO_API_KEY:-}" in *[!A-Za-z0-9_.-]*) avert "Sinfano key ignored (unexpected characters)"; SINFANO_API_KEY="" ;; esac
 export SINFANO_API_KEY="${SINFANO_API_KEY:-}"
