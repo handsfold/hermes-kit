@@ -604,7 +604,9 @@ fi
 # --------------------------------------------------------------- 10. proxy
 etape proxy
 dire "proxy dependencies"
-(cd "$HK_HOME/proxy" && npm ci --omit=dev --no-audit --no-fund >>"$JOURNAL" 2>&1) || fatal "proxy npm ci failed"
+# Proxy sous pnpm depuis le 30/11 (pnpm-lock.yaml, plus de package-lock.json).
+if a pnpm; then PNPM=(pnpm); else PNPM=(npx --yes pnpm@10); fi
+(cd "$HK_HOME/proxy" && "${PNPM[@]}" install --frozen-lockfile --prod >>"$JOURNAL" 2>&1) || fatal "proxy pnpm install failed"
 ok "proxy ready"
 etape_ok
 
