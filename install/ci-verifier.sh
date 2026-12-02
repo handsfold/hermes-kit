@@ -28,7 +28,7 @@ sed -n '/--- i18n begin/,/--- i18n end/p' "$KIT/install/install.sh" > "${TMPDIR:
 [ "$(HK_LANG=fr bash -c '. "$1"; tt "Telegram setup"' _ "${TMPDIR:-/tmp}/hk-i18n.sh")" = "Configuration de Telegram" ]; verdict $? "HK_LANG=fr : messages en francais"
 th=$(HK_LANG=th bash -c '. "$1"; tt "Telegram setup"' _ "${TMPDIR:-/tmp}/hk-i18n.sh"); [ -n "$th" ] && [ "$th" != "Telegram setup" ]; verdict $? "HK_LANG=th : messages en thai"
 [ "$(HK_LANG=th bash -c '. "$1"; tt "no such text"' _ "${TMPDIR:-/tmp}/hk-i18n.sh")" = "no such text" ]; verdict $? "chaine non traduite : repli anglais"
-[ "$(LANG=th_TH.UTF-8 bash -c '. "$1"; langue_systeme' _ "${TMPDIR:-/tmp}/hk-i18n.sh")" = th ] && [ "$(LANG=C bash -c '. "$1"; langue_systeme' _ "${TMPDIR:-/tmp}/hk-i18n.sh")" = en ]; verdict $? "langue du systeme detectee (th, repli en)"
+[ "$(LC_ALL= LC_MESSAGES= LANG=th_TH.UTF-8 bash -c '. "$1"; langue_systeme' _ "${TMPDIR:-/tmp}/hk-i18n.sh")" = th ] && [ "$(LC_ALL= LC_MESSAGES= LANG=C bash -c '. "$1"; langue_systeme' _ "${TMPDIR:-/tmp}/hk-i18n.sh")" = en ]; verdict $? "langue du systeme detectee (th, repli en)"
 [ "$(HK_LANG=fr SINFANO_URL=http://127.0.0.1:9 "$PY" "$KIT/install/hk-sinfano.py" 2>&1)" = "Sinfano injoignable" ]; verdict $? "HK_LANG=fr : hk sinfano en francais"
 command -v hermes-relance >/dev/null; verdict $? "hermes-relance installe (relance sans perte)"
 if [ "${HK_PATCHES:-0}" = 1 ]; then
