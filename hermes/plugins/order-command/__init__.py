@@ -1,7 +1,7 @@
 """Plugin Telegram: commande /order pour changer l'ordre des providers.
 
 Usage dans Telegram:
-    /order freellmapi routeur [prive] routeur-duel
+    /order freellmapi routeur tiers routeur-duel
     /order  (sans argument -> affiche l'ordre actuel)
 
 Le plugin ecrit dans ~/.hermes/config.yaml, section model_catalog.ordre.
@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 CONFIG = os.path.expanduser("~/.hermes/config.yaml")
 
-VALID_PROVIDERS = {"freellmapi", "routeur", "[prive]", "routeur-duel", "openai-codex", "[prive]", "openrouter"}
+VALID_PROVIDERS = {"freellmapi", "routeur", "tiers", "routeur-duel", "openai-codex", "openrouter"}
 
 def get_current_order() -> List[str]:
     with open(CONFIG, "r") as f:

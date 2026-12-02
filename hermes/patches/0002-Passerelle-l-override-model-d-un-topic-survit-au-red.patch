@@ -96,7 +96,7 @@ index 2225f4a166f..88c2f3ac381 100644
              return
 +        # L'override /model du topic survit a la frontiere de conversation.
 +        # Choix local : /new, /resume et l'auto-reset ne vident que le contexte.
-+        # Le modele choisi pour le topic (par exemple pyrit) reste en place,
++        # Le modele choisi pour le topic (par exemple duel) reste en place,
 +        # sinon chaque reset le ramenait au modele par defaut et il fallait
 +        # retaper /model. L'override /reasoning, lui, est bien efface.
 +        try:
@@ -146,7 +146,7 @@ index 40c2903bd84..d6b03f6cae6 100644
 +"""Tests that /new (and its /reset alias) clears session-scoped overrides.
 +
 +Exception locale : l'override /model du topic SURVIT a /new. Le reset ne vide
-+que le contexte de la conversation ; le modele choisi (par exemple pyrit) reste
++que le contexte de la conversation ; le modele choisi (par exemple duel) reste
 +en place, sinon il fallait retaper /model apres chaque reset.
 +Voir _clear_conversation_scope dans gateway/run_agent_cache.py.
 +"""

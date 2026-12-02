@@ -68,11 +68,11 @@ index c9da15914fe..101a4d7c5e5 100644
 -    # Providers dont l'override de topic est voulu a part (duels de modeles) : jamais balayes.
 -    _PROVIDERS_EPARGNES_TOUS_TOPICS = ("routeur-duel",)
 +    # Choix locaux a conserver lors d'une application globale.
-+    _PROVIDERS_EPARGNES_TOUS_TOPICS = ("routeur-duel", "[prive]")
++    _PROVIDERS_EPARGNES_TOUS_TOPICS = ("routeur-duel", "tiers")
  
      async def _retirer_overrides_tous_topics(self) -> tuple[int, int]:
 -        """Retire l'override de modele de toutes les sessions, sauf les duels (routeur-duel).
-+        """Retire les overrides sauf les choix locaux [prive] et PyRIT.
++        """Retire les overrides sauf les choix locaux Tiers et duel.
  
          Memoire, store et miroir disque (sauvegarde `.bak-tous-topics` avant ecriture).
          Retourne ``(retires, epargnes)`` ; leve si le store refuse un retrait.
@@ -113,7 +113,7 @@ index c9da15914fe..101a4d7c5e5 100644
          texte = f"Applique a {n} topic{'s' if n > 1 else ''} : {result.new_model}."
          if epargnes:
 -            texte += f" {epargnes} topic{'s' if epargnes > 1 else ''} de duel (routeur-duel) conserve{'s' if epargnes > 1 else ''}."
-+            texte += f" {epargnes} topic{'s' if epargnes > 1 else ''} protégé{'s' if epargnes > 1 else ''} ([prive] ou PyRIT)."
++            texte += f" {epargnes} topic{'s' if epargnes > 1 else ''} protégé{'s' if epargnes > 1 else ''} (Tiers ou duel)."
          return texte
  
      def _channel_override_for(self, source):
@@ -140,7 +140,7 @@ index 055294bc989..e69c64ac695 100644
      "minimax":  ("MiniMax",         "Global, OAuth Coding Plan & China endpoints",     ["minimax", "minimax-oauth", "minimax-cn"]),
      "xai":      ("xAI Grok",        "Direct API or SuperGrok / Premium+ OAuth",        ["xai", "xai-oauth"]),
 -    "google":   ("Google Gemini",   "Google AI Studio (API key)",                     ["gemini"]),
-+    "autre":    ("Autre",           "Z.AI / GLM, Google Gemini, PyRIT",                ["zai", "gemini", "custom:routeur-duel", "routeur-duel"]),
++    "autre":    ("Autre",           "Z.AI / GLM, Google Gemini, duel",                ["zai", "gemini", "custom:routeur-duel", "routeur-duel"]),
      "openai":   ("OpenAI",          "ChatGPT/Codex subscription or direct OpenAI API", ["openai-codex", "openai-api"]),
      "qwen":     ("Qwen",            "Qwen Cloud / DashScope, Coding Plan, Token Plan & Qwen CLI OAuth", ["alibaba", "alibaba-cn", "alibaba-coding-plan", "alibaba-coding-plan-cn", "alibaba-token-plan", "alibaba-token-plan-cn", "qwen-oauth"]),
      "opencode": ("OpenCode",        "Zen pay-as-you-go or Go subscription", ["opencode-zen", "opencode-go"]),
@@ -248,7 +248,7 @@ index bf05da0f9f5..b46f1a6f779 100644
 +        env_name = {
 +            "openrouter": "OPENROUTER_API_KEY",
 +            "teamorouter": "TEAMOROUTER_API_KEY",
-+            "[prive]": "[prive]_API_KEY",
++            "tiers": "TIERS_API_KEY",
 +        }.get(slug)
          key = _os.environ.get(env_name, "") if env_name else ""
          if not key:
@@ -258,7 +258,7 @@ index bf05da0f9f5..b46f1a6f779 100644
 +        url = {
 +            "openrouter": "https://openrouter.ai/api/v1/credits",
 +            "teamorouter": "https://teamorouter.com/v1/billing/balance",
-+            "[prive]": "https://api.[prive].com/v1/credits",
++            "tiers": "https://api.tiers.invalid/v1/credits",
 +        }[slug]
          try:
 -            req = _urlrequest.Request(url, headers={"Authorization": f"Bearer {key}", "Accept": "application/json"})
@@ -270,7 +270,7 @@ index bf05da0f9f5..b46f1a6f779 100644
 +            if slug == "openrouter":
                  credit = data.get("data", {})
                  value = float(credit.get("total_credits", 0)) - float(credit.get("total_usage", 0))
-+            elif slug == "[prive]":
++            elif slug == "tiers":
 +                value = float(data["available"] if data.get("available") is not None else data["balance"])
              else:
                  value = float(data["balance"]["value"])
@@ -284,7 +284,7 @@ index bf05da0f9f5..b46f1a6f779 100644
 -        balance = TelegramAdapter._provider_balance(slug) if slug in {"openrouter", "teamorouter"} else ""
 -        label = f"{p['name']} ({count}){balance}"
 +        base_slug = slug.removeprefix("custom:")
-+        balance = TelegramAdapter._provider_balance(slug) if base_slug in {"openrouter", "teamorouter", "[prive]"} else ""
++        balance = TelegramAdapter._provider_balance(slug) if base_slug in {"openrouter", "teamorouter", "tiers"} else ""
 +        label = f"{p['name']}{balance}"
          if p.get("is_current"):
              label = f"✓ {label}"
@@ -519,7 +519,7 @@ index eb25dcff393..85251070454 100644
 +        lambda slug: {
 +            "openrouter": " · $12.34",
 +            "custom:teamorouter": " · $4.87",
-+            "custom:[prive]": " · $1.16",
++            "custom:tiers": " · $1.16",
 +        }.get(slug, "")))
      seen = []
      monkeypatch.setattr("plugins.platforms.telegram.adapter.InlineKeyboardButton",
@@ -528,7 +528,7 @@ index eb25dcff393..85251070454 100644
 -    TelegramAdapter._provider_button({"slug": "teamorouter", "name": "TeamoRouter", "total_models": 7})
 -    TelegramAdapter._provider_button({"slug": "openai-codex", "name": "Codex", "total_models": 2})
 +    TelegramAdapter._provider_button({"slug": "custom:teamorouter", "name": "TeamRouter", "total_models": 7})
-+    TelegramAdapter._provider_button({"slug": "custom:[prive]", "name": "[prive]", "total_models": 3})
++    TelegramAdapter._provider_button({"slug": "custom:tiers", "name": "Tiers", "total_models": 3})
 +    TelegramAdapter._provider_button({"slug": "openai-codex", "name": "ChatGPT (20 $/m)", "total_models": 2})
      assert seen == [
 -        ("OpenRouter (5) · $12.34", "mp:openrouter"),
@@ -536,7 +536,7 @@ index eb25dcff393..85251070454 100644
 -        ("Codex (2)", "mp:openai-codex"),
 +        ("OpenRouter · $12.34", "mp:openrouter"),
 +        ("TeamRouter · $4.87", "mp:custom:teamorouter"),
-+        ("[prive] · $1.16", "mp:custom:[prive]"),
++        ("Tiers · $1.16", "mp:custom:tiers"),
 +        ("ChatGPT (20 $/m)", "mp:openai-codex"),
      ]
  

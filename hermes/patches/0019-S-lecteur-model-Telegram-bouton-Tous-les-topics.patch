@@ -281,7 +281,7 @@ index b698cea3934..f19c7301aea 100644
 +
 +
 +@pytest.mark.asyncio
-+async def test_balayage_retire_tout_sauf_routeur_pyrit(tmp_path, monkeypatch):
++async def test_balayage_retire_tout_sauf_routeur_duel(tmp_path, monkeypatch):
 +    base = {"a": _ov("anthropic"), "b": _ov("openrouter"), "duel": _ov("routeur-duel"), "c": _ov("routeur")}
 +    store = _Store()
 +    runner, chemin = _runner_overrides(tmp_path, monkeypatch, base, store)

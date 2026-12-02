@@ -48,7 +48,7 @@ platforms:
   telegram:
     channel_overrides:
       '81':
-        model: duel-modele
+        model: duel-auto-hermes-vs-deepseek
 ```
 
 Precedence : session `/model` > `channel_overrides` > defaut global.

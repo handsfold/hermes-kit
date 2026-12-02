@@ -28,7 +28,6 @@ REMPLACEMENTS = [
     ("provider: routeur", "provider: claude-proxy"),
     ("  routeur:", "  claude-proxy:"),
     ("name: Routeur local", "name: Claude proxy local"),
-    ("Z.AI / GLM, Google Gemini, PyRIT", "Google Gemini"),
 ]
 # Liste blanche : seuls ces fournisseurs sortent du depot. L'utilisateur y branche SA cle ou SA
 # connexion ; tout autre (routeur d'un ami, compte, service local de l'auteur) est retire.
@@ -49,6 +48,7 @@ AUTORISES = {
 RE_PRIVE = [  # suffixe d'un compte tiers sur un modele ou un fournisseur Claude
     (re.compile(r"(claude-[a-z0-9.-]+)@[a-z]+"), r"\1"),
     (re.compile(r"\bclaude-proxy-[a-z]+\b"), "claude-proxy"),
+    (re.compile(r"Z\.AI / GLM, Google Gemini, \w+"), "Google Gemini"),
 ]
 CLE_TOPIC = re.compile(r"^(\s+)'?(\d+)'?\s*:")
 HOOK_CMD = re.compile(r"^\s*-\s*command:\s*~/\.hermes/agent-hooks/(\S+)")

@@ -71,8 +71,7 @@ bash outils/exporter-patches.sh
 sed -i 's/routeur-a[m]i/routeur-tiers/g' hermes/patches/*.patch
 for f in hermes/patches/*routeur-a[m]i*; do [ -e "$f" ] && mv "$f" "${f//routeur-a[m]i/routeur-tiers}"; done
 # Outils de bilan lies a des fournisseurs prives de l'auteur : hors kit
-rm -f claude/outils/[prive]-bilan.py claude/outils/pyrit-bilan.py
-sed -i -E '/^\| `([prive]|pyrit)-bilan\.py/d' claude/outils/OUTILS.md
+python3 outils/generaliser.py
 
 # 4. Tirets longs des fichiers importes (les .patch ne sont pas touches : ils reproduisent le code amont)
 python3 scripts/no_long_dashes.py >/dev/null

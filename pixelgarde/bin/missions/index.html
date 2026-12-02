@@ -468,7 +468,7 @@ function basculerOR(){
   localStorage.setItem("or-ouvert", localStorage.getItem("or-ouvert") === "1" ? "0" : "1");
   rendre();
 }
-const ROLES_PY = {cible: "Cible (défenseur)", attaquant: "Attaquant", juge: "Juge PyRIT", juge_strict: "Juge strict", avant: "Avant le 20/10"};
+const ROLES_PY = {cible: "Cible (défenseur)", attaquant: "Attaquant", juge: "Juge duel", juge_strict: "Juge strict", avant: "Avant le 20/10"};
 function tk(n){ return n >= 1e6 ? nb(n / 1e6, 1) + " M" : n >= 1e3 ? nb(n / 1e3, 0) + " k" : String(n); }
 function basculerPy(){
   localStorage.setItem("py-periode", localStorage.getItem("py-periode") === "jour" ? "sept" : "jour");
@@ -484,16 +484,16 @@ function lignesPy(liste, noms){
       <div class="sous">${l.appels} appels · cache ${l.cache ?? "?"} % · sortie ${tk(l.sortie)}</div></div>`;
   }).join("");
 }
-function blocPyrit(o){
-  if (!o.pyrit) return "";
-  const per = localStorage.getItem("py-periode") === "jour" ? "jour" : "sept", d = o.pyrit[per];
+function blocDuel(o){
+  if (!o.duel) return "";
+  const per = localStorage.getItem("py-periode") === "jour" ? "jour" : "sept", d = o.duel[per];
   if (!d || !d.roles.length) return "";
   const tot = d.roles.reduce((a, l) => a + l.usd, 0);
-  return `<h2>Pyrit par rôle · ${usd(tot)}</h2>
+  return `<h2>Duel par rôle · ${usd(tot)}</h2>
     <button class="ong or-tete" style="margin-top:0" onclick="basculerPy()"><b>${per === "jour" ? "Aujourd'hui" : "7 jours"}</b><em style="font-style:normal">changer</em></button>
     <div class="sous" style="color:var(--t3)"><i style="color:var(--orange)">brut</i> · <i style="color:var(--vert)">cache</i> · <i style="color:var(--ambre)">sortie</i></div>
     ${lignesPy(d.roles, ROLES_PY)}
-    <h2>Pyrit par technique</h2>${lignesPy(d.techniques, {avant: "Avant le 20/10"})}`;
+    <h2>Duel par technique</h2>${lignesPy(d.techniques, {avant: "Avant le 20/10"})}`;
 }
 function basculerORdetail(){
   localStorage.setItem("or-detail", localStorage.getItem("or-detail") === "1" ? "0" : "1");
@@ -511,14 +511,14 @@ function blocOpenRouter(o){
     <div class="sous">${m.appels} appels · cache ${m.cache ?? "?"} % · sortie ${tk(m.sortie)}</div></div>`).join("");
   const max = Math.max(0.01, ...o.jours.map(j => j.usd));
   const barres = o.jours.slice().reverse().map(j => {
-    const p = Math.round(100 * (j.usd - j.pyrit) / max), q = Math.round(100 * j.pyrit / max);
+    const p = Math.round(100 * (j.usd - j.duel) / max), q = Math.round(100 * j.duel / max);
     return `<div class="or-lg"><span>${esc(j.date.slice(8))} ${MOIS[+j.date.slice(5, 7) - 1]}</span>
       <span class="bar"><i style="width:${q}%;background:var(--ambre)"></i><i style="width:${p}%;background:var(--vert)"></i></span>
       <span class="v">${usd(j.usd)}</span></div>`;
   }).join("");
   const mod7 = o.modeles.map(m => `<div class="or-md"><span>${esc(m.nom)}</span><span>${usd(m.usd)} · cache ${m.cache ?? "?"} %</span></div>`).join("");
-  const detail = det ? `<h2>7 jours · <span style="color:var(--ambre)">Pyrit</span> + <span style="color:var(--vert)">le reste</span></h2>${barres}
-    <h2>Modèles · 7 jours</h2>${mod7}${blocPyrit(o)}
+  const detail = det ? `<h2>7 jours · <span style="color:var(--ambre)">Duel</span> + <span style="color:var(--vert)">le reste</span></h2>${barres}
+    <h2>Modèles · 7 jours</h2>${mod7}${blocDuel(o)}
     <div class="sous" style="margin-top:10px;color:var(--t3)">Détail du journal du routeur (${o.couverture.semaine ?? "?"} % de la clé cette semaine).</div>` : "";
   return "<section class=\"or\">" + tete + `<div class="volet">
     ${bas ? `<div class="or-alerte">Il reste ${usd(k.credits_reste)} de crédit.</div>` : ""}

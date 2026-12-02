@@ -54,7 +54,7 @@ def cx():
 
 
 def thread_de(cible):
-    """67508 (QG cyber) si le rapport vient d'un topic cyber ou d'un topic sous [prive], sinon le QG."""
+    """67508 (QG cyber) si le rapport vient d'un topic cyber ou d'un topic sous tiers, sinon le QG."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from masque_routage import sous_masque, qg_cyber
     if sous_masque(cible):

@@ -21,7 +21,7 @@ Bot de test `Testttttnrbot`, HOME jetable `/var/tmp/hk-test-tg` (conservé), gat
 - **b. Bouton Banc mort** (`hermes/plugins/telegram-menus/menu.py`, vers la ligne 141). Cause : `DOSSIER_BANC` n'existe pas dans une installation du kit. Correctif appliqué : bouton ajouté seulement si `fichier_questions.py` existe. Sans commit.
 - **c. /mwbot absent du kit** : l'ordre demandé "menu, supp, mwbot" n'est pas atteignable tel quel. À trancher par le propriétaire du kit.
 - **d. Erreur /mwbot en anglais** malgré HK_LANG=fr (message du coeur Hermes, hors plugin).
-- **e. Libellés FR sans accents** ("Reglages", "Outils et skills") et bouton "PyRIT" possiblement propre à l'auteur.
+- **e. Libellés FR sans accents** ("Reglages", "Outils et skills") et bouton de modèles de duel, retiré du kit.
 - **f. Bouton "Desactiver" du mode objectif** non retrouvé par mon libellé : mode resté actif dans le HOME jetable.
 
 Rien n'a été appliqué à `~/.hermes/plugins`.

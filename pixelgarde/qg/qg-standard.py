@@ -554,7 +554,7 @@ def appeler_direct(route, systeme, phrase):
     corps = {"model": route["model"], "max_tokens": 900,
              "messages": [{"role": "system", "content": systeme},
                           {"role": "user", "content": phrase}]}
-    if route.get("provider") == "[prive]":
+    if route.get("provider") == "tiers":
         corps["reasoning_effort"] = "low"
     dernier = None
     txt = ""
@@ -595,14 +595,14 @@ def appeler_direct(route, systeme, phrase):
     raise RuntimeError("direct en echec : {}".format(dernier))
 
 
-SECOURS = {"[prive]-glm": "deepseek-v4.1-flash-abliterated-fast",
-           "deepseek-v4.1-flash-abliterated-fast": "[prive]-glm"}
+SECOURS = {"tiers-glm": "deepseek-v4.1-flash-abliterated-fast",
+           "deepseek-v4.1-flash-abliterated-fast": "tiers-glm"}
 # Modele du routeur local 8010, autre fournisseur : mesure a 0,9-1,4 s.
 LUNA = "gpt-6-luna-notools"
 
 
 def appeler_rapide(modele, systeme, phrase):
-    """Ecrit : l'API [prive] en direct, sans le routeur (mesure 2026-12-02).
+    """Ecrit : l'API tiers en direct, sans le routeur (mesure 2026-12-02).
 
     Le routeur 8010 ajoutait 6 a 10 s et rendait parfois son propre texte
     « (le backend n'a rien renvoye) » a la place de la reponse. Ici le pool de
@@ -612,24 +612,24 @@ def appeler_rapide(modele, systeme, phrase):
     nom = modele[:-len("-notools")] if modele.endswith("-notools") else modele
     # Les noms du routeur ne sont pas ceux de l'API : sans cette table, l'appel
     # direct rendait 404 et retombait sur le routeur lent (mesure 2026-12-02).
-    nom = {"[prive]-glm": "glm-5.3-flash-abliterated",
-           "[prive]-minimax": "minimax-m3.1-flash",
-           "[prive]-deepseek": "deepseek-v4.1-flash-abliterated"}.get(nom, nom)
-    route = {"provider": "[prive]", "base_url": "https://api.[prive].com/v1",
-             "model": nom, "cles": cles_[prive](),
+    nom = {"tiers-glm": "glm-5.3-flash-abliterated",
+           "tiers-minimax": "minimax-m3.1-flash",
+           "tiers-deepseek": "deepseek-v4.1-flash-abliterated"}.get(nom, nom)
+    route = {"provider": "tiers", "base_url": "https://api.tiers.invalid/v1",
+             "model": nom, "cles": cles_tiers(),
              # 12 s : glm repond en 5-9 s ; un appel bloque coutait 25 s x 2 essais
              # (56 s mesures le 2026-12-02 17:49), il est relance apres 12 s.
              "timeout": 12}
     if not route["cles"]:
-        raise RuntimeError("aucune cle [prive] dans auth.json")
+        raise RuntimeError("aucune cle tiers dans auth.json")
     return appeler_direct(route, systeme, phrase)
 
 
-def cles_[prive]():
-    """Les cles du pool [prive], la derniere qui a repondu en tete."""
+def cles_tiers():
+    """Les cles du pool tiers, la derniere qui a repondu en tete."""
     try:
         A = json.load(open("$HOME/.hermes/auth.json"))
-        cl = A["credential_pool"]["custom:[prive]"]
+        cl = A["credential_pool"]["custom:tiers"]
         cl = sorted(cl, key=lambda e: e.get("priority", 9))
         return [e["access_token"] for e in cl if e.get("access_token")]
     except Exception:
@@ -1192,14 +1192,14 @@ def tour(phrase):
     brut = None
     for essai in (1, 2, 3):
         try:
-            # 2026-12-02 : sur le mode ecrit, l'API [prive] est jointe en
+            # 2026-12-02 : sur le mode ecrit, l'API tiers est jointe en
             # direct au lieu du routeur. Mesure sur le meme prompt : 4 a 6 s
             # contre 10 a 16 s, et le routeur rendait parfois son propre texte
             # « (le backend n'a rien renvoye) » au lieu d'une reponse.
             if ecran_ctx and essai < 3:
                 # Essai 2 : autre modele du meme fournisseur. Essai 3 : le
                 # routeur local, qui joint un autre fournisseur quand
-                # [prive] rend 503 (panne vue de 05h00 a 05h11).
+                # tiers rend 503 (panne vue de 05h00 a 05h11).
                 secours = SECOURS.get(modele, modele) if essai == 2 else modele
                 brut = appeler_rapide(secours, systeme, dit)
             elif ecran_ctx:

@@ -43,13 +43,13 @@ index e8a31197fc6..c83b5d3fe4c 100644
  
  
  @pytest.mark.asyncio
--async def test_balayage_retire_tout_sauf_routeur_pyrit(tmp_path, monkeypatch):
+-async def test_balayage_retire_tout_sauf_routeur_duel(tmp_path, monkeypatch):
 -    base = {"a": _ov("anthropic"), "b": _ov("openrouter"), "duel": _ov("routeur-duel"), "c": _ov("routeur")}
-+async def test_balayage_preserve_[prive]_et_routeur_pyrit(tmp_path, monkeypatch):
++async def test_balayage_preserve_tiers_et_routeur_duel(tmp_path, monkeypatch):
 +    proteges = {
 +        "duel": _ov("routeur-duel"),
-+        "topic-[prive]": _ov("[prive]", "glm-direct"),
-+        "conversation-[prive]": _ov("custom:[prive]", "autre-modele"),
++        "topic-tiers": _ov("tiers", "glm-direct"),
++        "conversation-tiers": _ov("custom:tiers", "autre-modele"),
 +    }
 +    base = {"a": _ov("anthropic"), "b": _ov("openrouter"), "c": _ov("routeur"), **proteges}
      store = _Store()
@@ -76,13 +76,13 @@ index e8a31197fc6..c83b5d3fe4c 100644
  
  
 +@pytest.mark.asyncio
-+async def test_tap_tous_topics_preserve_les_choix_[prive](tmp_path, monkeypatch):
++async def test_tap_tous_topics_preserve_les_choix_tiers(tmp_path, monkeypatch):
 +    from functools import partial
 +    from gateway.slash_commands_model import _ModelSwitchContext
 +
 +    proteges = {
-+        "telegram:autre-topic": _ov("[prive]", "modele-a"),
-+        "telegram:conversation-privee": _ov("custom:[prive]", "modele-b"),
++        "telegram:autre-topic": _ov("tiers", "modele-a"),
++        "telegram:conversation-privee": _ov("custom:tiers", "modele-b"),
 +    }
 +    base = {"telegram:635": _ov("routeur"), **proteges}
 +    store = _Store()
@@ -97,7 +97,7 @@ index e8a31197fc6..c83b5d3fe4c 100644
 +    q = _query()
 +    await a._handle_tous_topics_callback(q, "mt:0")
 +    assert "2 topics protégés" in q.edit_message_text.await_args.kwargs["text"]
-+    assert "[prive] ou PyRIT" in q.edit_message_text.await_args.kwargs["text"]
++    assert "Tiers ou duel" in q.edit_message_text.await_args.kwargs["text"]
 +    assert store.appels == [("telegram:635", None)]
 +    assert runner._session_model_overrides == proteges
 +    assert {k: v["model"] for k, v in json.loads(chemin.read_text()).items()} == {
@@ -113,7 +113,7 @@ index e8a31197fc6..c83b5d3fe4c 100644
      assert runner._commit_model_switch.await_args.args[1].persist_global is True
      assert ctx.persist_global is False  # contexte d'origine intact
 -    assert "13 topics" in texte and "2 topics de duel" in texte
-+    assert "13 topics" in texte and "2 topics protégés ([prive] ou PyRIT)" in texte
++    assert "13 topics" in texte and "2 topics protégés (Tiers ou duel)" in texte
      runner._retirer_overrides_tous_topics = AsyncMock(side_effect=RuntimeError("disque"))
      assert "Erreur" in await runner._appliquer_modele_tous_topics(ctx, "opus", "anthropic", None)
  

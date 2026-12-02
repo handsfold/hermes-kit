@@ -92,7 +92,7 @@ index 00000000000..76098b566e2
 --- /dev/null
 +++ b/agent/provider_mask.py
 @@ -0,0 +1,158 @@
-+"""Patch local : les tours echanges avec un provider masque (ex. ``[prive]``) ne partent
++"""Patch local : les tours echanges avec un provider masque (ex. ``tiers``) ne partent
 +pas vers les autres providers. Rien n'est supprime de state.db ; seule la copie envoyee change.
 +
 +Etiquette : ``display_metadata["provider"]``, posee a l'ecriture (agent/session_persistence.py).
@@ -100,7 +100,7 @@ index 00000000000..76098b566e2
 +Etat : ``~/.hermes/masque-provider.json`` {"actif": bool, "providers": [...],
 +"conversations": {"<chat_id>[:<thread_id>]": bool}}. Un choix par conversation (bouton Telegram du
 +plugin masque-bouton) l'emporte sur "actif" ; sans choix, "actif" decide. Relu a chaque tour.
-+Fichier absent = actif, providers = ["[prive]"]. Variable MASQUE_PROVIDER_ETAT : autre chemin.
++Fichier absent = actif, providers = ["tiers"]. Variable MASQUE_PROVIDER_ETAT : autre chemin.
 +"""
 +from __future__ import annotations
 +
@@ -112,7 +112,7 @@ index 00000000000..76098b566e2
 +from hermes_constants import get_hermes_home
 +
 +logger = logging.getLogger(__name__)
-+DEFAUT = {"actif": True, "providers": ["[prive]"]}
++DEFAUT = {"actif": True, "providers": ["tiers"]}
 +
 +
 +def _etat() -> dict:
@@ -176,7 +176,7 @@ index 00000000000..76098b566e2
 +
 +
 +def identite(agent) -> str:
-+    """Nom du provider pour l'etiquette et le masque. Un provider ``custom`` (ex. [prive],
++    """Nom du provider pour l'etiquette et le masque. Un provider ``custom`` (ex. tiers,
 +    routeur-tiers) n'a pas son nom dans agent.provider : on le retrouve par base_url dans
 +    config.yaml ``providers``. Sinon agent.provider tel quel."""
 +    p = str(getattr(agent, "provider", "") or "")
@@ -196,7 +196,7 @@ index 00000000000..76098b566e2
 +            _CFG["mtime"] = m
 +    except Exception as exc:
 +        logger.warning("masque-provider : config illisible : %s", exc)
-+    # shortcut: 2 providers sur la meme base_url = le dernier gagne ; sans effet tant que [prive] a la sienne
++    # shortcut: 2 providers sur la meme base_url = le dernier gagne ; sans effet tant que tiers a la sienne
 +    return _CFG["urls"].get(url) or p
 +
 +
@@ -362,7 +362,7 @@ index c0bdecbfbba..313e18879a7 100644
 +++ b/gateway/slash_commands_model.py
 @@ -379,6 +379,19 @@ class GatewayModelCommandsMixin:
      # Choix locaux a conserver lors d'une application globale.
-     _PROVIDERS_EPARGNES_TOUS_TOPICS = ("routeur-duel", "[prive]")
+     _PROVIDERS_EPARGNES_TOUS_TOPICS = ("routeur-duel", "tiers")
  
 +    @staticmethod
 +    def _ecrire_models_central(modele: str, provider: str) -> None:
@@ -378,7 +378,7 @@ index c0bdecbfbba..313e18879a7 100644
 +        os.replace(tmp, chemin)
 +
      async def _retirer_overrides_tous_topics(self) -> tuple[int, int]:
-         """Retire les overrides sauf les choix locaux [prive] et PyRIT.
+         """Retire les overrides sauf les choix locaux Tiers et duel.
  
 @@ -425,6 +438,11 @@ class GatewayModelCommandsMixin:
          except Exception as exc:
@@ -641,7 +641,7 @@ index 937b9cfd8c6..f8e79e67f72 100644
 +        # Patch local masque-provider-fuites : rien d'un provider masque ne sort par cet outil.
 +        from agent.provider_mask_fuites import filtrer_recherche, provider_masque
 +        if caller_provider and provider_masque(caller_provider):
-+            return sortie  # appel fait sous [prive] : il voit ses propres echanges
++            return sortie  # appel fait sous tiers : il voit ses propres echanges
 +        return filtrer_recherche(sortie, owned_dbs[-1] if owned_dbs else db)  # base du profil lu
      finally:
          for owned_db in reversed(owned_dbs):

@@ -21,6 +21,6 @@ when_to_use: "Sur demande de verification, livraison, validation ; avant d'annon
 
 ## Pièges de livraison (retro 2026-11-30)
 
-- **[prive] cles "corrigees" non verifiees** (session Whonix) : agent a dit "cles [prive] sur bonne cle" mais c'etait cote agent seulement ; USER a du verifier sur son device et a trouve la cle sur le mauvais device (4 cles, 1 valide).
+- **Tiers cles "corrigees" non verifiees** (session Whonix) : agent a dit "cles Tiers sur bonne cle" mais c'etait cote agent seulement ; USER a du verifier sur son device et a trouve la cle sur le mauvais device (4 cles, 1 valide).
 - **Micro "corrige" refuse sur telephone** (session trading-coach) : agent a dit "micro active" mais USER a vu "Micro refuse pour ce site" sur son Chrome mobile. Pas de test sur l'appareil utilisateur.
 - **Regle actionnable** : Si tu ne peux pas tester sur l'appareil de USER, NE DIS PAS "c'est fait". Dis "Corrige cote agent, a verifier sur ton [telephone/navigateur/compte] quand tu y es".

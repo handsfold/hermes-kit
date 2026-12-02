@@ -15,7 +15,7 @@ un tunnel SSH inverse, donc `http://127.0.0.1:8010/anthropic` marche des deux co
 ## L'incident
 
 Objectif : donner a un topic du groupe entreprise le modele
-`duel-modele`, comme deux topics du groupe perso.
+`duel-auto-hermes-vs-deepseek`, comme deux topics du groupe perso.
 
 Erreur commise : recopier la methode de hote-1, c'est-a-dire ecrire
 `~/.hermes/gateway_model_overrides.json` avec une entree

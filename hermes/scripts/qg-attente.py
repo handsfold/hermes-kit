@@ -321,7 +321,7 @@ def modele_du_topic(cible):
     """La route effective du thread d'une cible « telegram:<chat>:<thread> ».
 
     Passe par qg.route_du_topic : override de session, puis channel_overrides,
-    puis defaut global. Duel PyRIT ramene a sa cible, cles du pool incluses.
+    puis defaut global. Duel duel ramene a sa cible, cles du pool incluses.
     Rend un dict {model, provider, base_url, api_mode, api_key, cles} ou None.
     """
     p = (cible or "").split(":")
@@ -363,7 +363,7 @@ def _appel_direct(ov, prompt):
         url = base + "/chat/completions"
         corps = {"model": ov["model"], "max_tokens": 1500,
                  "messages": [{"role": "user", "content": prompt}]}
-        if ov.get("provider") == "[prive]":
+        if ov.get("provider") == "tiers":
             corps["reasoning_effort"] = "low"
     dernier = None
     txt = ""

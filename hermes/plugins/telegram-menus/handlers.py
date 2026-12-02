@@ -176,8 +176,6 @@ async def bouton_menu(adapter, query, data: str) -> None:
         with contextlib.suppress(Exception):
             await query.edit_message_text(text=texte, reply_markup=clavier)
         await query.answer(text=t("menu_lang_done")); return
-    elif reste == "pyrit":
-        texte, clavier = tm.duel_menu(), tm.duel_menu()
     elif reste == "effort":
         texte, clavier = tm.texte_effort(), tm.clavier_effort()
     elif reste.startswith("c:"):
@@ -194,12 +192,6 @@ async def bouton_menu(adapter, query, data: str) -> None:
         except (ValueError, IndexError):
             await query.answer(text=t("unknown_command")); return
         await appliquer_commande(adapter, query, f"/{cmd}"); return
-    elif reste.startswith("m:"):
-        try:
-            idx = int(reste[2:]); _l, modele = tm.MODELES_DUEL[idx]
-        except (ValueError, IndexError):
-            await query.answer(text=t("unknown_model")); return
-        await appliquer_commande(adapter, query, f"/model {modele}"); return
     elif reste.startswith("eg:") or reste.startswith("e:"):
         global_ = reste.startswith("eg:")
         try:

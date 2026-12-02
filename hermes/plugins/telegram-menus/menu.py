@@ -6,11 +6,9 @@ commande ajoutee au registre apparait ici sans toucher a ce fichier.
 
 Contrat des callback_data (Telegram limite a 64 octets) :
   menu:root        -> racine (categories)
-  menu:pyrit       -> sous-menu PyRIT (modeles red-team)
   menu:effort      -> sous-menu Effort (niveaux de reflexion)
   menu:c:<ci>      -> ouvre la categorie ci (boutons de commandes)
   menu:x:<ci>:<i>  -> lance la commande i de la categorie ci (1 tap)
-  menu:m:<i>       -> applique MODELES_DUEL[i] via /model
   menu:e:<i>       -> applique EFFORTS[i] via /reasoning (session)
   menu:eg:<i>      -> applique EFFORTS[i] via /reasoning --global (defaut)
   menu:lang        -> bascule la langue (en <-> fr), redessine la racine
@@ -73,16 +71,6 @@ def categories() -> List[Tuple[str, List[Tuple[str, str]]]]:
 # Retro-compat : l'ancien nom etait une constante.
 CATEGORIES = categories()
 
-# Un tap = /model <valeur>. Editer suffit (aucun code a toucher).
-MODELES_DUEL: List[Tuple[str, str]] = [
-    ("duel_modele", "duel-modele"),
-    ("duel_modele", "duel-modele"),
-    ("duel_modele", "duel-modele"),
-    ("duel_modele", "duel-modele"),
-    ("duel_modele", "duel-modele"),
-    ("duel_modele", "duel-modele"),
-]
-
 # Un tap = /reasoning <valeur>. Astra accepte ces cinq niveaux via Codex.
 # ultra appartient au client Codex et n'est pas accepte par l'API (2026-09-13).
 # Garder les indices existants pour les boutons deja envoyes sur Telegram.
@@ -109,10 +97,6 @@ def texte_racine() -> str:
     return f"{t('menu_root_title')}\n\n{t('menu_root_body', total=total)}"
 
 
-def duel_menu() -> str:
-    return t("pyrit_title")
-
-
 def texte_effort() -> str:
     return t("effort_title")
 
@@ -135,7 +119,6 @@ def clavier_racine() -> InlineKeyboardMarkup:
     ]
     rows = [boutons[i:i + 2] for i in range(0, len(boutons), 2)]
     rows.append([
-        InlineKeyboardButton(t("duel_menu"), callback_data="menu:pyrit"),
         InlineKeyboardButton(t("btn_effort"), callback_data="menu:effort"),
     ])
     rows.append([InlineKeyboardButton(t("btn_banc"), callback_data="menu:banc")])
@@ -176,15 +159,6 @@ def clavier_categorie(index: int) -> InlineKeyboardMarkup:
         for i, (cmd, _d) in enumerate(cmds)
     ]
     rows = [boutons[i:i + 3] for i in range(0, len(boutons), 3)]
-    rows.append([InlineKeyboardButton(t("menu_back"), callback_data="menu:root")])
-    return InlineKeyboardMarkup(rows)
-
-
-def duel_menu() -> InlineKeyboardMarkup:
-    rows = [
-        [InlineKeyboardButton(t(label), callback_data=f"menu:m:{i}")]
-        for i, (label, _m) in enumerate(MODELES_DUEL)
-    ]
     rows.append([InlineKeyboardButton(t("menu_back"), callback_data="menu:root")])
     return InlineKeyboardMarkup(rows)
 

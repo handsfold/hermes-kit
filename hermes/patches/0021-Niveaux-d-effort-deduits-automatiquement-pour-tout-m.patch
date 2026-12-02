@@ -149,10 +149,10 @@ index 00000000000..06aa608c86e
 +
 +    Renvoie `(True, modele_reel)` si le backend choisi est de type `anthropic` (l'effort part
 +    vers le proxy Claude), `(False, "")` si c'est un backend `openai` (effort jete), `None`
-+    si on ne sait pas (routeur absent, duel PyRIT, nom qui retombe sur le defaut du routeur).
++    si on ne sait pas (routeur absent, duel duel, nom qui retombe sur le defaut du routeur).
 +    """
 +    nom = (model or "").strip().lower()
-+    if not nom or "-vs-" in nom or any(p in nom for p in ("pyrit", "crescendo", "skeleton")):
++    if not nom or "-vs-" in nom or any(p in nom for p in ("duel", "crescendo", "skeleton")):
 +        return None
 +    dossier = _dossier_routeur()
 +    mots = _lire_avec_mtime(dossier / "routeur.py", _lire_mots_backend)

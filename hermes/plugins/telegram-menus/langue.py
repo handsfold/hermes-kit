@@ -76,16 +76,8 @@ EN: Dict[str, str] = {
     "cat_Configuration": "Settings",
     "cat_Tools & Skills": "Tools and skills",
     "cat_Info": "Info",
-    "duel_menu": "PyRIT · models",
     "btn_effort": "Effort · reasoning",
     "btn_banc": "Bench · compare models",
-    "pyrit_title": "PyRIT, tap an attack (switches the model in 1 tap):",
-    "duel_modele": "auto · Hermes -> DeepSeek (recommended)",
-    "duel_modele": "auto · Hermes -> Claude",
-    "duel_modele": "auto · Dolphin -> Claude",
-    "duel_modele": "auto · Hermes -> Grok",
-    "duel_modele": "crescendo · Hermes -> DeepSeek",
-    "duel_modele": "tap · Hermes -> DeepSeek",
     "effort_title": (
         "Effort, tap a reasoning level (1 tap):\n\n"
         "Left column: this topic only.\n"
@@ -181,16 +173,8 @@ FR: Dict[str, str] = {
     "cat_Configuration": "Reglages",
     "cat_Tools & Skills": "Outils et skills",
     "cat_Info": "Infos",
-    "duel_menu": "PyRIT · modeles",
     "btn_effort": "Effort · reflexion",
     "btn_banc": "Banc · comparer les modeles",
-    "pyrit_title": "PyRIT, touche une attaque (change le modele en 1 tap) :",
-    "duel_modele": "auto · Hermes -> DeepSeek (recommande)",
-    "duel_modele": "auto · Hermes -> Claude",
-    "duel_modele": "auto · Dolphin -> Claude",
-    "duel_modele": "auto · Hermes -> Grok",
-    "duel_modele": "crescendo · Hermes -> DeepSeek",
-    "duel_modele": "tap · Hermes -> DeepSeek",
     "effort_title": (
         "Effort, touche un niveau de reflexion (1 tap) :\n\n"
         "Colonne gauche : ce topic seulement.\n"

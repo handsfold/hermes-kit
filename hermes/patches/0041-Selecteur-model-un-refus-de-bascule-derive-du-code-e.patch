@@ -84,23 +84,23 @@ index 00000000000..a753076e88b
 +    monkeypatch.setattr(GatewayRunner, "_MODEL_OVERRIDE_PATH", tmp_path / "gateway_model_overrides.json")
 +    monkeypatch.setattr("agent.models_dev.fetch_models_dev", dict)
 +    monkeypatch.setattr("hermes_cli.model_switch_providers.list_picker_providers",
-+                        lambda **kw: [{"slug": "[prive]", "name": "[prive]", "models": ["glm-5.3-flash-abliterated"]}])
++                        lambda **kw: [{"slug": "tiers", "name": "Tiers", "models": ["glm-5.3-flash-abliterated"]}])
 +    monkeypatch.setattr(ms, "switch_model", lambda **kw: ModelSwitchResult(
-+        success=True, new_model="glm-5.3-flash-abliterated", target_provider="[prive]", provider_changed=True,
-+        api_key="k", base_url="https://api.[prive].com/v1", api_mode="chat_completions", provider_label="[prive]"))
++        success=True, new_model="glm-5.3-flash-abliterated", target_provider="tiers", provider_changed=True,
++        api_key="k", base_url="https://api.tiers.invalid/v1", api_mode="chat_completions", provider_label="Tiers"))
 +    monkeypatch.setattr(ms, "resolve_display_context_length", lambda *a, **k: 200000)
 +    monkeypatch.setattr(cs, "detect_code_skew", (lambda: ("3fd997d871", "b056e8347e")) if derive else (lambda: None))
 +
 +
 +@pytest.mark.asyncio
-+async def test_bascule_[prive]_sans_derive(tmp_path, monkeypatch):
++async def test_bascule_tiers_sans_derive(tmp_path, monkeypatch):
 +    _isoler(tmp_path, monkeypatch, derive=False)
 +    r = _runner()
 +    assert await r._handle_model_command(_event()) is None
-+    out = await _Picker.cb("-1004382970728", "glm-5.3-flash-abliterated", "[prive]")
++    out = await _Picker.cb("-1004382970728", "glm-5.3-flash-abliterated", "tiers")
 +    print("LONGUEUR confirmation:", len(out))
 +    assert "glm-5.3-flash-abliterated" in out
-+    assert any(v["provider"] == "[prive]" for v in r._session_model_overrides.values())
++    assert any(v["provider"] == "tiers" for v in r._session_model_overrides.values())
 +    assert (tmp_path / "gateway_model_overrides.json").exists()
 +
 +
@@ -110,5 +110,5 @@ index 00000000000..a753076e88b
 +    r = _runner()
 +    assert await r._handle_model_command(_event()) is None
 +    with pytest.raises(RuntimeError, match="redémarrez|restart"):
-+        await _Picker.cb("-1004382970728", "glm-5.3-flash-abliterated", "[prive]")
++        await _Picker.cb("-1004382970728", "glm-5.3-flash-abliterated", "tiers")
 +    assert not r._session_model_overrides

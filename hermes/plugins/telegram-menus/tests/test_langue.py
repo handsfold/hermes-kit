@@ -40,11 +40,9 @@ def test_cles_utilisees_dans_le_code_existent():
         if f.name != "langue.py":
             utilisees |= set(re.findall(r"\bt\(\s*f?[\"']([a-z_A-Z]+)[\"']", f.read_text()))
     assert utilisees and utilisees <= set(L.EN)
-    # cles composees (mw_<etat>, effort_<niveau>, pyrit_*, cat_*)
+    # cles composees (mw_<etat>, effort_<niveau>, duel_*, cat_*)
     for _l, niveau in tm.EFFORTS:
         assert _l in L.EN and _l in L.FR
-    for cle, _m in tm.MODELES_DUEL:
-        assert cle in L.EN and cle in L.FR
 
 
 def test_formats_identiques_entre_langues():

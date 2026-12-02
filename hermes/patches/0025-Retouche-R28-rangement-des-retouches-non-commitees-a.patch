@@ -47,7 +47,7 @@ index 15cd862855c..25234f44371 100644
          )
 +        # Le niveau d'effort peut venir du modele precedent : si la route d'arrivee le
 +        # refuse, l'appel part en 400 non rejouable et la session retombe sur le modele
-+        # par defaut (constate le 2026-10-30 sur un modele [prive], effort `medium`
++        # par defaut (constate le 2026-10-30 sur un modele Tiers, effort `medium`
 +        # non accepte). On le ramene au plus proche accepte par la nouvelle route.
 +        try:
 +            from agent.effort_levels import clamp_to_route
@@ -77,7 +77,7 @@ index 01c26afe7a5..f352c0e4cc4 100644
 +    Une fois la config resolue, l'effort est ramene aux niveaux acceptes par la
 +    route reelle (``clamp_to_route``) : un effort pose sur un modele precedent,
 +    ou le defaut `medium` des fournisseurs OpenAI-compatibles, fait sinon echouer
-+    l'appel en 400 non rejouable sur une route plus stricte ([prive] n'accepte
++    l'appel en 400 non rejouable sur une route plus stricte (Tiers n'accepte
 +    que off/low/high/max, constate le 2026-10-30).
 +    """
 +    cfg = _reasoning_config_for_wire_raw(agent)
@@ -154,7 +154,7 @@ index 9682aedcf62..cd291c2201e 100644
 +    def _maybe_reload_from_disk(self) -> None:
 +        """Re-read the provider's pool rows when auth.json changed on disk.
 +
-+        Hot reload (#USER-keys): add or remove a [prive]-style API key while the
++        Hot reload (#USER-keys): add or remove a tiers-style API key while the
 +        gateway runs. In-memory exhaustion state (bench, cooldowns) is preserved
 +        by reusing the existing PooledCredential object for the same id or token.
 +        """
@@ -197,12 +197,12 @@ index 06aa608c86e..e6441d45a26 100644
  # ---------------------------------------------------------------------------
  
  def _niveaux_famille(prov: str, bare: str) -> Optional[tuple[str, ...]]:
-+    # [prive] (api.[prive].com) valide reasoning_effort par modele et refuse
++    # Tiers (api.tiers.invalid) valide reasoning_effort par modele et refuse
 +    # `medium` sur les 5 modeles du picker (mesure du 2026-10-30 : low/high/max = 200,
 +    # medium = 400 « must be one of off (or none), low, high, or max »). Les regles
 +    # par famille ci-dessous annoncent medium pour GLM-5.3 et DeepSeek, donc sans ce
 +    # cas le clavier d'effort propose un niveau que l'API rejette.
-+    if prov == "[prive]":
++    if prov == "tiers":
 +        return ("low", "high", "max")
      if re_.is_astra_model(bare):
          return _garder(re_.CODEX_ASTRA_EFFORTS)
@@ -798,7 +798,7 @@ index 00000000000..73f73c4470e
 +
 +      h(C.Card, null, h(C.CardContent, { className: "cs-bloc" },
 +        h("div", { className: "cs-section" },
-+          h("h2", { className: "cs-h2", title: "Appels et coût attribués par fournisseur : conso.jsonl ne contient pas la clé. Tout backend [prive] est rattaché à la clé du routeur." }, "Par clé"),
++          h("h2", { className: "cs-h2", title: "Appels et coût attribués par fournisseur : conso.jsonl ne contient pas la clé. Tout backend Tiers est rattaché à la clé du routeur." }, "Par clé"),
 +          h("button", {
 +            type: "button", className: "cs-bouton", onClick: actualiser, disabled: busy,
 +            title: "Interroge le solde de chaque clé, une seule fois par clic"
@@ -807,7 +807,7 @@ index 00000000000..73f73c4470e
 +        h("ul", { className: "cs-liste" },
 +          data.cles.map(function (c) { return h(LigneCle, { key: c.id, c: c }); }),
 +          data.autres && data.autres.appels
-+            ? h("li", { className: "cs-row", title: "Autres fournisseurs (OpenRouter, Venice, Pyrit) : pas de solde [prive]" },
++            ? h("li", { className: "cs-row", title: "Autres fournisseurs (OpenRouter, Venice, Duel) : pas de solde Tiers" },
 +                h("div", { className: "cs-l1" },
 +                  h("span", { className: "cs-nom" }, "Autres fournisseurs"),
 +                  h("span", { className: "cs-val cs-muet" }, usd(data.autres.cout))
@@ -886,7 +886,7 @@ index 00000000000..03fc880f4d7
 +{
 +  "name": "conso",
 +  "label": "Conso",
-+  "description": "Consommation par modèle et par clé, soldes [prive]",
++  "description": "Consommation par modèle et par clé, soldes Tiers",
 +  "icon": "Zap",
 +  "version": "1.0.0",
 +  "tab": {
@@ -934,8 +934,8 @@ index 00000000000..d8badda96dd
 +AUTH = HOME / ".hermes/profiles/hunter/auth.json"
 +ENV_FILES = (HOME / ".hermes/.env", ROUTEUR / ".env")
 +CACHE = HOME / ".cache/hermes-conso/soldes.json"
-+URL_CREDITS = "https://api.[prive].com/v1/credits"
-+POOL = "custom:[prive]"
++URL_CREDITS = "https://api.tiers.invalid/v1/credits"
++POOL = "custom:tiers"
 +SEUIL = 1.0          # dollars : sous ce solde, alerte
 +DELAI = 8            # secondes par appel de solde
 +PAUSE_MIN = 5        # secondes minimum entre 2 actualisations
@@ -1027,7 +1027,7 @@ index 00000000000..d8badda96dd
 +# ----------------------------------------------------------------------- clés
 +
 +def _cles_pool() -> list[dict[str, Any]]:
-+    """Clés [prive] du profil hunter. Le jeton reste ici, sous `_jeton`."""
++    """Clés Tiers du profil hunter. Le jeton reste ici, sous `_jeton`."""
 +    try:
 +        pool = json.loads(AUTH.read_text(encoding="utf-8"))["credential_pool"][POOL]
 +    except (OSError, ValueError, KeyError, TypeError):
@@ -1051,7 +1051,7 @@ index 00000000000..d8badda96dd
 +
 +def _jeton_routeur() -> str:
 +    """Même ordre que le routeur : .env de Hermes, puis .env du routeur."""
-+    motif = re.compile(r"^\s*(?:export\s+)?[prive]_API_KEY\s*=\s*(.*?)\s*$")
++    motif = re.compile(r"^\s*(?:export\s+)?TIERS_API_KEY\s*=\s*(.*?)\s*$")
 +    for fichier in ENV_FILES:
 +        try:
 +            lignes = fichier.read_text(encoding="utf-8").splitlines()
@@ -1128,11 +1128,11 @@ index 00000000000..d8badda96dd
 +    id_routeur = next((c["id"] for c in cles if jeton_routeur and c["_jeton"] == jeton_routeur), None)
 +
 +    # Attribution par backend : conso.jsonl n'a pas de champ « clé ».
-+    # Tout backend [prive]-* passe par la clé du routeur.
-+    appels_ref = sum(int(n) for b, (n, _c) in ag["backends"].items() if b.startswith("[prive]"))
-+    cout_ref = sum(c for b, (_n, c) in ag["backends"].items() if b.startswith("[prive]"))
-+    appels_autres = sum(int(n) for b, (n, _c) in ag["backends"].items() if not b.startswith("[prive]"))
-+    cout_autres = sum(c for b, (_n, c) in ag["backends"].items() if not b.startswith("[prive]"))
++    # Tout backend tiers-* passe par la clé du routeur.
++    appels_ref = sum(int(n) for b, (n, _c) in ag["backends"].items() if b.startswith("tiers"))
++    cout_ref = sum(c for b, (_n, c) in ag["backends"].items() if b.startswith("tiers"))
++    appels_autres = sum(int(n) for b, (n, _c) in ag["backends"].items() if not b.startswith("tiers"))
++    cout_autres = sum(c for b, (_n, c) in ag["backends"].items() if not b.startswith("tiers"))
 +
 +    sortie_cles = []
 +    for c in cles:
@@ -1201,7 +1201,7 @@ index 00000000000..6061829acb6
 --- /dev/null
 +++ b/tests/agent/test_effort_auto_repair.py
 @@ -0,0 +1,31 @@
-+"""Auto-reparation d'un 400 d'effort ([prive], 2026-10-30)."""
++"""Auto-reparation d'un 400 d'effort (Tiers, 2026-10-30)."""
 +import pytest
 +
 +from agent.reasoning_effort import repair_effort_from_error
@@ -1388,7 +1388,7 @@ index 00000000000..cddd59b9503
 +    return [
 +        {"slug": "copilot", "name": "GitHub Copilot", "is_current": False, "total_models": 12},
 +        {"slug": "openrouter", "name": "OpenRouter", "is_current": False, "total_models": 53},
-+        {"slug": "routeur-duel", "name": "PyRIT", "is_current": False, "total_models": 7},
++        {"slug": "routeur-duel", "name": "duel", "is_current": False, "total_models": 7},
 +        {"slug": "routeur", "name": "Claude", "is_current": True, "total_models": 6},
 +    ]
 +

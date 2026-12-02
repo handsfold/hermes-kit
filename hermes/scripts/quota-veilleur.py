@@ -392,11 +392,11 @@ def effort_global(nouveau=None):
     return ""
 
 def topics_claude():
-    """Topics fixes sur un modele Claude simple (les couples PyRIT restent hors du choix)."""
+    """Topics fixes sur un modele Claude simple (les couples duel restent hors du choix)."""
     d = json.load(open(SURCHARGES))
     return {k: v["model"] for k, v in d.items() if isinstance(v, dict)
             and str(v.get("model", "")).startswith("claude-")
-            and "-vs-" not in v["model"] and "pyrit" not in v["model"]}
+            and "-vs-" not in v["model"] and "duel" not in v["model"]}
 
 def resume_topics():
     from collections import Counter

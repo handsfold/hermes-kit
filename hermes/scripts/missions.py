@@ -458,7 +458,7 @@ def liste():
 
 
 # ---------------------------------------------------------------- OpenRouter
-# USER, 2026-10-20 : suivre la clé OpenRouter (Pyrit, routeur) comme le quota Claude,
+# USER, 2026-10-20 : suivre la clé OpenRouter (Duel, routeur) comme le quota Claude,
 # mais discret, en bas de la page Activité. Chiffres réels de l'API (/key, /credits)
 # + détail par jour et par modèle tiré de conso.jsonl (compteurs seuls, aucun texte).
 CONSO_ROUTEUR = os.path.join(HOME, "Bureau", "Projets", "perso", "agent", "routeur-llm", "conso.jsonl")
@@ -540,7 +540,7 @@ def _openrouter_calcul():
                "maj": now.strftime("%H:%M")}
     except Exception as e:
         return {"erreur": "API OpenRouter : " + str(e)[:80]}
-    jours = defaultdict(lambda: {"usd": 0.0, "entree": 0, "lu": 0, "sortie": 0, "appels": 0, "pyrit": 0.0})
+    jours = defaultdict(lambda: {"usd": 0.0, "entree": 0, "lu": 0, "sortie": 0, "appels": 0, "duel": 0.0})
     modeles = defaultdict(lambda: {"usd": 0.0, "entree": 0, "lu": 0, "appels": 0})
     j_utc = s_utc = 0.0
     mod_jour = defaultdict(lambda: {"usd": 0.0, "appels": 0, "brut": 0, "lu": 0, "sortie": 0})
@@ -575,8 +575,8 @@ def _openrouter_calcul():
                 x["lu"] += r.get("cache_lu") or 0
                 x["sortie"] += r.get("sortie") or 0
                 x["appels"] += 1
-                if r.get("backend") == "pyrit":
-                    x["pyrit"] += usd
+                if r.get("backend") == "duel":
+                    x["duel"] += usd
             if jour == auj:
                 mj = mod_jour[(r.get("modele") or "?").split("/")[-1]]
                 mj["usd"] += usd
@@ -590,7 +590,7 @@ def _openrouter_calcul():
                 m["entree"] += r.get("entree") or 0
                 m["lu"] += r.get("cache_lu") or 0
                 m["appels"] += 1
-            if jour >= sem7 and r.get("backend") == "pyrit":
+            if jour >= sem7 and r.get("backend") == "duel":
                 ent, lu, ec = r.get("entree") or 0, r.get("cache_lu") or 0, r.get("cache_ecrit") or 0
                 so = r.get("sortie") or 0
                 brut = max(0, ent - lu - ec)
@@ -633,19 +633,19 @@ def _openrouter_calcul():
         "cle": cle,
         "couverture": {"jour": pct(j_utc, cle["jour"]), "semaine": pct(s_utc, cle["semaine"]),
                        "depuis": premier},
-        "jours": [{"date": j, "usd": round(x["usd"], 3), "pyrit": round(x["pyrit"], 3),
+        "jours": [{"date": j, "usd": round(x["usd"], 3), "duel": round(x["duel"], 3),
                    "appels": x["appels"], "entree": x["entree"], "sortie": x["sortie"],
                    "cache": pct(x["lu"], x["entree"])} for j, x in sorted(jours.items())],
         "modeles": sorted([{"nom": n, "usd": round(m["usd"], 3), "appels": m["appels"],
                             "cache": pct(m["lu"], m["entree"])} for n, m in modeles.items()],
                           key=lambda m: -m["usd"])[:8],
-        "pyrit": {per: {"roles": _rang_pyrit(py[per]["role"]),
-                        "techniques": _rang_pyrit(py[per]["tech"])} for per in py},
+        "duel": {per: {"roles": _rang_duel(py[per]["role"]),
+                        "techniques": _rang_duel(py[per]["tech"])} for per in py},
         "heure": now.strftime("%H:%M:%S"),
     }
 
 
-def _rang_pyrit(groupes):
+def _rang_duel(groupes):
     """Lignes triees par cout : tokens par type, $ reel, $ estime par type, cache %."""
     lignes = []
     for nom, x in groupes.items():

@@ -246,7 +246,7 @@ def route_du_topic(session_key, thread_id=None):
     1) override de session (gateway_model_overrides.json, commande /model),
     2) platforms.telegram.channel_overrides de config.yaml (cle = thread_id),
     3) defaut global (bloc `model:`).
-    Un duel PyRIT (`a-vs-b`) est ramene a sa cible (apres le dernier `-vs-`).
+    Un duel duel (`a-vs-b`) est ramene a sa cible (apres le dernier `-vs-`).
     """
     import yaml
     cfg = _cfg()
@@ -315,8 +315,8 @@ def llm_topic(prompt, route, timeout=180):
     else:
         corps = {"model": route["model"], "max_tokens": 700,
                  "messages": [{"role": "user", "content": prompt}]}
-        # [prive] refuse `medium` (HTTP 400) : effort explicite bas.
-        if route.get("provider") == "[prive]":
+        # Tiers refuse `medium` (HTTP 400) : effort explicite bas.
+        if route.get("provider") == "tiers":
             corps["reasoning_effort"] = "low"
         # Une cle en 402 ne tue pas le resume : on passe a la suivante du pool.
         cles = route.get("cles") or ([route["api_key"]] if route.get("api_key") else [])
