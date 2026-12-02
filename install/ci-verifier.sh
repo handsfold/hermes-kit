@@ -13,4 +13,10 @@ PY="$HERMES_HOME/hermes-agent/venv/bin/python"
 "$PY" -c "import yaml,sys; yaml.safe_load(open(sys.argv[1]))" "$HERMES_HOME/config.yaml"; verdict $? "config.yaml : yaml valide"
 sortie=$(hk doctor 2>&1); echo "$sortie"
 ! printf '%s' "$sortie" | grep -qiE 'command not found|syntax error|unbound variable|bad substitution|unexpected token'; verdict $? "hk doctor : aucune erreur de shell"
+if [ "${HK_PATCHES:-0}" = 1 ]; then
+  HA="$HERMES_HOME/hermes-agent"
+  attendu=$(ls "$(dirname "$0")"/../hermes/patches/*.patch | wc -l)
+  [ "$(git -C "$HA" rev-list --count 97a9ae8ee55d31bebce49f1fb6b5ef775323976a..HEAD 2>/dev/null)" = "$attendu" ]; verdict $? "correctifs Hermes : $attendu appliques par git am"
+  (cd "$HA" && "$PY" -c "import run_agent, gateway.run") 2>&1 | tail -3; verdict "${PIPESTATUS[0]}" "Hermes corrige : modules importables"
+fi
 exit "$echec"

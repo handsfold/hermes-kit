@@ -52,6 +52,12 @@ jobs:
     runs-on: ubuntu-latest
     container: ubuntu:24.04
     timeout-minutes: 40
+    # patches=1 : Hermes main + correctifs du kit (git am), en plus de l installation par defaut.
+    strategy:
+      fail-fast: false
+      matrix: { patches: ['0', '1'] }
+    env:
+      HK_PATCHES: ${{ matrix.patches }}
     steps:
       - name: preparation du conteneur
         run: |
@@ -71,10 +77,13 @@ jobs:
         run: cd /home/runner/hermes-kit && sudo -E -H -u runner bash install/ci-verifier.sh
       - name: journal
         if: failure()
-        run: cp /tmp/hermes-kit-install.log "$GITHUB_WORKSPACE/journal-ubuntu.log" 2>/dev/null || true
+        run: cp /tmp/hermes-kit-install.log "$GITHUB_WORKSPACE/journal-ubuntu-${{ matrix.patches }}.log" 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         if: failure()
-        with: { name: journal-ubuntu, path: journal-ubuntu.log, if-no-files-found: ignore }
+        with:
+          name: journal-ubuntu-${{ matrix.patches }}
+          path: journal-ubuntu-${{ matrix.patches }}.log
+          if-no-files-found: ignore
       # Le conteneur ecrit en root dans le dossier de travail de l hote : on le rend a son
       # proprietaire, sinon le checkout suivant (hors conteneur) echoue.
       - name: rendre le dossier de travail
