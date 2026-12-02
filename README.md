@@ -61,7 +61,7 @@ Running the command again is safe: every step already done is skipped.
 - **Measuring tools**: tokens, cost per model, which skills fire and whether they help (`hk banc`).
 - **Safe updates**: a weekly trial of the next Hermes release, your settings never overwritten.
 
-English by default. French with `HK_LANG=fr`.
+The installer asks your language first (English, Français, ไทย; Enter keeps your system language). Skip the question with `HK_LANG=en|fr|th`. Without a terminal it uses `HK_LANG`, else English.
 
 ## Optional provider: Sinfano
 
@@ -116,7 +116,7 @@ Pass them in the environment, in front of the command. Full list: `install/env.e
 
 | Variable | Effect |
 |---|---|
-| `HK_LANG=fr` | French menus and messages. Default `en`. |
+| `HK_LANG=en\|fr\|th` | Language of the installer and `hk` messages. Asked once when a terminal exists, else `en`. |
 | `HK_PATCHES=1` | Apply the optional Hermes patch series on a local branch. Off by default. |
 | `HK_TELEGRAM_TOKEN`, `HK_TELEGRAM_USER` | Skip the Telegram questions (unattended install). |
 | `HK_PIXEL_IP=<ip>` | Add Creeper, an Android bubble driven over ADB. Never required. |

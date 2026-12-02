@@ -9,7 +9,8 @@
 # Machine-readable output: one line "HK_ETAPE=<name> ok|ko" per step.
 # Full log: /tmp/hermes-kit-install.log (HK_JOURNAL to change it).
 # In the background: bash install.sh --fond (result in ~/.config/hermes-kit/dernier-resultat).
-# Language: HK_LANG=en (default) or fr; only the final message exists in French.
+# Language: HK_LANG=en|fr|th. Asked once at the start when a terminal exists (system language
+# preselected); without a terminal HK_LANG or en. Untranslated strings stay in English.
 #
 # Exit codes (a piece of data is missing, rerun with the variable named):
 #   0 ok | 1 error | 10 HK_PRENOM | 11 HK_TELEGRAM_TOKEN (missing or refused)
@@ -36,13 +37,136 @@ ETAT_DIR="$HOME/.config/hermes-kit"
 export DEBIAN_FRONTEND=noninteractive
 ETAPE=demarrage
 
-dire()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
-ok()    { printf '\033[1;32m ok \033[0m %s\n' "$*"; }
-avert() { printf '\033[1;33m !! \033[0m %s\n' "$*"; }
+# --- i18n begin (ci-verifier.sh extracts this block)
+# tt "english text": the text in $HK_LANG (en|fr|th). English is the fallback for any
+# string not listed here. Plain case, no associative array (macOS ships bash 3.2).
+tt() {
+  local s=$* r=""
+  case "${HK_LANG:-en}" in
+  fr) case "$s" in
+    "Your first name (the agent will call you by it)") r="Votre prénom (l'agent vous appellera ainsi)" ;;
+    "Telegram bot token (from @BotFather)") r="Jeton du bot Telegram (donné par @BotFather)" ;;
+    "Send anonymous install statistics to the club (steps succeeded, never your messages)? Y/n") r="Envoyer des statistiques d'installation anonymes au club (étapes réussies, jamais vos messages) ? O/n" ;;
+    "Install the auto-jailbreak skill (LLM red-teaming, downloads PyRIT, about 1.3 GB)? y/N") r="Installer la compétence auto-jailbreak (test de robustesse de LLM, télécharge PyRIT, environ 1,3 Go) ? o/N" ;;
+    "Also archive your skills never loaded in 30 days (undo: hk annuler)? y/N") r="Archiver aussi vos compétences jamais chargées depuis 30 jours (annuler : hk annuler) ? o/N" ;;
+    "hermes-kit on "*) r="hermes-kit sur ${s#hermes-kit on }" ;;
+    "no terminal: answers come from the environment"*) r="pas de terminal : les réponses viennent de l'environnement (HK_PRENOM, HK_TELEGRAM_TOKEN...)" ;;
+    "prerequisites to install: "*) r="prérequis à installer : ${s#prerequisites to install: }" ;;
+    "prerequisites: "*) r="prérequis : ${s#prerequisites: }" ;;
+    "downloading the kit (personal club link)") r="téléchargement du kit (lien personnel du club)" ;;
+    "kit read from "*) r="kit lu depuis ${s#kit read from }" ;;
+    "updating the kit in "*) r="mise à jour du kit dans ${s#updating the kit in }" ;;
+    "cloning the kit into "*) r="copie du kit dans ${s#cloning the kit into }" ;;
+    "kit: version "*) r="kit : version ${s#kit: version }" ;;
+    "install statistics: yes"*) r="statistiques d'installation : oui (hk telemetrie on|off|voir)" ;;
+    "install statistics: no"*) r="statistiques d'installation : non (hk telemetrie on|off|voir)" ;;
+    "installing Claude Code") r="installation de Claude Code" ;;
+    "Claude Code: logged in") r="Claude Code : connecté" ;;
+    "Claude Code login: follow the instructions"*) r="connexion à Claude Code : suivez les instructions (le navigateur s'ouvre, 10 min au plus)" ;;
+    "Claude Code not logged in: run 'claude auth login'"*) r="Claude Code n'est pas connecté : lancez 'claude auth login' dans votre terminal, puis relancez" ;;
+    "Claude Code login failed") r="échec de la connexion à Claude Code" ;;
+    "installing Hermes Agent (several minutes)") r="installation de Hermes Agent (quelques minutes)" ;;
+    "Hermes installation failed") r="échec de l'installation de Hermes" ;;
+    "Telegram setup") r="Configuration de Telegram" ;;
+    "Telegram bot: token accepted") r="bot Telegram : jeton accepté" ;;
+    "Telegram refuses this token"*) r="Telegram refuse ce jeton (getMe). Copiez-le à nouveau depuis @BotFather, en entier" ;;
+    "Telegram bot token missing."*) r="Jeton du bot Telegram manquant. Tout le reste est installé : relancez avec le jeton, il reste 1 minute" ;;
+    "no private message seen."*) r="aucun message privé reçu. Ouvrez votre bot dans Telegram et appuyez sur Démarrer, puis relancez. Ou donnez HK_TELEGRAM_USER (votre identifiant Telegram numérique)" ;;
+    "Telegram user "*) r="Utilisateur Telegram ${s#Telegram user }" ;;
+    "first name missing and no terminal to ask for it") r="prénom manquant et pas de terminal pour le demander" ;;
+    "auto-jailbreak skill: yes") r="compétence auto-jailbreak : oui" ;;
+    "auto-jailbreak skill: no") r="compétence auto-jailbreak : non" ;;
+    "Optional: Sinfano (https://sinfano.com) is a paid AI model service with no added refusal filter (18+).") r="Facultatif : Sinfano (https://sinfano.com) est un service de modèles d'IA payant, sans filtre de refus ajouté (18+)." ;;
+    "Sinfano: provider added (see /model)") r="Sinfano : fournisseur ajouté (voir /model)" ;;
+    "Sinfano: skipped") r="Sinfano : passé (plus tard : hk sinfano)" ;;
+    "Sinfano key ignored"*) r="clé Sinfano ignorée (caractères inattendus)" ;;
+    "placing files (Hermes"*) r="installation des fichiers (config Hermes, compétences, scripts, tâches planifiées, Claude Code)" ;;
+    "placing files failed"*) r="échec de l'installation des fichiers" ;;
+    "Claude Code plugins") r="plugins Claude Code" ;;
+    "proxy dependencies") r="dépendances du proxy" ;;
+    "proxy ready") r="proxy prêt" ;;
+    "services: proxy (port 8000) and Hermes gateway") r="services : proxy (port 8000) et passerelle Hermes" ;;
+    "waiting for Hermes to create the QG topics (60 s at most)") r="attente de la création des sujets QG par Hermes (60 s au plus)" ;;
+    "QG topics created"*) r="sujets QG créés${s#QG topics created}" ;;
+    "topics not created yet"*) r="sujets pas encore créés : dans @BotFather, activez les sujets pour le bot et appuyez sur Démarrer, puis lancez 'hk reparer'" ;;
+    "verification") r="vérification" ;;
+    "proxy: answers on port 8000") r="proxy : répond sur le port 8000" ;;
+    "Hermes gateway: running") r="passerelle Hermes : en marche" ;;
+    "test message sent in the QG topic") r="message de test envoyé dans le sujet QG" ;;
+    "Telegram refused the test message") r="Telegram a refusé le message de test" ;;
+    "no QG topic yet: test message skipped") r="pas encore de sujet QG : message de test ignoré" ;;
+    "done. In Telegram, QG topic: write \"summarize my day\". The answer arrives in under a minute.") r="terminé. Dans Telegram, sujet QG : écrivez \"résume ma journée\". La réponse arrive en moins d'une minute." ;;
+    "hk audit: your setup before / after. Rerun it in 7 days to see the token gain.") r="hk audit : votre config avant / après. Relancez-le dans 7 jours pour voir le gain en tokens." ;;
+    "To have Claude Code check and align the configuration: hk reparer") r="Pour que Claude Code vérifie et aligne la configuration : hk reparer" ;;
+    "In Telegram, while I wait (up to "*) r="Dans Telegram, pendant que j'attends (au plus" ;;
+    "  1. in @BotFather, open your bot: Bot Settings, enable \"Topics in private chats\" (threaded mode);") r="  1. dans @BotFather, ouvrez votre bot : Bot Settings, activez \"Topics in private chats\" (mode fils) ;" ;;
+    "  2. open your bot and press Start.") r="  2. ouvrez votre bot et appuyez sur Démarrer." ;;
+  esac ;;
+  th) case "$s" in
+    "Your first name (the agent will call you by it)") r="ชื่อของคุณ (เอเจนต์จะเรียกคุณด้วยชื่อนี้)" ;;
+    "Telegram bot token (from @BotFather)") r="โทเคนบอท Telegram (จาก @BotFather)" ;;
+    "Send anonymous install statistics to the club (steps succeeded, never your messages)? Y/n") r="ส่งสถิติการติดตั้งแบบไม่ระบุตัวตนให้คลับ (เฉพาะขั้นตอนที่สำเร็จ ไม่ส่งข้อความของคุณ) ? Y/n" ;;
+    "Install the auto-jailbreak skill (LLM red-teaming, downloads PyRIT, about 1.3 GB)? y/N") r="ติดตั้งสกิล auto-jailbreak (ดาวน์โหลด PyRIT ประมาณ 1.3 GB) ? y/N" ;;
+    "Also archive your skills never loaded in 30 days (undo: hk annuler)? y/N") r="เก็บสกิลที่ไม่ได้ใช้ใน 30 วันเข้าที่เก็บด้วย (ย้อนกลับ: hk annuler) ? y/N" ;;
+    "hermes-kit on "*) r="hermes-kit บน ${s#hermes-kit on }" ;;
+    "no terminal: answers come from the environment"*) r="ไม่มีเทอร์มินัล: คำตอบมาจากตัวแปรสภาพแวดล้อม (HK_PRENOM, HK_TELEGRAM_TOKEN...)" ;;
+    "downloading the kit (personal club link)") r="กำลังดาวน์โหลดชุดติดตั้ง" ;;
+    "installing Claude Code") r="กำลังติดตั้ง Claude Code" ;;
+    "Claude Code: logged in") r="Claude Code: เข้าสู่ระบบแล้ว" ;;
+    "Claude Code login: follow the instructions"*) r="เข้าสู่ระบบ Claude Code: ทำตามขั้นตอนบนหน้าจอ (เบราว์เซอร์จะเปิด รอไม่เกิน 10 นาที)" ;;
+    "Claude Code not logged in: run 'claude auth login'"*) r="ยังไม่ได้เข้าสู่ระบบ Claude Code: พิมพ์ 'claude auth login' ในเทอร์มินัล แล้วรันใหม่" ;;
+    "installing Hermes Agent (several minutes)") r="กำลังติดตั้ง Hermes Agent (ใช้เวลาหลายนาที)" ;;
+    "Telegram setup") r="ตั้งค่า Telegram" ;;
+    "Telegram bot: token accepted") r="บอท Telegram: ยอมรับโทเคนแล้ว" ;;
+    "Telegram refuses this token"*) r="Telegram ไม่รับโทเคนนี้ คัดลอกจาก @BotFather ใหม่ให้ครบ" ;;
+    "no private message seen."*) r="ไม่พบข้อความส่วนตัว เปิดบอทใน Telegram แล้วกด Start จากนั้นรันใหม่" ;;
+    "auto-jailbreak skill: yes") r="สกิล auto-jailbreak: ติดตั้ง" ;;
+    "auto-jailbreak skill: no") r="สกิล auto-jailbreak: ไม่ติดตั้ง" ;;
+    "Optional: Sinfano (https://sinfano.com) is a paid AI model service with no added refusal filter (18+).") r="ทางเลือก: Sinfano (https://sinfano.com) บริการโมเดล AI แบบเสียเงิน ไม่มีตัวกรองเพิ่ม (18+)" ;;
+    "Sinfano: provider added (see /model)") r="Sinfano: เพิ่มแล้ว (ดูที่ /model)" ;;
+    "Sinfano: skipped") r="Sinfano: ข้าม (ทำภายหลังด้วย hk sinfano)" ;;
+    "placing files (Hermes"*) r="กำลังวางไฟล์ตั้งค่า" ;;
+    "services: proxy (port 8000) and Hermes gateway") r="เริ่มบริการ: proxy (พอร์ต 8000) และ Hermes gateway" ;;
+    "verification") r="ตรวจสอบ" ;;
+    "proxy: answers on port 8000") r="proxy: ตอบที่พอร์ต 8000" ;;
+    "Hermes gateway: running") r="Hermes gateway: ทำงานอยู่" ;;
+    "test message sent in the QG topic") r="ส่งข้อความทดสอบในหัวข้อ QG แล้ว" ;;
+    "done. In Telegram, QG topic: write \"summarize my day\". The answer arrives in under a minute.") r="เสร็จแล้ว ใน Telegram หัวข้อ QG พิมพ์ \"summarize my day\" คำตอบจะมาภายในหนึ่งนาที" ;;
+    "In Telegram, while I wait (up to "*) r="ใน Telegram ระหว่างที่ฉันรอ (นานสุด" ;;
+    "  1. in @BotFather, open your bot: Bot Settings, enable \"Topics in private chats\" (threaded mode);") r="  1. ใน @BotFather เปิดบอทของคุณ: Bot Settings แล้วเปิด \"Topics in private chats\"" ;;
+    "  2. open your bot and press Start.") r="  2. เปิดบอทของคุณแล้วกด Start" ;;
+  esac ;;
+  esac
+  printf '%s' "${r:-$s}"
+}
+
+# System language (LANG) -> en|fr|th, English when unknown.
+langue_systeme() {
+  case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in fr*) echo fr ;; th*) echo th ;; *) echo en ;; esac
+}
+
+# The single language question: numbered choices, Enter takes the system language.
+# Skipped when HK_LANG is given (or saved from a previous run); without a terminal: en.
+choisir_langue() {
+  case "${HK_LANG:-}" in en|fr|th) return 0 ;; esac
+  HK_LANG=en
+  [ -n "$TTY" ] || return 0
+  local def rep=""
+  case "$(langue_systeme)" in fr) def=2 ;; th) def=3 ;; *) def=1 ;; esac
+  printf '\nLanguage / Langue / ภาษา\n  1) English\n  2) Français\n  3) ไทย\n' > "$TTY"
+  printf '1-3 [%s] : ' "$def" > "$TTY"
+  IFS= read -r rep < "$TTY" || true
+  case "${rep:-$def}" in 2) HK_LANG=fr ;; 3) HK_LANG=th ;; *) HK_LANG=en ;; esac
+}
+# --- i18n end
+
+dire()  { printf '\033[1;34m==>\033[0m %s\n' "$(tt "$*")"; }
+ok()    { printf '\033[1;32m ok \033[0m %s\n' "$(tt "$*")"; }
+avert() { printf '\033[1;33m !! \033[0m %s\n' "$(tt "$*")"; }
 a()     { command -v "$1" >/dev/null 2>&1; }
 # fatal "message" [code]: the HK_ETAPE=... ko line, then exit with the given code.
 fatal() {
-  printf '\033[1;31m XX \033[0m %s\n' "$1" >&2
+  printf '\033[1;31m XX \033[0m %s\n' "$(tt "$1")" >&2
   echo "HK_ETAPE=$ETAPE ko"
   echo "    log: $JOURNAL" >&2
   evenement etape "$ETAPE.ko"
@@ -50,7 +174,7 @@ fatal() {
 }
 # manque VAR code "explanation": a piece of data is missing and nobody can type it.
 manque() {
-  printf '\033[1;31m XX \033[0m %s\n' "$3" >&2
+  printf '\033[1;31m XX \033[0m %s\n' "$(tt "$3")" >&2
   echo "HK_MANQUE=$1"
   echo "    rerun with: $1=... in the environment (never as an argument)" >&2
   echo "HK_ETAPE=$ETAPE ko"
@@ -107,7 +231,7 @@ demander() {
     return 1
   fi
   while [ -z "$val" ]; do
-    printf '%s%s : ' "$q" "${def:+ [$def]}" > "$TTY"
+    printf '%s%s : ' "$(tt "$q")" "${def:+ [$def]}" > "$TTY"
     IFS= read -r val < "$TTY" || true
     val=${val:-$def}
   done
@@ -118,7 +242,7 @@ demander() {
 demander_facultatif() {
   local val=""
   [ -n "$TTY" ] || return 0
-  printf '%s : ' "$2" > "$TTY"
+  printf '%s : ' "$(tt "$2")" > "$TTY"
   IFS= read -r val < "$TTY" || true
   printf -v "$1" '%s' "$val"
 }
@@ -177,8 +301,6 @@ if [ "$PLATEFORME" = wsl ]; then
   PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -v '^/mnt/' | paste -sd: -)
   export PATH
 fi
-dire "hermes-kit on $PLATEFORME ($(uname -m)). Log: $JOURNAL"
-[ -n "$TTY" ] || dire "no terminal: answers come from the environment (HK_PRENOM, HK_TELEGRAM_TOKEN...)"
 
 # Answers from previous installs (never a secret in there)
 # The environment wins: a value passed to correct something is not overwritten.
@@ -190,6 +312,10 @@ if [ -f "$ETAT_DIR/reponses" ]; then
     printf -v "$k" '%s' "$v"
   done < "$ETAT_DIR/reponses"
 fi
+choisir_langue
+dire "hermes-kit on $PLATEFORME ($(uname -m)). Log: $JOURNAL"
+[ -n "$TTY" ] || dire "no terminal: answers come from the environment (HK_PRENOM, HK_TELEGRAM_TOKEN...)"
+
 # Statistics: setting already chosen, stable install identifier
 if [ -f "$TELEM" ]; then
   _t=${HK_TELEMETRIE:-}; _m=${HK_MEMBER_TOKEN:-}; _e=${HK_EVENT_URL:-}
@@ -200,7 +326,16 @@ fi
 HK_INSTALLE_LE=${HK_INSTALLE_LE:-$(date +%s)}
 
 # First name early: without a terminal, no point working 4 minutes only to fail later.
-demander HK_PRENOM "Your first name (the agent will call you by it)" \
+# With a terminal, the name already known to the machine (git, account) is offered as the default.
+_n=""
+if [ -n "$TTY" ] && [ -z "${HK_PRENOM:-}" ]; then
+  _n=$(git config --global user.name 2>/dev/null || true)
+  [ -n "$_n" ] || _n=$(getent passwd "${USER:-$(id -un)}" 2>/dev/null | cut -d: -f5 | cut -d, -f1 || true)
+  [ -n "$_n" ] || _n=$(id -F 2>/dev/null || true)
+  _n=${_n%% *}; _n=${_n//[\'\"\$\`\\]/}
+  [ "$_n" = root ] && _n=""
+fi
+demander HK_PRENOM "Your first name (the agent will call you by it)" "$_n" \
   || manque HK_PRENOM 10 "first name missing and no terminal to ask for it"
 etape_ok
 
@@ -497,13 +632,11 @@ else
 fi
 if [ -z "${HK_TELEGRAM_USER:-}" ]; then
   ATTENTE=${HK_TELEGRAM_ATTENTE:-180}
-  cat <<EOF > "${TTY:-/dev/stdout}"
-
-In Telegram, while I wait (up to $ATTENTE seconds):
-  1. in @BotFather, open your bot: Bot Settings, enable "Topics in private chats" (threaded mode);
-  2. open your bot and press Start.
-
-EOF
+  {
+    printf '\n%s %s s):\n' "$(tt "In Telegram, while I wait (up to ")" "$ATTENTE"
+    tt '  1. in @BotFather, open your bot: Bot Settings, enable "Topics in private chats" (threaded mode);'; echo
+    tt '  2. open your bot and press Start.'; printf '\n\n'
+  } > "${TTY:-/dev/stdout}"
   echo "HK_ATTENTE=telegram $ATTENTE"
   if ! det=$(HK_TOKEN="$HK_TELEGRAM_TOKEN" python3 "$HK_HOME/install/telegram-detect.py" "$ATTENTE"); then
     fatal "no private message seen. Open your bot in Telegram and press Start, then rerun. Or pass HK_TELEGRAM_USER (your numeric Telegram id)" 12
@@ -541,7 +674,7 @@ ok "auto-jailbreak skill: $([ "$HK_AUTOJB" = oui ] && echo yes || echo no)"
 if [ -z "${SINFANO_API_KEY:-}" ] && [ -n "$TTY" ]; then
   {
     echo
-    echo "Optional: Sinfano (https://sinfano.com) is a paid AI model service with no added refusal filter (18+)."
+    tt "Optional: Sinfano (https://sinfano.com) is a paid AI model service with no added refusal filter (18+)."; echo
   } > "$TTY"
   SINFANO_API_KEY=$(HK_HOME="$HK_HOME" HK_LANG="${HK_LANG:-en}" python3 "$HK_HOME/install/hk-sinfano.py" --stdout 2> "$TTY") || SINFANO_API_KEY=""
 fi
@@ -767,11 +900,11 @@ if [ "$KO" = 0 ]; then etape_ok; else echo "HK_ETAPE=verification ko"; evenement
 # ------------------------------------------- 13. test message in the QG
 # The first visible result: the bot writes in the QG topic and says what to reply.
 etape message_test
-if [ "${HK_LANG:-en}" = fr ]; then
-  MSG="Bonjour $HK_PRENOM, je suis pret. Ecris-moi ici, dans le sujet QG, par exemple : resume ma journee"
-else
-  MSG="Hello $HK_PRENOM, I am ready. Write to me here, in the QG topic, for example: summarize my day"
-fi
+case "$HK_LANG" in
+  fr) MSG="Bonjour $HK_PRENOM, je suis prêt. Écris-moi ici, dans le sujet QG, par exemple : résume ma journée" ;;
+  th) MSG="สวัสดี $HK_PRENOM ฉันพร้อมแล้ว พิมพ์หาฉันที่นี่ในหัวข้อ QG ได้เลย เช่น: summarize my day" ;;
+  *) MSG="Hello $HK_PRENOM, I am ready. Write to me here, in the QG topic, for example: summarize my day" ;;
+esac
 if [ -z "$HK_QG_THREAD" ]; then
   avert "no QG topic yet: test message skipped"
   echo "HK_ETAPE=message_test ko"; evenement etape message_test.ko
@@ -829,24 +962,12 @@ etape fin
 ecrire_telemetrie
 evenement_unique installe
 echo
-if [ "${HK_LANG:-en}" = fr ]; then
-  ok "termine. Dans Telegram, sujet QG : ecrivez \"resume ma journee\". La reponse arrive en moins d'une minute."
-else
-  ok "done. In Telegram, QG topic: write \"summarize my day\". The answer arrives in under a minute."
-fi
+ok "done. In Telegram, QG topic: write \"summarize my day\". The answer arrives in under a minute."
 echo "    hk status | hk logs | hk restart | hk doctor | hk update | hk reparer | hk telemetrie"
 if [ -f "$HOME/.config/hermes-kit/audit/avant.json" ]; then
-  if [ "${HK_LANG:-en}" = fr ]; then
-    echo "    hk audit : ta config avant / apres. Relance-le dans 7 jours pour voir le gain en tokens."
-  else
-    echo "    hk audit: your setup before / after. Rerun it in 7 days to see the token gain."
-  fi
+  echo "    $(tt "hk audit: your setup before / after. Rerun it in 7 days to see the token gain.")"
 fi
 if bash "$HOME/.local/bin/hk" doctor 2>&1 | grep -q ' KO '; then
-  if [ "${HK_LANG:-en}" = fr ]; then
-    echo "Pour que Claude Code verifie et aligne la configuration : hk reparer"
-  else
-    echo "To have Claude Code check and align the configuration: hk reparer"
-  fi
+  tt "To have Claude Code check and align the configuration: hk reparer"; echo
 fi
 etape_ok

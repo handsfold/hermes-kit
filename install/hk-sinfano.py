@@ -4,7 +4,7 @@
   hk-sinfano.py            ecrit la cle dans ~/.hermes/.env (600), declare le fournisseur
   hk-sinfano.py --stdout   affiche la cle sur stdout, messages sur stderr (utilise par install.sh)
 Codes de sortie : 0 connecte, 1 passe ou delai depasse, 2 erreur reseau.
-Entree : SINFANO_URL (test), HK_LANG (fr, sinon en), HERMES_HOME, HK_HOME.
+Entree : SINFANO_URL (test), HK_LANG (fr, th, sinon en), HERMES_HOME, HK_HOME.
 """
 
 import json
@@ -21,30 +21,43 @@ from pathlib import Path
 
 URL = os.environ.get("SINFANO_URL", "https://sinfano.com").rstrip("/")
 HA = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes"))
-FR = os.environ.get("HK_LANG") == "fr"
+LANG = os.environ.get("HK_LANG", "en")
+LANG = LANG if LANG in ("fr", "th") else "en"
+# (en, fr, th) : l'anglais sert de repli
 T = {
     "open": (
-        "Ouvre ce lien, connecte-toi, puis clique « Connecter ce kit »",
         'Open this link, log in, then click "Connect this kit"',
+        "Ouvre ce lien, connecte-toi, puis clique « Connecter ce kit »",
+        'เปิดลิงก์นี้ เข้าสู่ระบบ แล้วกดปุ่ม "Connect this kit"',
     ),
-    "code": ("Code à vérifier sur la page", "Code to check on the page"),
+    "code": ("Code to check on the page", "Code à vérifier sur la page", "รหัสที่ต้องตรงกับในหน้าเว็บ"),
     "wait": (
-        "En attente de ta validation (Entrée pour passer)...",
         "Waiting for you to approve (Enter to skip)...",
+        "En attente de ta validation (Entrée pour passer)...",
+        "รอคุณกดยืนยัน (กด Enter เพื่อข้าม)...",
     ),
-    "ok": ("Sinfano connecté", "Sinfano connected"),
+    "ok": ("Sinfano connected", "Sinfano connecté", "เชื่อมต่อ Sinfano แล้ว"),
     "skip": (
-        "Sinfano passé : relance avec `hk sinfano`",
         "Sinfano skipped: run `hk sinfano` later",
+        "Sinfano passé : relance avec `hk sinfano`",
+        "ข้าม Sinfano: ทำภายหลังด้วย `hk sinfano`",
     ),
-    "late": ("Délai dépassé : relance avec `hk sinfano`", "Timed out: run `hk sinfano` again"),
-    "net": ("Sinfano injoignable", "Sinfano unreachable"),
-    "model": ("Sinfano apparaît dans /model", "Sinfano now shows in /model"),
+    "late": (
+        "Timed out: run `hk sinfano` again",
+        "Délai dépassé : relance avec `hk sinfano`",
+        "หมดเวลา: รัน `hk sinfano` อีกครั้ง",
+    ),
+    "net": ("Sinfano unreachable", "Sinfano injoignable", "เชื่อมต่อ Sinfano ไม่ได้"),
+    "model": (
+        "Sinfano now shows in /model",
+        "Sinfano apparaît dans /model",
+        "Sinfano จะแสดงใน /model",
+    ),
 }
 
 
 def say(k: str, *suite: str) -> None:
-    print(" ".join((T[k][0 if FR else 1], *suite)), file=sys.stderr)
+    print(" ".join((T[k][{"en": 0, "fr": 1, "th": 2}[LANG]], *suite)), file=sys.stderr)
 
 
 def post(chemin: str, corps: dict | None = None) -> tuple[int, dict]:

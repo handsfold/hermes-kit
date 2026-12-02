@@ -36,7 +36,7 @@ skills, des hooks et des garde-fous testés chaque jour.
 ## Démarrage rapide
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/handsfold/hermes-kit/master/install/install.sh | HK_LANG=fr bash
+curl -fsSL https://raw.githubusercontent.com/handsfold/hermes-kit/master/install/install.sh | bash
 ```
 
 Puis, dans Telegram :
@@ -61,7 +61,7 @@ Relancer la commande est sans risque : chaque étape déjà faite est sautée.
 - **Des outils de mesure** : jetons, coût par modèle, skills qui se déclenchent et ce qu'elles apportent (`hk banc`).
 - **Des mises à jour sûres** : essai hebdomadaire de la version suivante de Hermes, tes réglages jamais écrasés.
 
-Anglais par défaut. Français avec `HK_LANG=fr`.
+L'installateur demande d'abord ta langue (English, Français, ไทย ; Entrée garde celle du système). Pour sauter la question : `HK_LANG=en|fr|th`. Sans terminal, il prend `HK_LANG`, sinon l'anglais.
 
 ## Fournisseur facultatif : Sinfano
 
@@ -116,7 +116,7 @@ L'installateur ajoute `hk` :
 
 | Variable | Effet |
 |---|---|
-| `HK_LANG=fr` | Menus et messages en français. Défaut `en`. |
+| `HK_LANG=en\|fr\|th` | Langue de l'installateur et des messages `hk`. Demandée une fois avec un terminal, sinon `en`. |
 | `HK_PATCHES=1` | Applique la série de patchs Hermes sur une branche locale. Coupé par défaut. |
 | `HK_TELEGRAM_TOKEN`, `HK_TELEGRAM_USER` | Saute les questions Telegram (installation sans surveillance). |
 | `HK_PIXEL_IP=<ip>` | Ajoute Creeper, une bulle Android pilotée par ADB. Jamais obligatoire. |

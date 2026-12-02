@@ -7,7 +7,7 @@ curl -fsSL https://raw.githubusercontent.com/handsfold/hermes-kit/master/install
 Requirements: a Claude Code subscription (claude.ai login) and a Telegram bot token from @BotFather.
 Linux, macOS and Windows (through WSL2: run `wsl --install` first, then the command above inside Ubuntu).
 
-The kit speaks English by default. For French, add `HK_LANG=fr` to the command (see Language below).
+The installer first asks one question: the language (1 English, 2 Français, 3 ไทย). Enter takes your system language. See Language below.
 
 ## Telegram: 3 gestures
 
@@ -42,7 +42,7 @@ Re-running the command is safe: every step is skipped when already done.
 All optional, see `install/env.exemple`. Pass them in the environment, never as arguments.
 
 - `HK_PRENOM`, `HK_TELEGRAM_TOKEN`, `HK_TELEGRAM_USER`: skip the questions. `HK_TELEGRAM_USER` is your numeric Telegram id; when set, the installer does not wait for Start.
-- `HK_LANG`: `en` (default) or `fr`. See Language.
+- `HK_LANG`: `en`, `fr` or `th`. Skips the language question. See Language.
 - `HK_PATCHES=1`: apply the optional Hermes patch series (default 0, official Hermes only).
 - `HK_TELEGRAM_ATTENTE`: seconds to wait for Start (default 180). `HK_TOPICS_ATTENTE`: seconds to wait for Hermes to create the topics (default 60).
 - `HK_CI=1`: test mode for the installation test in CI. It skips only the `getMe` check, so a fake token passes. Never use it on a real install.
@@ -55,7 +55,7 @@ All optional, see `install/env.exemple`. Pass them in the environment, never as 
 
 ## Language
 
-`HK_LANG` is `en` by default and `fr` as an option. It sets the language of the test message and writes the key `langue` in `~/.hermes/telegram-menus.json`, the single setting for the Telegram menus. The button "Language / Langue" in `/menu` switches it later (`menu:lang`).
+With a terminal, the installer asks the language once (English, Français, ไทย), preselecting your system language (`LANG`). Without a terminal it uses `HK_LANG`, else `en`. Questions, step messages, the Sinfano step and `hk sinfano` follow it; any string not translated stays in English. The choice is saved with your answers (`~/.config/hermes-kit/reponses`), so `hk` reuses it. Hermes menus exist in English and French (Thai users get English menus). `HK_LANG` writes the key `langue` in `~/.hermes/telegram-menus.json`, the single setting for the Telegram menus. The button "Language / Langue" in `/menu` switches it later (`menu:lang`).
 
 ## Creeper (optional)
 

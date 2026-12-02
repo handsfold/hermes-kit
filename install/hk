@@ -5,6 +5,9 @@ set -uo pipefail
 
 ETAT_DIR="$HOME/.config/hermes-kit"
 HK_HOME=$(cat "$ETAT_DIR/home" 2>/dev/null || echo "$HOME/.hermes-kit")
+# Language chosen at install time (HK_LANG from the environment wins): hk audit, hk sinfano.
+[ -n "${HK_LANG:-}" ] || HK_LANG=$(sed -n "s/^HK_LANG=//p" "$ETAT_DIR/reponses" 2>/dev/null | head -1)
+export HK_LANG
 HERMES_HOME=${HERMES_HOME:-$HOME/.hermes}
 HERMES_BIN="$HERMES_HOME/hermes-agent/venv/bin/hermes"
 [ -x "$HERMES_BIN" ] || HERMES_BIN=$(command -v hermes || echo hermes)
