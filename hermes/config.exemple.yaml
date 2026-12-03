@@ -861,6 +861,7 @@ plugins:
     - aiguilleur
     - goal-preuve
     - groq-provider
+    - maj-bouton
     - mode-objectif
     - order-command
     - quota-bouton

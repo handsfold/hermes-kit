@@ -1,0 +1,5 @@
+name: maj-bouton
+version: 1.0.0
+description: "Boutons de la proposition de mise a jour du kit : Mettre a jour, Plus tard, Toujours automatiquement."
+author: hermes-kit
+kind: standalone

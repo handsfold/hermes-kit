@@ -162,6 +162,14 @@ choisir_langue() {
 
 dire()  { printf '\033[1;34m==>\033[0m %s\n' "$(tt "$*")"; }
 ok()    { printf '\033[1;32m ok \033[0m %s\n' "$(tt "$*")"; }
+# Automatic update (HK_RELANCE_DOUCE=1): never cut a running conversation, drain with hermes-relance.
+START_NOW=--start-now
+relancer_gw() {
+  if [ "${HK_RELANCE_DOUCE:-0}" = 1 ] && command -v hermes-relance >/dev/null 2>&1; then
+    hermes-relance >>"$JOURNAL" 2>&1 || avert "soft gateway relaunch failed: run hermes-relance"
+  else "$HERMES_BIN" gateway restart >>"$JOURNAL" 2>&1 || true; fi
+}
+[ "${HK_RELANCE_DOUCE:-0}" = 1 ] && START_NOW=
 avert() { printf '\033[1;33m !! \033[0m %s\n' "$(tt "$*")"; }
 a()     { command -v "$1" >/dev/null 2>&1; }
 # fatal "message" [code]: the HK_ETAPE=... ko line, then exit with the given code.
@@ -830,8 +838,8 @@ if [ "${HK_SANS_SERVICES:-0}" != 1 ]; then
         mkdir -p "$HOME/.config/systemd/user/hermes-gateway.service.d"
         cp "$HK_HOME/install/services/hermes-gateway-relance.conf" "$HOME/.config/systemd/user/hermes-gateway.service.d/hermes-kit-relance.conf"
         systemctl --user daemon-reload
-        "$HERMES_BIN" gateway install --force --start-now --start-on-login >>"$JOURNAL" 2>&1 || avert "hermes gateway install failed"
-        "$HERMES_BIN" gateway restart >>"$JOURNAL" 2>&1 || true
+        "$HERMES_BIN" gateway install --force $START_NOW --start-on-login >>"$JOURNAL" 2>&1 || avert "hermes gateway install failed"
+        relancer_gw
         # Hermes update attempt every Monday: it never changes the service.
         for u in hermes-maj-hebdo.service hermes-maj-hebdo.timer; do
           sed -e "s|\$HOME|$HOME|g" "$HK_HOME/install/services/$u" > "$HOME/.config/systemd/user/$u"
@@ -873,8 +881,8 @@ if [ "${HK_SANS_SERVICES:-0}" != 1 ]; then
       rendre "$HK_HOME/install/services/com.hermeskit.claude-proxy.plist.tpl" > "$PL"
       launchctl bootout "gui/$(id -u)" "$PL" >/dev/null 2>&1 || true
       launchctl bootstrap "gui/$(id -u)" "$PL" >>"$JOURNAL" 2>&1 || avert "launchctl bootstrap failed"
-      "$HERMES_BIN" gateway install --force --start-now --start-on-login >>"$JOURNAL" 2>&1 || avert "hermes gateway install failed"
-      "$HERMES_BIN" gateway restart >>"$JOURNAL" 2>&1 || true
+      "$HERMES_BIN" gateway install --force $START_NOW --start-on-login >>"$JOURNAL" 2>&1 || avert "hermes gateway install failed"
+      relancer_gw
       ;;
   esac
 fi
@@ -894,7 +902,7 @@ if [ "${HK_SANS_SERVICES:-0}" != 1 ] && [ "${HK_CI:-}" != 1 ]; then
   done
   if HK_HOME="$HK_HOME" HERMES_HOME="$HERMES_HOME" HK_TELEGRAM_USER="$HK_TELEGRAM_USER" python3 "$HK_HOME/install/poser.py" --topics >/dev/null 2>&1; then
     poser_lancer || fatal "placing files failed (phase 2)"
-    "$HERMES_BIN" gateway restart >>"$JOURNAL" 2>&1 || true
+    relancer_gw
     HK_QG_THREAD=$(HK_HOME="$HK_HOME" HERMES_HOME="$HERMES_HOME" HK_TELEGRAM_USER="$HK_TELEGRAM_USER" python3 "$HK_HOME/install/poser.py" --topics | tr ' ' '\n' | sed -n 's/^QG=//p')
     ok "QG topics created (QG thread $HK_QG_THREAD)"
     etape_ok

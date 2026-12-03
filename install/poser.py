@@ -552,7 +552,7 @@ def fusion_permissions(miennes: dict) -> dict:
 def poser_telemetrie():
     """Les scripts lus par Hermes vont dans HERMES_HOME/scripts : les statistiques (inertes sans
     consentement ni jeton) et l'aiguilleur de skills, que charge le plugin aiguilleur."""
-    for nom in ("hk-telemetrie.py", "hk-aiguilleur.py"):
+    for nom in ("hk-telemetrie.py", "hk-aiguilleur.py", "hk-maj-verif.py"):
         src = HK_HOME / "install" / nom
         if not src.exists():
             continue
@@ -560,6 +560,10 @@ def poser_telemetrie():
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dst)
         dst.chmod(0o755)
+    # Plugin des boutons de mise a jour : hors hermes/plugins, que la synchro vide a chaque import.
+    plug = HK_HOME / "install" / "plugins-kit" / "maj-bouton"
+    if plug.is_dir():
+        shutil.copytree(plug, HA / "plugins" / "maj-bouton", dirs_exist_ok=True)
 
 
 MARQUE_DEBUT = "<!-- HERMES-KIT:DEBUT -->"

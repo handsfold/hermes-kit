@@ -108,6 +108,8 @@ hk logs       # follow both services
 hk restart
 hk doctor     # full checklist
 hk update     # git pull (or the club link again), then re-run the installer
+hk maj-auto on|off   # daily check (04:30) offers updates in Telegram (Update now / Later / Always automatically); "on" updates by itself, soft gateway relaunch
+hk maj-verif         # check now (terminal message without Telegram)
 hk reparer    # Claude Code reads the doctor report and fixes the machine
 hk telemetrie voir   # statistics: on, off, what is sent
 ```

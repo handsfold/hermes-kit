@@ -15,6 +15,22 @@
       "deliver": "local",
       "script": "hk-telemetrie.py",
       "enabled": true
+    },
+    {
+      "name": "Proposition de mise a jour du kit",
+      "schedule": {
+        "kind": "cron",
+        "expr": "30 4 * * *",
+        "display": "30 4 * * *"
+      },
+      "schedule_display": "30 4 * * *",
+      "repeat": {
+        "times": null,
+        "completed": 0
+      },
+      "deliver": "local",
+      "script": "hk-maj-verif.py",
+      "enabled": true
     }
   ]
 }
