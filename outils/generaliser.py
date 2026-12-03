@@ -33,6 +33,11 @@ DOSSIERS = [
     "hermes/plugins",
     "pixelgarde",
     "claude",
+    "contexte/bin",
+    "contexte/methodes",
+    "install/services",
+    "install/poser.py",
+    "install/install.sh",
 ]
 SUFFIXES = {".py", ".patch", ".md", ".html", ".sh", ".yaml", ".yml", ".json", ".txt"}
 # fournisseur local de l'auteur dans la liste de /order
@@ -41,7 +46,10 @@ D = "chatgpt" + "-proxy"
 
 def texte(racine: Path) -> None:
     for d in DOSSIERS:
-        for f in (racine / d).rglob("*"):
+        dossier = racine / d
+        if not dossier.is_dir():
+            continue
+        for f in dossier.rglob("*"):
             if not f.is_file() or f.suffix not in SUFFIXES:
                 continue
             try:

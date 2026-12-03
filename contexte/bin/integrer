@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""integrer : fusionne les chantiers `pret` (commit, rebase, porte, ff-only). Jamais de push."""
+import sys, os, json, fcntl, subprocess, shutil, time, argparse, tempfile
+HOME = os.path.expanduser("~")
+REG = os.environ.get("INTEGRER_REG", HOME + "/.claude/chantiers.json")
+FOND = os.environ.get("INTEGRER_FOND", HOME + "/.claude/agents-fond")
+VERROU = os.environ.get("INTEGRER_VERROU", HOME + "/.claude/integrer.lock")
+CTX = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+def _portes_de():
+    # chantier est un script sans .py qui lance argparse a l'import : on n'execute que ses definitions.
+    src = open(CTX + "/bin/chantier").read().split("\np = argparse.ArgumentParser()")[0]
+    ns = {"__file__": CTX + "/bin/chantier", "__name__": "chantier_defs"}
+    exec(compile(src, "chantier", "exec"), ns)
+    return ns["portes_de"]
+
+def git(d, *a):
+    return subprocess.run(["git", "-C", d, *a], capture_output=True, text=True)
+
+def lire(p):
+    try: return open(p).read().strip()
+    except OSError: return ""
+
+def lire_reg():
+    try: return json.load(open(REG))
+    except Exception: return []
+
+def ecrire(aid, **champs):
+    with open(REG + ".lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        reg = lire_reg()  # relu sous verrou
+        for c in reg:
+            if c.get("agent") == aid:
+                c.update(champs, fusion_date=time.strftime("%Y-%m-%d %H:%M:%S"))
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(REG))
+        with os.fdopen(fd, "w") as f: json.dump(reg, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, REG)
+
+def qg(c, titre, resume):
+    cmd = os.environ.get("INTEGRER_QG") or shutil.which("qg-attente")
+    if cmd:
+        subprocess.run([cmd, "add", titre, "--resume", resume[:3000], "--source", "integrer:" + c["agent"],
+                        "--regime", "question"], capture_output=True)
+
+def echec(c, etat, detail, titre):
+    ecrire(c["agent"], fusion=etat, fusion_detail=detail)
+    qg(c, f"{titre} : {c.get('nom','')}", detail)
+    print(f"{c['agent']} {etat} : {detail[:200]}")
+
+def candidat(c):
+    d = f"{FOND}/{c['agent']}"
+    st = c.get("statut") or lire(d + "/statut")
+    wt = c.get("worktree") or lire(d + "/worktree")
+    return st == "pret" and wt and os.path.isdir(wt) and c.get("fusion") != "fusionne"
+
+def integrer(c):
+    aid, d = c["agent"], f"{FOND}/{c['agent']}"
+    wt = c.get("worktree") or lire(d + "/worktree")
+    br = lire(d + "/branche") or git(wt, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    # depot principal = premier worktree liste ; sa branche courante = base
+    main = git(wt, "worktree", "list", "--porcelain").stdout.split("\n")[0].split(" ", 1)[1]
+    base = git(main, "symbolic-ref", "--short", "HEAD").stdout.strip()
+    if not base or br == base:
+        return print(f"{aid} ignore : base introuvable ou branche = base")
+    git(wt, "add", "-A")
+    if git(wt, "diff", "--cached", "--quiet").returncode:
+        msg = (c.get("objectif") or c.get("nom") or aid).strip().splitlines()[0][:72]
+        r = git(wt, "commit", "-q", "-m", msg)
+        if r.returncode: return echec(c, "porte_rouge", "commit refuse : " + (r.stderr or r.stdout)[-800:], "COMMIT REFUSE")
+    # Base deja contenue : rien a rejouer. Branche avec merges (conflits deja resolus) : merge de la base,
+    # car un rebase aplatirait les merges et rejouerait leurs conflits (sinfano, 2026-12-03).
+    if git(wt, "merge-base", "--is-ancestor", base, "HEAD").returncode:
+        fusions = git(wt, "rev-list", "--merges", f"{base}..HEAD").stdout.strip()
+        r = git(wt, "merge", "--no-edit", base) if fusions else git(wt, "rebase", base)
+        if r.returncode:
+            fich = git(wt, "diff", "--name-only", "--diff-filter=U").stdout.split()
+            git(wt, "merge" if fusions else "rebase", "--abort")
+            return echec(c, "conflit", "%s sur %s, fichiers : %s" % ("merge" if fusions else "rebase", base, ", ".join(fich) or "?"), "CONFLIT")
+    porte = os.environ.get("INTEGRER_PORTE")
+    if porte is None:
+        porte, _ = _portes_de()(main)
+    if not porte:
+        return echec(c, "porte_rouge", "aucune porte exploitable", "PORTE ABSENTE")
+    r = subprocess.run(porte, shell=True, cwd=wt, capture_output=True, text=True)
+    if r.returncode:
+        return echec(c, "porte_rouge", (r.stdout + r.stderr)[-1200:], "PORTE ROUGE")
+    touches = set(git(wt, "diff", "--name-only", f"{base}...{br}").stdout.split())
+    sales = {l[3:].split(" -> ")[-1].strip('"') for l in git(main, "status", "--porcelain").stdout.splitlines()}
+    if touches & sales:
+        return echec(c, "conflit", "depot_principal_sale : " + ", ".join(sorted(touches & sales)), "DEPOT PRINCIPAL SALE")
+    r = git(main, "merge", "--ff-only", br)
+    if r.returncode:
+        return echec(c, "conflit", "ff-only refuse : " + (r.stderr or r.stdout)[-600:], "FUSION REFUSEE")
+    ecrire(aid, fusion="fusionne", fusion_detail="")
+    if git(wt, "status", "--porcelain").stdout.strip() == "" and git(main, "worktree", "remove", wt).returncode == 0:
+        git(main, "branch", "-d", br)
+    print(f"{aid} fusionne dans {base}")
+
+def main():
+    p = argparse.ArgumentParser(); p.add_argument("id", nargs="?"); p.add_argument("--essai", action="store_true")
+    a = p.parse_args()
+    os.makedirs(os.path.dirname(VERROU), exist_ok=True)
+    with open(VERROU, "w") as lk:
+        try: fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError: sys.exit("un autre integrateur tourne")
+        cands = [c for c in lire_reg() if candidat(c) and a.id in (None, c["agent"])]
+        for c in cands:
+            if a.essai: print("candidat :", c["agent"], c.get("nom", ""))
+            else: integrer(c)
+        if not cands: print("aucun candidat")
+
+main()

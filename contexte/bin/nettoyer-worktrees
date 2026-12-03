@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Nettoyage quotidien des worktrees (plan chantier robuste, point 6).
+
+Fusionne + propre : worktree remove puis branch -d (jamais -D, jamais --force).
+Sinon inactif depuis 7 jours : liste seulement. Defaut --essai ; --appliquer agit.
+"""
+import argparse, os, subprocess, sys, time
+from datetime import date
+
+RACINES = ["~/Bureau/Projets/business", "~/Bureau/Projets/perso"]
+PROF, JOURS = 4, 7
+SORTIE = os.path.expanduser("~/Bureau/Projets/contexte/audits")
+
+
+def git(repo, *a):
+    r = subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)
+    return r.returncode, r.stdout.strip(), r.stderr.strip()
+
+
+def depots(racine):
+    racine = os.path.expanduser(racine)
+    base = racine.count(os.sep)
+    for d, noms, _ in os.walk(racine):
+        if ".git" in noms or os.path.isdir(os.path.join(d, ".git")):
+            if os.path.isdir(os.path.join(d, ".git")):  # principal seulement
+                yield d
+            noms[:] = []
+            continue
+        noms[:] = [n for n in noms if n not in ("node_modules", ".git")]
+        if d.count(os.sep) - base >= PROF:
+            noms[:] = []
+
+
+def worktrees(repo):
+    out = git(repo, "worktree", "list", "--porcelain")[1]
+    for bloc in out.split("\n\n")[1:]:  # le 1er est le principal
+        w = dict(l.split(" ", 1) if " " in l else (l, "") for l in bloc.splitlines())
+        if "worktree" in w:
+            yield w["worktree"], w.get("branch", "").removeprefix("refs/heads/")
+
+
+def principale(repo):
+    rc, b, _ = git(repo, "symbolic-ref", "--short", "HEAD")
+    return b if rc == 0 else None
+
+
+def age_creation(wt):
+    """Jours depuis la creation du worktree (fichier .git ecrit par worktree add)."""
+    try: return (time.time() - os.stat(os.path.join(wt, ".git")).st_mtime) / 86400
+    except OSError: return 0
+
+
+def activite(wt):
+    """Jours depuis la derniere activite : dernier commit ou fichier suivi modifie."""
+    t = 0
+    rc, o, _ = git(wt, "log", "-1", "--format=%ct")
+    if rc == 0 and o:
+        t = int(o)
+    rc, o, _ = git(wt, "ls-files", "-m", "-o", "--exclude-standard")
+    for f in o.splitlines()[:2000]:
+        try:
+            t = max(t, int(os.stat(os.path.join(wt, f)).st_mtime))
+        except OSError:
+            pass
+    return (time.time() - t) / 86400
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    g = ap.add_mutually_exclusive_group()
+    g.add_argument("--essai", action="store_true")
+    g.add_argument("--appliquer", action="store_true")
+    ap.add_argument("--racine", action="append", help="tests")
+    ap.add_argument("--rapport", help="tests")
+    a = ap.parse_args()
+    agir = a.appliquer
+    lignes, c = [], dict(depots=0, worktrees=0, supprimes=0, a_supprimer=0, gardes_sales=0, non_fusionnes=0, inactifs=0, erreurs=0)
+    inactifs = []
+    for racine in a.racine or RACINES:
+        for repo in depots(racine):
+            c["depots"] += 1
+            base = principale(repo)
+            for wt, br in worktrees(repo):
+                c["worktrees"] += 1
+                if not br or br.startswith("sauvegarde-") or not base or br == base:
+                    continue
+                fusionne = git(repo, "merge-base", "--is-ancestor", br, base)[0] == 0
+                propre = git(wt, "status", "--porcelain")[1] == "" if os.path.isdir(wt) else False
+                if fusionne and propre and age_creation(wt) >= 1:  # garde : un worktree neuf est propre et "fusionne"
+                    c["a_supprimer"] += 1
+                    if not agir:
+                        lignes.append(f"- A SUPPRIMER {wt} ({br})")
+                        continue
+                    r1 = git(repo, "worktree", "remove", wt)
+                    r2 = git(repo, "branch", "-d", br) if r1[0] == 0 else r1
+                    if r2[0] == 0:
+                        c["supprimes"] += 1; lignes.append(f"- SUPPRIME {wt} ({br})")
+                    else:
+                        c["erreurs"] += 1; lignes.append(f"- ERREUR {wt} ({br}) : {r2[2]}")
+                    continue
+                c["gardes_sales" if fusionne else "non_fusionnes"] += 1
+                j = activite(wt)
+                if j >= JOURS:
+                    c["inactifs"] += 1
+                    inactifs.append(f"- {wt} ({br}) : {j:.0f} j, {'fusionnee' if fusionne else 'non fusionnee'}, {'propre' if propre else 'sale'}")
+            if agir:
+                git(repo, "worktree", "prune")
+    rap = [f"# Nettoyage worktrees {date.today()} ({'applique' if agir else 'essai'})", "",
+           " ".join(f"{k}={v}" for k, v in c.items()), "", "## Actions", *(lignes or ["- aucune"]),
+           "", f"## Inactifs >= {JOURS} j (listes, sans action)", *(inactifs or ["- aucun"]), "",
+           "## Activation du timer (non active)",
+           "`systemctl --user daemon-reload && systemctl --user enable --now nettoyer-worktrees.timer`"]
+    texte = "\n".join(rap) + "\n"
+    chemin = a.rapport or os.path.join(SORTIE, f"nettoyage-worktrees-{date.today()}.md")
+    os.makedirs(os.path.dirname(chemin), exist_ok=True)
+    open(chemin, "w").write(texte)
+    print(texte)
+
+
+main()

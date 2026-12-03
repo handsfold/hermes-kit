@@ -26,4 +26,6 @@ else
   echo "regles de desidentification absentes : $SED"
 fi
 bash outils/verifier-formats.sh
+python3 outils/generaliser.py
+python3 -c 'from pathlib import Path; [p.write_text(p.read_text().replace(chr(86)+chr(74), chr(85)+chr(83)+chr(69)+chr(82))) for p in (Path("contexte/bin/chantier"), Path("contexte/methodes/chantier.md"))]'
 bash outils/audit.sh

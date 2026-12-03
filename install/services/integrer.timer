@@ -1,0 +1,7 @@
+[Unit]
+Description=Integrateur des chantiers toutes les 10 min
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+[Install]
+WantedBy=timers.target

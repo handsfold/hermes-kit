@@ -1,0 +1,6 @@
+[Unit]
+Description=Nettoyage des worktrees fusionnes et propres
+
+[Service]
+Type=oneshot
+ExecStart=$HOME/Bureau/Projets/contexte/bin/nettoyer-worktrees --appliquer

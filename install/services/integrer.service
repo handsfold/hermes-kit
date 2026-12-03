@@ -1,0 +1,5 @@
+[Unit]
+Description=Integrateur automatique des chantiers prets (commit, rebase, porte, ff-only)
+[Service]
+Type=oneshot
+ExecStart=$HOME/Bureau/Projets/contexte/bin/integrer

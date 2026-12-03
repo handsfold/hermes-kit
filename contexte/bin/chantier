@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+"""chantier : registre des agents qui modifient du code + agent consultant.
+  chantier lancer "<objectif>" --zone <chemin> [--zone ...] [--nom N] [--modele M]
+                     [--sujet S] [--sans-worktree] [--sans-porte] [--force]
+  chantier liste [--sujets] | tick | voir <id> | fusionner <id> | consulter "<question>" [--zone <chemin>]
+  chantier abandonner <id>
+Un chantier est actif tant que son agent-fond est en_attente ou en_cours (pid vivant).
+Une zone est un fichier ou dossier ; deux zones se chevauchent si l'une contient l'autre.
+Le worktree est automatique (branche neuve, isolement git) sauf --sans-worktree.
+La porte vient du champ « Portes » de la fiche du projet : sans porte, le chantier
+n'est pas lance, sauf --sans-porte assume.
+--sujet <cle> : meme depot + meme sujet = meme worktree repris. Zone prise par un autre
+sujet : demande mise en file (en_file), `chantier tick` la lance quand c'est libre.
+Plafond : 12 chantiers actifs par depot, 8 au total (CHANTIER_MAX_DEPOT / _TOTAL),
+--force pour depasser sciemment."""
+import sys, os, re, json, unicodedata, fcntl, subprocess, time, argparse, shutil, pwd
+from pathlib import Path
+BASE = os.path.expanduser("~")
+HOME = BASE  # l'agent-fond est sous ~/bin : HOME reste la reference pour lui
+REG = HOME + "/.claude/chantiers.json"
+FOND = HOME + "/.claude/agents-fond"
+# Le contexte se resout depuis l'emplacement du script : il reste juste quand
+# HOME est deplace (tests) ou quand le depot contexte bouge.
+CTX = os.environ.get("CHANTIER_CONTEXTE", os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+
+def modele(cle, defaut):
+    """env > contexte/modeles.env > valeur en dur."""
+    if os.environ.get(cle): return os.environ[cle]
+    try:
+        for l in open(CTX + "/modeles.env"):
+            if l.startswith(cle + "="): return l.split("=", 1)[1].split("#")[0].strip() or defaut
+    except OSError: pass
+    return defaut
+
+def lire_reg():
+    try: return json.load(open(REG))
+    except Exception: return []
+
+def statut(aid):
+    d = f"{FOND}/{aid}"
+    try: s = open(d + "/statut").read().strip()
+    except Exception: return "inconnu"
+    if s == "en_cours":
+        try: os.kill(int(open(d + "/pid").read().strip()), 0)
+        except Exception: return "interrompu"
+    return s
+
+def actif(c): return c.get("statut") != "en_file" and statut(c["agent"]) in ("en_attente", "en_cours")
+
+def norm(z): return os.path.realpath(os.path.expanduser(z)).rstrip("/")
+
+def chevauche(a, b): return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+def actifs(): return [c for c in lire_reg() if actif(c)]
+
+def projet_de(chemin):
+    """Le dossier de projet (racine git) qui contient ce chemin, sinon vide."""
+    p = norm(chemin)
+    racine = os.path.dirname(CTX)           # la racine des projets
+    while p and p != os.path.dirname(racine):
+        if os.path.exists(os.path.join(p, ".git")):
+            return p
+        if p == racine:
+            break
+        parent = os.path.dirname(p)
+        if parent == p:
+            break
+        p = parent
+    return ""
+
+def commande_de(porte):
+    """Extrait les commandes du champ « Portes » : les fragments entre accents graves.
+    Une fiche ecrit `scripts/check.sh --fast` avant tout, en clair : on ne garde que
+    ce qui est executable, sinon bash recoit la phrase entiere."""
+    # Seul le premier fragment est executable. Le reste de la ligne peut
+    # nommer une livraison interdite ou decrire une commande, sans la lancer.
+    cmds = re.findall(r"`([^`]+)`", porte)[:1]
+    if not cmds:
+        # pas d'accent grave : la ligne entiere si elle ressemble a une commande
+        cand = porte.strip()
+        return ""
+    garde = []
+    pour_la_doc = re.compile(r"(\.(md|py|yml|yaml|json|toml|ini|cfg|txt|example)$)|(/:$)")
+    for c in cmds:
+        c = c.strip()
+        if not c:
+            continue
+        # Un chemin de documentation cite dans la phrase n'est pas une commande.
+        # Les scripts (.sh) et tout ce qui commence par ./ restent.
+        if pour_la_doc.search(c.split(" ")[0]) and not c.startswith("./"):
+            continue
+        if re.search(r"deploy|deplo|livr|systemctl|\b(?:ssh|rsync|scp|curl|wget)\b", c, re.I):
+            return ""
+        if re.match(r"^[\w./~-]+", c):
+            garde.append(c)
+    return " && ".join(garde)
+
+
+def portes_de(dossier):
+    """(porte, manquants) lus par contexte-projet. Porte vide = pas de porte."""
+    r = subprocess.run([CTX + "/bin/contexte-projet", dossier, "--json"],
+                       capture_output=True, text=True)
+    try:
+        j = json.loads(r.stdout)
+    except Exception:
+        return "", ["cadrage illisible : " + (r.stderr.strip()[:150] or "?")]
+    porte = ""
+    for ligne in j.get("cadrage", "").splitlines():
+        if ligne.startswith("Portes : "):
+            brut = ligne[len("Portes : "):]
+            if re.match(r"^(aucune|pas de script|pas de porte)\b", brut.strip(), re.I):
+                return "", j.get("manquants", []) + ["la fiche annonce explicitement aucune porte"]
+            porte = commande_de(brut)
+    if not porte:
+        return "", j.get("manquants", []) + ["la fiche ne donne aucune commande de porte exploitable"]
+    return porte, j.get("manquants", [])
+
+def fond_bin():
+    """agent-fond, cherche dans le PATH puis sous le vrai dossier de l'utilisateur
+    (pas $HOME, qui peut etre deplace par un test)."""
+    trouve = os.environ.get("CHANTIER_AGENT_FOND") or shutil.which("agent-fond")
+    if trouve:
+        return trouve
+    return os.path.join(pwd.getpwuid(os.getuid()).pw_dir, "bin", "agent-fond")
+
+
+MAX_DEPOT = int(os.environ.get("CHANTIER_MAX_DEPOT", 12))
+MAX_TOTAL = int(os.environ.get("CHANTIER_MAX_TOTAL", 8))
+
+
+def plafond(zones):
+    """(raison, limite) si le plafond est atteint, sinon ("", 0).
+    Mesure de Context Studios : au-dela, on convertit du temps de frappe en
+    temps de lecture et le diff attend. Le plafond est par depot ET global."""
+    encours = actifs()
+    if len(encours) >= MAX_TOTAL:
+        return f"plafond global : {len(encours)} chantiers actifs, {MAX_TOTAL} au plus", MAX_TOTAL
+    p = projet_de(zones[0]) if zones else ""
+    if p:
+        n = sum(1 for c in encours if c["zones"] and projet_de(c["zones"][0]) == p)
+        if n >= MAX_DEPOT:
+            return f"plafond par depot : {n} chantiers actifs sur {os.path.basename(p)}, {MAX_DEPOT} au plus", MAX_DEPOT
+    return "", 0
+
+
+def slug(t):
+    t = unicodedata.normalize("NFKD", t).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", t).strip("-")[:40].strip("-")
+
+
+def reutilisable(reg, projet, sujet):
+    """Dernier chantier du meme depot et du meme sujet dont le worktree vaut encore :
+    actif, ou pret / echec_porte sans fusion faite."""
+    for c in reversed(reg):
+        if c.get("projet") != projet or c.get("sujet") != sujet or not c.get("worktree"):
+            continue
+        if not os.path.isdir(c["worktree"]): continue
+        if actif(c) or (statut(c["agent"]) in ("pret", "echec_porte") and c.get("fusion") != "fusionne"):
+            return c
+    return None
+
+
+def cadrer(projet):
+    r = subprocess.run([CTX + '/bin/contexte-projet', projet, '--json'], capture_output=True, text=True, timeout=30)
+    try: j = json.loads(r.stdout)
+    except ValueError: sys.exit('cadrage projet illisible')
+    if r.returncode or j.get('manquants'):
+        sys.exit('cadrage incomplet : ' + '; '.join(j.get('manquants', [])))
+    return j
+
+
+def ecrire_reg(reg):
+    json.dump(reg, open(REG + ".tmp", "w"), ensure_ascii=False, indent=1)
+    os.replace(REG + ".tmp", REG)
+
+
+def demarrer(q, contexte, porte, reg):
+    """Lance l'agent (verrou du registre tenu par l'appelant). Rend l'entree de registre."""
+    zones, projet, sujet = q["zones"], q["projet"], q["sujet"]
+    repris = None if q["sans_worktree"] else reutilisable(reg, projet, sujet)
+    reste = "\n".join(f"- {c['nom']} (agent {c['agent']}) : {c['objectif'][:100]} | zones : {', '.join(c['zones'])}" for c in actifs()) or "- aucun"
+    consigne = (f"MISSION : {q['objectif']}\n\nZONES AUTORISEES (relatives a ta racine de travail, y compris en worktree) : {', '.join(os.path.relpath(z, projet) for z in zones)}\n"
+                f"Hors de ces zones tu LIS seulement. Si le travail exige de modifier ailleurs, arrete-toi et dis-le dans ton rapport.\n\n"
+                f"AUTRES AGENTS ACTIFS EN CE MOMENT (ne touche pas a leurs zones) :\n{reste}\n\n"
+                f"CADRAGE AU LANCEMENT (etat du depot principal, pas celui de ton worktree) :\n{contexte['cadrage']}\n\n"
+                f"CONTEXTE : lis d'abord le CLAUDE.md du projet. La fiche exacte est "
+                f"{CTX}/{contexte.get('contrat', {}).get('fiche') or 'projets/<nom>.md'}.\n"
+                f"REGLES : pas de push ni de deploiement sans ordre, commit seulement si la mission le demande ; aucun message a un tiers ; aucun tiret long. "
+                f"Teste ce que tu changes, cite la commande et sa sortie dans le rapport. Rapport final court : fait, verifie, pas verifie.")
+    argv = [fond_bin(), "lancer", consigne, "--nom", q["nom"], "--modele", q["modele"], "--regime", "review", "--central"]
+    if repris:
+        consigne += (f"\n\nREPRISE : le sujet « {sujet} » a deja un worktree. Tu travailles dans {repris['worktree']} "
+                     f"(branche {repris.get('branche', '?')}), avec le travail deja fait. Lis `git log` et `git status` d'abord, puis poursuis sans le refaire.")
+        argv[2] = consigne
+        argv += ["--dossier", repris["worktree"]]
+    else:
+        argv += ["--dossier", projet]
+        if not q["sans_worktree"]: argv += ["--worktree", q["nom"]]
+    if porte: argv += ["--portes", porte]
+    topic = os.environ.get("HERMES_TOPIC")
+    if topic: argv += ["--cible", topic]
+    r = subprocess.run(argv, capture_output=True, text=True)
+    aid = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ""
+    if r.returncode or not re.fullmatch(r"\d{8}-\d{6}-\d+", aid):
+        sys.exit("Echec du lancement : " + (r.stderr.strip()[:300] or r.stdout.strip()[:300] or "?"))
+    d = Path(FOND) / aid
+    if repris:   # agent-fond ne sait pas reprendre : on lui laisse les fichiers que fusionner et la revue lisent
+        for f, v in (("worktree", repris["worktree"]), ("branche", repris.get("branche", "")), ("dossier.src", projet)):
+            if v: (d / f).write_text(v + "\n")
+    wt = br = ""
+    try:
+        wt = (d / "worktree").read_text().strip(); br = (d / "branche").read_text().strip()
+    except OSError: pass
+    return {"agent": aid, "nom": q["nom"], "objectif": q["objectif"], "zones": zones, "debut": time.strftime("%F %T"),
+            "sujet": sujet, "projet": projet, "worktree": wt, "branche": br, "reprise": bool(repris)}
+
+
+def retenue(c):
+    """La zone reste prise : agent vivant, ou travail pret / rouge pas encore fusionne."""
+    if c.get("statut") == "en_file": return False
+    s = statut(c["agent"])
+    if s in ("en_attente", "en_cours"): return True
+    # pret : tenu jusqu'a la fusion (integrer passe toutes les 10 min), et seulement si le worktree existe.
+    # echec_porte ne tient plus : personne ne le relance seul, il bloquait la zone pour toujours (2026-12-03).
+    return s == "pret" and c.get("fusion") != "fusionne" and bool(c.get("worktree")) and os.path.isdir(c["worktree"])
+
+def conflits_sujet(zones, projet, sujet):
+    """Zones tenues par un AUTRE sujet (un meme sujet reprend son worktree)."""
+    return [(c, z, y) for c in lire_reg() if retenue(c) and not (c.get("projet") == projet and c.get("sujet") == sujet)
+            for z in zones for y in c["zones"] if chevauche(z, y)]
+
+
+def lancer(a):
+    zones = [norm(z) for z in a.zone]
+    if not zones: sys.exit("Au moins une --zone est obligatoire (fichier ou dossier que l'agent a le droit de modifier).")
+    dossier = zones[0] if os.path.isdir(zones[0]) else os.path.dirname(zones[0])
+    projet = projet_de(dossier)
+    if not projet and a.sans_worktree: projet = dossier   # lecture seule : le dossier tient lieu de projet
+    if not projet:
+        sys.exit(f"Aucun depot git au-dessus de {dossier} : chantier ne sait pas isoler. Utiliser agent-fond directement.")
+
+    if any((projet_de(z) or projet if a.sans_worktree else projet_de(z)) != projet for z in zones):
+        sys.exit("Toutes les zones doivent appartenir au meme depot git.")
+    contexte = cadrer(projet)
+    # --sans-porte signifie vraiment sans execution de porte.
+    porte, manquants = ("", []) if a.sans_porte else portes_de(projet)
+    if not porte and not a.sans_porte:
+        print(f"PAS DE PORTE pour {os.path.basename(projet)} : rien ne prouvera que le travail tient.", file=sys.stderr)
+        for m in manquants: print("  - " + m, file=sys.stderr)
+        print("Completer le champ « Portes » de la fiche (contexte/methodes/fiche-projet.md), "
+              "ou relancer avec --sans-porte.", file=sys.stderr)
+        sys.exit(3)
+
+    nom = a.nom or a.objectif[:50]
+    sujet = slug(a.sujet) if a.sujet else slug(a.nom or a.objectif)
+    if not sujet: sys.exit("--sujet vide : donner une cle avec des lettres ou chiffres.")
+    q = {"objectif": a.objectif, "zones": zones, "nom": nom, "modele": a.modele, "sujet": sujet, "projet": projet,
+         "sans_worktree": a.sans_worktree, "sans_porte": a.sans_porte, "force": a.force}
+    os.makedirs(os.path.dirname(REG), exist_ok=True)
+    with open(REG + ".lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        cf = conflits_sujet(zones, projet, sujet)
+        if cf:
+            c, z, y = cf[0]
+            reg = lire_reg()
+            n = len([c for c in reg if c.get("statut") == "en_file"]) + 1
+            reg.append(dict(q, agent=f"file-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}", statut="en_file", debut=time.strftime("%F %T")))
+            ecrire_reg(reg)
+            print(f"EN FILE (rang {n}) : {z} chevauche {y}, tenue par le chantier {c['agent']} (sujet {c.get('sujet', '?')}). "
+                  f"Rien n'est lance. `chantier tick` le lancera quand la zone sera libre (fusion faite ou abandon).")
+            return
+        raison, _ = plafond(zones)
+        if raison and not a.force:
+            print(f"PLAFOND : {raison}. Rien n'est lance. Attendre (chantier liste), ou --force pour depasser.")
+            sys.exit(4)
+        reg = lire_reg()
+        e = demarrer(q, contexte, porte, reg)
+        reg.append(e); ecrire_reg(reg)
+    print(f"LANCE {e['agent']} sujet={sujet} {'REPRIS ' if e['reprise'] else ''}worktree={e['worktree'] or '-'} zones={zones} porte={porte or 'AUCUNE'}")
+
+
+def tick(a):
+    """Lance les demandes en file dont la zone est libre. Sans danger en cron : tout sous le flock."""
+    os.makedirs(os.path.dirname(REG), exist_ok=True)
+    lances = 0
+    with open(REG + ".lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        reg = lire_reg()
+        for i, c in enumerate(reg):
+            if c.get("statut") != "en_file": continue
+            if conflits_sujet(c["zones"], c["projet"], c["sujet"]): continue
+            if not c.get("force") and plafond(c["zones"])[0]: continue
+            try:
+                contexte = cadrer(c["projet"])
+                porte = "" if c["sans_porte"] else portes_de(c["projet"])[0]
+                if not porte and not c["sans_porte"]:
+                    print(f"file {c['nom']} : pas de porte, reste en file"); continue
+                reg[i] = demarrer(c, contexte, porte, reg)
+            except SystemExit as e:
+                print(f"file {c['nom']} : {e}", file=sys.stderr); continue
+            ecrire_reg(reg); lances += 1
+            print(f"LANCE {reg[i]['agent']} sujet={c['sujet']} (venait de la file)")
+    print(f"tick : {lances} lance(s)")
+
+
+def liste(a):
+    r = lire_reg()
+    if not r: print("aucun chantier"); return
+    if a.sujets:
+        ouverts = {}
+        for c in r:
+            if c.get("sujet") and (c.get("statut") == "en_file" or retenue(c)):
+                ouverts.setdefault((os.path.basename(c.get("projet", "")), c["sujet"]), []).append(c)
+        for (p, s), cs in sorted(ouverts.items()):
+            st = ",".join(c.get("statut") or statut(c["agent"]) for c in cs)
+            wt = next((c["worktree"] for c in reversed(cs) if c.get("worktree")), "-")
+            print(f"{s}  {p}  {len(cs)} chantier(s) [{st}]  {wt}")
+        if not ouverts: print("aucun sujet ouvert")
+        return
+    for c in r: print(f"{c.get('statut') or statut(c['agent']):10} {c['agent']}  {c['nom']}  | {', '.join(c['zones'])}")
+
+def inbox(a):
+    """Vue centrale locale : aucune notification ni action implicite."""
+    rows = []
+    for c in lire_reg():
+        d = Path(FOND) / c['agent']
+        try:
+            regime = (d / 'regime').read_text().strip()
+        except OSError:
+            regime = 'review'
+        row = dict(c, statut=statut(c['agent']), regime=regime)
+        if not a.regime or regime == a.regime:
+            rows.append(row)
+    if a.json:
+        print(json.dumps(rows, ensure_ascii=False))
+    else:
+        for c in rows:
+            print(f"{c['regime']:8} {c['statut']:12} {c['agent']} {c['nom']}")
+
+
+def voir(a):
+    d = f"{FOND}/{a.id}"; print("statut:", statut(a.id))
+    for f in ("moteur", "modele", "branche", "porte.code", "coince"):
+        try: print(f"{f:10}: " + open(f"{d}/{f}").read().strip())
+        except Exception: pass
+    try:
+        j = json.load(open(d + "/claude-resultat.json")); u = j.get("usage", {})
+        print(f"modele    : {', '.join(j.get('modelUsage', {}))} | cout ${j.get('total_cost_usd')} | tokens in {u.get('input_tokens')} out {u.get('output_tokens')}")
+    except Exception: pass
+    try: print(open(d + "/resultat.md").read()[:3000])
+    except Exception: print("(pas encore de resultat)")
+    try: print("\n--- porte\n" + open(d + "/porte.log").read()[-1500:])
+    except Exception: pass
+
+def abandonner(a):
+    c = next((c for c in lire_reg() if c['agent'] == a.id), None)
+    if not c:
+        sys.exit('chantier inconnu')
+    with open(REG + '.lock', 'w') as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        if c.get('statut') == 'en_file':
+            ecrire_reg([e for e in lire_reg() if e['agent'] != a.id]); print('FILE RETIREE ' + a.id); return
+        if actif(c):
+            sys.exit('chantier encore actif : arreter explicitement avant abandon')
+        d = Path(FOND) / a.id
+        (d / 'statut').write_text('abandonne')
+    print('ABANDONNE ' + a.id + ' : worktree et traces conserves')
+
+
+def fusionner(a):
+    sys.exit(subprocess.run([fond_bin(), "fusionner", a.id]).returncode)
+
+def consulter(a):
+    """Reponse rapide, lecture seule, avec le contexte du code. Sortie : texte court pour la voix."""
+    ctx = [open(CTX + "/focus.md").read()[:1500] if os.path.exists(CTX + "/focus.md") else ""]
+    ch = "\n".join(f"- {c['nom']} : {c['objectif'][:90]} | {', '.join(c['zones'])}" for c in actifs()) or "aucun"
+    cwd = norm(a.zone) if a.zone else HOME + "/Bureau/Projets"
+    if os.path.isfile(cwd): cwd = os.path.dirname(cwd)
+    git = subprocess.run(["git", "-C", cwd, "log", "--oneline", "-5"], capture_output=True, text=True).stdout
+    prompt = (f"Tu reponds a USER, en francais, en 2 phrases maximum, sans mise en forme, a voix haute (pas de listes, pas de code lu). Tu es en LECTURE SEULE : "
+              f"tu peux lire le code (Read, Grep, Glob) mais pas modifier. Cherche vite, 4 outils au plus.\n"
+              f"Chantiers en cours : {ch}\nDerniers commits ({cwd}) :\n{git}\nCap : {ctx[0]}\n\nQuestion : {a.question}")
+    r = subprocess.run([os.path.join(os.path.dirname(fond_bin()), "claude-routeur"), "-p", "--model", modele("MODELE_CONTROLE", "haiku"), "--setting-sources", "", "--allowedTools", "Read,Grep,Glob", "--permission-mode", "default", prompt],
+                       capture_output=True, text=True, cwd=cwd, timeout=120)
+    print(r.stdout.strip() or r.stderr.strip()[:300])
+
+p = argparse.ArgumentParser(); s = p.add_subparsers(dest="cmd", required=True)
+x = s.add_parser("lancer"); x.add_argument("objectif"); x.add_argument("--zone", action="append", default=[]); x.add_argument("--nom"); x.add_argument("--sujet"); x.add_argument("--modele", default=modele('MODELE_AGENT', 'sonnet')); x.add_argument("--sans-worktree", action="store_true"); x.add_argument("--sans-porte", action="store_true"); x.add_argument("--force", action="store_true"); x.set_defaults(f=lancer)
+x = s.add_parser("liste"); x.add_argument("--sujets", action="store_true"); x.set_defaults(f=liste)
+s.add_parser("tick").set_defaults(f=tick)
+x = s.add_parser('inbox'); x.add_argument('--json', action='store_true'); x.add_argument('--regime', choices=('notify', 'question', 'review')); x.set_defaults(f=inbox)
+x = s.add_parser("voir"); x.add_argument("id"); x.set_defaults(f=voir)
+x = s.add_parser("abandonner"); x.add_argument("id"); x.set_defaults(f=abandonner)
+x = s.add_parser("fusionner"); x.add_argument("id"); x.set_defaults(f=fusionner)
+x = s.add_parser("consulter"); x.add_argument("question"); x.add_argument("--zone"); x.set_defaults(f=consulter)
+a = p.parse_args(); a.f(a)

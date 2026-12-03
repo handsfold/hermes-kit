@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Inventaire LECTURE SEULE des worktrees secondaires de tous les depots.
+
+Usage : inventaire-worktrees [--json] [--depot CHEMIN]
+Seules des commandes git de lecture sont lancees (GIT_OPTIONAL_LOCKS=0).
+Classes : deja_dans_main, doublon, a_fusionner, a_relire, abandon_propose.
+"""
+import argparse, difflib, json, os, subprocess, sys, time
+from collections import Counter
+
+HOME = os.path.expanduser("~")
+RACINES = [HOME + "/Bureau/Projets/business", HOME + "/Bureau/Projets/perso"]
+FOND = HOME + "/.claude/agents-fond"
+REG = HOME + "/.claude/chantiers.json"
+ENV = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+INACTIF_J, RETARD_MIN = 14, 50
+LIRE = {"worktree", "rev-parse", "rev-list", "diff", "status", "log", "merge-base",
+        "for-each-ref", "show-ref", "symbolic-ref", "cat-file"}
+
+
+def git(d, *args):
+    assert args[0] in LIRE, args  # garde-fou lecture seule
+    r = subprocess.run(["git", "-C", d, *args], capture_output=True, text=True, env=ENV)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def depots(depth=4):
+    vus, res = set(), []
+    for racine in RACINES:
+        for dp, dn, _ in os.walk(racine):
+            if dp[len(racine):].count(os.sep) >= depth:
+                dn[:] = []
+            if ".git" in dn:
+                dn.remove(".git")
+                res.append(dp)
+    return sorted(res)
+
+
+def chantiers():
+    """branche -> infos chantier (registre + agents-fond)."""
+    try:
+        reg = {c["agent"]: c for c in json.load(open(REG))}
+    except Exception:
+        return {}
+    out = {}
+    for ag, c in reg.items():
+        def lit(f):
+            try: return open(f"{FOND}/{ag}/{f}").read().strip()
+            except Exception: return None
+        b = lit("branche")
+        if b:
+            out[b] = {"agent": ag, "nom": c.get("nom"), "objectif": c.get("objectif", ""),
+                      "statut": lit("statut") or c.get("statut"), "porte": lit("porte.code")}
+    return out
+
+
+def principale(d):
+    h = git(d, "symbolic-ref", "--short", "-q", "HEAD")
+    if h:
+        return h
+    for b in ("main", "master"):
+        if git(d, "rev-parse", "--verify", "-q", b):
+            return b
+    return "HEAD"
+
+
+def worktrees(d):
+    res, cur = [], {}
+    for l in (git(d, "worktree", "list", "--porcelain") or "").splitlines() + [""]:
+        if not l:
+            if cur: res.append(cur)
+            cur = {}
+        else:
+            k, _, v = l.partition(" ")
+            cur[k] = v
+    return res
+
+
+def analyser(depot, ch):
+    wts = worktrees(depot)
+    if not wts:
+        return None
+    pr = principale(depot)
+    sale = (git(depot, "status", "--porcelain") or "").count("\n") + 1 if git(depot, "status", "--porcelain") else 0
+    info = {"depot": depot, "principale": pr, "principal_modifies": sale,
+            "sauvegarde": [b for b in (git(depot, "for-each-ref", "--format=%(refname:short)", "refs/heads/sauvegarde-*") or "").split() if b],
+            "worktrees": []}
+    for w in wts[1:]:
+        p, head = w["worktree"], w.get("HEAD", "")
+        br = w.get("branch", "").replace("refs/heads/", "") or None
+        e = {"chemin": p, "branche": br or "(detache)", "head": head[:7], "existe": os.path.isdir(p)}
+        base = git(depot, "merge-base", pr, head) if head else None
+        e["base"] = (base or "")[:7]
+        if base:
+            av, re_ = (git(depot, "rev-list", "--left-right", "--count", f"{pr}...{head}") or "0 0").split()
+            e["en_avance"], e["en_retard"] = int(re_), int(av)
+            fich = (git(depot, "diff", "--name-only", base, head) or "").splitlines()
+        else:
+            e["en_avance"] = e["en_retard"] = 0
+            fich = []
+        e["non_commites"] = []
+        if e["existe"]:
+            e["non_commites"] = [l[3:].split(" -> ")[-1] for l in (git(p, "status", "--porcelain") or "").splitlines()]
+        e["fichiers"] = fich
+        # differences nettes : fichiers touches dont le contenu differe encore de la principale
+        e["fichiers_nets"] = ([f for f in (git(depot, "diff", "--name-only", pr, head, "--", *fich) or "").splitlines()]
+                              if fich else [])
+        ts = int(git(depot, "log", "-1", "--format=%ct", head) or 0)
+        for f in e["non_commites"]:
+            try: ts = max(ts, int(os.path.getmtime(os.path.join(p, f))))
+            except OSError: pass
+        e["activite_ts"] = ts
+        e["activite"] = time.strftime("%Y-%m-%d", time.localtime(ts)) if ts else "?"
+        e["dernier_sujet"] = git(depot, "log", "-1", "--format=%s", head) or ""
+        c = ch.get(br) if br else None
+        e["chantier"] = c
+        e["objectif"] = (c or {}).get("objectif") or ""
+        classer_partiel(e)
+        info["worktrees"].append(e)
+    classer(info["worktrees"])
+    return info
+
+
+def classer_partiel(e):
+    e["score"] = len(e["fichiers"]) + e["en_avance"] + len(e["non_commites"])  # approx, bruit inclus
+
+
+def proche(a, b):
+    oa, ob = a["objectif"][:300], b["objectif"][:300]
+    na = (a["chantier"] or {}).get("nom"); nb = (b["chantier"] or {}).get("nom")
+    if na and na == nb:
+        return True
+    return bool(oa and ob and difflib.SequenceMatcher(None, oa, ob).ratio() > 0.8)
+
+
+def classer(ws):
+    now = time.time()
+    # bruit : fichiers modifies dans >= 25 % des worktrees (hooks, CLAUDE.md copies) : ignores
+    freq = Counter(f for e in ws for f in set(e["fichiers"]) | set(e["non_commites"]))
+    bruit = {f for f, n in freq.items() if len(ws) >= 4 and n >= len(ws) * 0.25}
+    for e in ws:
+        e["classe"], e["raison"], e["autre"] = None, "", None
+        e["non_commites_utiles"] = [f for f in e["non_commites"] if f not in bruit]
+        touches = (set(e["fichiers"]) | set(e["non_commites"])) - bruit
+        e["touches"] = touches
+        if not e["existe"]:
+            e["classe"], e["raison"] = "abandon_propose", "dossier absent (worktree orphelin)"
+        elif not [f for f in e["fichiers_nets"] if f not in bruit] and not e["non_commites_utiles"]:
+            e["classe"], e["raison"] = "deja_dans_main", "aucune difference nette avec la principale" + (f" (hors {len(e['non_commites'])} modifs boilerplate)" if e["non_commites"] else "")
+    for e in ws:
+        if e["classe"]: continue
+        for o in ws:
+            if o is e or o["classe"] == "deja_dans_main": continue
+            com = e["touches"] & o["touches"]
+            petit = min(len(e["touches"]), len(o["touches"]))
+            lie = (petit and len(com) / petit > 0.5) or proche(e, o)
+            plus_complet = (o["score"], o["chemin"]) > (e["score"], e["chemin"])
+            if lie and plus_complet:
+                e["classe"] = "doublon"
+                e["autre"] = os.path.basename(o["chemin"])
+                e["raison"] = (f"{len(com)} fichiers communs / {petit}" if petit and len(com) / petit > 0.5 else "objectif proche") \
+                              + f" ; plus complet : {e['autre']} (score {o['score']} vs {e['score']})"
+                break
+    for e in ws:
+        if e["classe"]: continue
+        inactif = (now - e["activite_ts"]) / 86400
+        c = e["chantier"] or {}
+        vert = c.get("porte") == "0" or c.get("statut") == "pret"
+        if inactif > INACTIF_J and e["en_retard"] >= RETARD_MIN:
+            e["classe"], e["raison"] = "abandon_propose", f"inactif {int(inactif)} j, {e['en_retard']} commits de retard"
+        elif vert and not e["non_commites_utiles"] and e["en_avance"] > 0:
+            e["classe"], e["raison"] = "a_fusionner", f"porte verte ({c.get('statut')}), pas de doublon"
+        else:
+            e["classe"] = "a_relire"
+            e["raison"] = (("porte verte mais travail non commite/sans commit propre" if vert else "porte rouge/echec") if c else "sans porte") + (f" ; {len(e['non_commites_utiles'])} fichiers non commites" if e["non_commites_utiles"] else "")
+    for e in ws:
+        e["touches"] = sorted(e["touches"])
+
+
+def md(res):
+    L = []
+    tot = Counter()
+    for r in res:
+        L.append(f"\n## {os.path.relpath(r['depot'], HOME + '/Bureau/Projets')}\n")
+        L.append(f"Principale : `{r['principale']}` ; fichiers modifies dossier principal : {r['principal_modifies']} ; sauvegarde : {', '.join(r['sauvegarde']) or 'aucune'} ; worktrees secondaires : {len(r['worktrees'])}\n")
+        if not r["worktrees"]: continue
+        L.append("| worktree | branche | base | +/- | non commit. | activite | fich. | objectif/dernier commit | classe | raison |")
+        L.append("|---|---|---|---|---|---|---|---|---|---|")
+        for e in r["worktrees"]:
+            tot[e["classe"]] += 1
+            o = (e["objectif"] or e["dernier_sujet"]).replace("|", "/").replace("\n", " ")[:70]
+            st = f" [{e['chantier']['statut']}]" if e["chantier"] else ""
+            L.append(f"| {os.path.basename(e['chemin'])} | {e['branche']} | {e['base']} | +{e['en_avance']}/-{e['en_retard']} | {len(e['non_commites'])} | {e['activite']} | {len(e['fichiers'])} | {o}{st} | {e['classe']} | {e['raison'].replace('|','/')} |")
+    L.append("\n## Totaux par classe\n")
+    for k in ("deja_dans_main", "doublon", "a_fusionner", "a_relire", "abandon_propose"):
+        L.append(f"- {k} : {tot[k]}")
+    L.append(f"- total : {sum(tot.values())}")
+    return "\n".join(L)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--depot")
+    a = ap.parse_args()
+    ch = chantiers()
+    res = []
+    for d in ([os.path.abspath(a.depot)] if a.depot else depots()):
+        r = analyser(d, ch)
+        if r: res.append(r)
+    print(json.dumps(res, ensure_ascii=False, indent=1) if a.json else md(res))
+
+
+if __name__ == "__main__":
+    main()

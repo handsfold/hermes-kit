@@ -1,0 +1,9 @@
+[Unit]
+Description=Travail non fusionne : controle quotidien 09:00 Bangkok
+
+[Timer]
+OnCalendar=*-*-* 09:00:00 Asia/Bangkok
+Persistent=true
+
+[Install]
+WantedBy=timers.target

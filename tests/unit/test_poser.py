@@ -54,6 +54,20 @@ def test_ip_sans_telephone(poser):
     )
 
 
+def test_chantier_est_pose_depuis_contexte(poser, tmp_path, monkeypatch):
+    hk_home_original, home_original = poser.HK_HOME, poser.HOME
+    poser.HK_HOME = tmp_path
+    poser.HOME = tmp_path
+    (tmp_path / "contexte/bin").mkdir(parents=True)
+    (tmp_path / "contexte/bin/chantier").write_text("#!/bin/sh\\necho ok\\n")
+    monkeypatch.setattr(poser, "garder", lambda _path: None)
+    poser.liens()
+    script = tmp_path / ".local/bin/chantier"
+    assert script.read_text() == "#!/bin/sh\\necho ok\\n"
+    assert script.stat().st_mode & 0o111
+    poser.HK_HOME, poser.HOME = hk_home_original, home_original
+
+
 def test_cible_de(poser):
     assert (
         poser.cible_de("~/Bureau/Projets/contexte/bin/x.sh")

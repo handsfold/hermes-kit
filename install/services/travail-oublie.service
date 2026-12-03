@@ -1,0 +1,7 @@
+[Unit]
+Description=Controle quotidien du travail non fusionne (alerte QG)
+OnFailure=alerte-panne@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=$HOME/Bureau/Projets/contexte/bin/travail-oublie

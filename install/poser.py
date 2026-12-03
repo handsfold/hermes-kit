@@ -640,10 +640,11 @@ def liens():
         ("hermes-relance", "hermes-relance"),
         ("relance-tout", "relance-tout"),
         ("hermes-relance-si-code-neuf", "hermes-relance-si-code-neuf"),
+        ("chantier", "chantier"),
     )
     (HA / "cache" / "scratch").mkdir(parents=True, exist_ok=True)  # journal de relance-tout
     for fichier, nom in outils:
-        src = HK_HOME / "install" / fichier
+        src = HK_HOME / ("contexte/bin/chantier" if fichier == "chantier" else f"install/{fichier}")
         if src.exists():
             ecrire_si_change(bin_dir / nom, src.read_bytes(), 0o755)
 

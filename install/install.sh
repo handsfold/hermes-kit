@@ -867,6 +867,21 @@ if [ "${HK_SANS_SERVICES:-0}" != 1 ]; then
         done
         systemctl --user daemon-reload
         systemctl --user enable --now hermes-relance-si-code-neuf.timer bilan-tokens-ledger.timer >>"$JOURNAL" 2>&1 || avert "timers relance-si-code-neuf/ledger not enabled"
+        if [ -f "$HK_HOME/install/services/integrer.timer" ]; then
+          HK_CONTEXTE=${HK_CONTEXTE:-$HK_HOME/contexte}
+          [ -x "$HK_CONTEXTE/bin/integrer" ] || HK_CONTEXTE="$HK_HOME/contexte"
+          if [ ! -x "$HK_CONTEXTE/bin/integrer" ]; then
+            avert "parallelism timers not enabled: contexte/bin/integrer missing"
+            HK_CONTEXTE=""
+          fi
+          if [ -n "$HK_CONTEXTE" ]; then
+            for u in travail-oublie.service travail-oublie.timer integrer.service integrer.timer nettoyer-worktrees.service nettoyer-worktrees.timer; do
+              sed -e "s|%h/.local/share/hermes-kit/contexte|$HK_CONTEXTE|g" -e "s|\$HOME/Bureau/Projets/contexte|$HK_CONTEXTE|g" -e "s|\$HOME|$HOME|g" "$HK_HOME/install/services/$u" > "$HOME/.config/systemd/user/$u"
+            done
+            systemctl --user daemon-reload
+            systemctl --user enable --now travail-oublie.timer integrer.timer nettoyer-worktrees.timer >>"$JOURNAL" 2>&1 || avert "timers parallelisme not enabled"
+          fi
+        fi
         if grep -qs '^TELEGRAM_BOT_TOKEN=.' "$HERMES_HOME/.env"; then
           systemctl --user enable --now bilan-tokens-quota.timer >>"$JOURNAL" 2>&1 || avert "timer bilan-tokens-quota not enabled"
         fi
