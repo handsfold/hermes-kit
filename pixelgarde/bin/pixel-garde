@@ -295,7 +295,7 @@ def rapport_pret():
     (2026-10-03, 11:22). Pret = voix prefabriquee, ou attente depassee :
     c'est la meme limite que la lecture auto, qui part alors sans elle.
     """
-    if not os.path.exists(QG_DB):
+    if not os.path.exists(QG_DB) or os.path.exists(os.path.expanduser("~/.hermes/qg-rapports-off")):
         return False
     try:
         import sqlite3
@@ -323,7 +323,7 @@ def rapports_en_attente():
     Le garde n'appelle PAS qg-attente.py ici : demarrer un Python coute 30 ms,
     et cette fonction est sur le chemin de chaque peinture de la pastille.
     """
-    if not os.path.exists(QG_DB):
+    if not os.path.exists(QG_DB) or os.path.exists(os.path.expanduser("~/.hermes/qg-rapports-off")):
         return 0, ""
     try:
         import sqlite3
@@ -665,7 +665,7 @@ def plus_ancien_en_attente():
     La lecture auto prend celui-la et pas le plus recent : un rapport qui
     patiente depuis une heure passe avant celui qui vient d'arriver.
     """
-    if not os.path.exists(QG_DB):
+    if not os.path.exists(QG_DB) or os.path.exists(os.path.expanduser("~/.hermes/qg-rapports-off")):
         return None
     try:
         import sqlite3
@@ -691,7 +691,7 @@ def rapports_liste(limite=5, decalage=0):
     rapports et n'en a montre que cinq. Les deux plus vieux etaient devenus
     invisibles, et rien ne le disait.
     """
-    if not os.path.exists(QG_DB):
+    if not os.path.exists(QG_DB) or os.path.exists(os.path.expanduser("~/.hermes/qg-rapports-off")):
         return []
     try:
         import sqlite3
@@ -712,7 +712,7 @@ def rapports_lus(limite=3):
     « Reecouter le dernier » pour le reprendre. Trois lus restent donc en bas
     de la liste, grises, et un appui les rejoue. Le 4e pousse le plus ancien.
     """
-    if not os.path.exists(QG_DB):
+    if not os.path.exists(QG_DB) or os.path.exists(os.path.expanduser("~/.hermes/qg-rapports-off")):
         return []
     try:
         import sqlite3
@@ -765,7 +765,7 @@ def menu_historique():
 
 def rapports_total():
     """Combien attendent en tout. Sert a savoir si la fenetre deborde."""
-    if not os.path.exists(QG_DB):
+    if not os.path.exists(QG_DB) or os.path.exists(os.path.expanduser("~/.hermes/qg-rapports-off")):
         return 0
     try:
         import sqlite3

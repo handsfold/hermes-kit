@@ -13,6 +13,12 @@ import json
 import os
 import sys
 
+# 2026-12-03 : garde levee. Claude Code 2.1.332 garde les taches de fond (Bash et Agent)
+# apres la fermeture de stdin par le proxy et reveille le modele a leur fin (rejeu
+# ~/.hermes/cache/scratch/test_pilote.py : resultat 2 a 48,9 s). Le proxy attend la fin du
+# process (30 min d'inactivite max). Cette garde forcait 1 490 min d'attente / 7 j.
+# Retour arriere : copie agent-fond-guard.py.avant-fond-natif-20261203.
+sys.exit(0)
 sous_proxy = bool(os.environ.get("HERMES_TOPIC_DIR") or os.environ.get("CLAUDE_TIMEOUT_MS"))
 if not sous_proxy:
     sys.exit(0)

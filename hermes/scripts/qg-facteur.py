@@ -21,6 +21,7 @@ import time
 import urllib.parse
 import urllib.request
 from qg_adresse import adresse
+import qg_longueur
 
 DB = os.path.expanduser("~/.hermes/qg.db")
 ENV = os.path.expanduser("~/.hermes/.env")
@@ -143,6 +144,9 @@ def main():
     la voix : quand elle lit un rapport deja poste, rapport.sh saute le texte.
     Si la bulle l'a lu avant nous, statut passe a « lu » et rien ne part ici.
     """
+    if qg_longueur.rapports_coupes():
+        print("CR: rapports coupes (/rapports), rien porte", flush=True)
+        return 0
     c = cx()
     lignes = c.execute(
         "SELECT id, cible FROM attente"
@@ -168,7 +172,7 @@ def main():
         if not deja or deja["statut"] != "nouveau" or deja["notifie"]:
             continue
         nom = sujet_de(r["cible"])
-        if not envoyer("Rapport{}\n{}".format(" " + nom if nom else "", texte)[:4000],
+        if not envoyer(qg_longueur.couper("Rapport{}\n{}".format(" " + nom if nom else "", texte), r["id"]),
                        thread_de(r["cible"])):
             echec_envoi = True
             break

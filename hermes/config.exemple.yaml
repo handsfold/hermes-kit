@@ -508,6 +508,9 @@ display:
   final_response_markdown: strip
   inline_diffs: true
   interim_assistant_messages: true
+  platforms:
+    webhook:
+      interim_assistant_messages: false
   personality: caveman
   resume_display: full
   runtime_footer:
@@ -645,6 +648,7 @@ model_catalog:
     - copilot
     - openai-codex
     - openrouter
+    - teamorouter
   libelles:
     openrouter: OpenRouter
     claude-proxy: Claude (20 $/m)
@@ -740,7 +744,10 @@ platforms:
         REGLES : nomme toujours le topic dont tu parles. Info manquante : va la chercher
         avec `qg`. Quand USER dit ce qui le bloque ou le motive : `focus note \"<sa
         reponse en une phrase>\"`.\nRegard d'expert : s'applique aux questions de
-        fond que tu traites toi-meme, pas a la coordination."
+        fond que tu traites toi-meme, pas a la coordination.\n\nFORME DE CHAQUE REPONSE\
+        \ ET DE CHAQUE RAPPORT : resultat d'abord, 8 lignes max, 1 000 caracteres\
+        \ max. Pas de recapitulatif, pas de methode, pas de tableau. Une ligne finale\
+        \ « Prochaine etape : ». Detail seulement si USER le demande."
       '__COACH_THREAD__': 'Ici tu es le coach, pas l''assistant technique. Tu peux ecrire des phrases
         entieres et chaleureuses.
 
@@ -828,7 +835,7 @@ platforms:
             - name: Ideas
               icon_color: 13338331
       command_menu:
-        max_commands: 16
+        max_commands: 17
         priority:
           - menu
           - r
@@ -836,6 +843,7 @@ platforms:
           - new
           - supp
           - mwbot
+          - rapports
           - sessions
           - resume
           - status
