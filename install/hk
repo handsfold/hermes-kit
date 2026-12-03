@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # hk: drive the hermes-kit installation (proxy + Hermes gateway).
-# Usage: hk status|start|stop|restart|logs|update|doctor|reparer|telemetrie [on|off|voir]|coauteur [on|off|voir]|audit|annuler|sinfano
+# Usage: hk status|start|stop|restart|logs|update [--annuler]|doctor|reparer|telemetrie [on|off|voir]|coauteur [on|off|voir]|audit|annuler|sinfano
 set -uo pipefail
 
 ETAT_DIR="$HOME/.config/hermes-kit"
@@ -176,7 +176,11 @@ case "${1:-status}" in
     fi ;;
   update)
     if [ -d "$HK_HOME/.git" ]; then
-      git -C "$HK_HOME" pull --ff-only && git -C "$HK_HOME" submodule update --init proxy
+      # Backup, fast-forward or replay of your changes on a rewritten history; hk update --annuler goes back.
+      br=${HK_BRANCH:-$(git -C "$HK_HOME" symbolic-ref --short -q HEAD || echo master)}
+      bash "$HK_HOME/install/hk-maj.sh" "$HK_HOME" "$br" ${2:+"$2"} ${3:+"$3"} || exit 1
+      [ "${2:-}" = --annuler ] && exit 0
+      git -C "$HK_HOME" submodule update --init proxy
       exec bash "$HK_HOME/install/install.sh"
     fi
     # Kit received as an archive: the same personal link gives the latest version.
@@ -220,5 +224,5 @@ case "${1:-status}" in
     [ -f "$outil" ] || outil="$(dirname "$(readlink -f "$0")")/hk-$1.py"
     [ -f "$outil" ] || { echo "hk-$1.py not found (update the kit: hk update)"; exit 1; }
     shift; exec python3 "$outil" "$@" ;;
-  *) echo "usage: hk status|start|stop|restart|logs|update|doctor|reparer|telemetrie [on|off|voir]|coauteur [on|off|voir]|verifier <skill>|banc <skill>|audit [--avant|--migrer|--json]|annuler|sinfano"; exit 2 ;;
+  *) echo "usage: hk status|start|stop|restart|logs|update [--annuler]|doctor|reparer|telemetrie [on|off|voir]|coauteur [on|off|voir]|verifier <skill>|banc <skill>|audit [--avant|--migrer|--json]|annuler|sinfano"; exit 2 ;;
 esac

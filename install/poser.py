@@ -311,6 +311,7 @@ def poser_config():
     HA.mkdir(parents=True, exist_ok=True)
     if dst.exists() and dst.read_text(encoding="utf-8") != texte:
         shutil.copy2(dst, dst.with_name(f"config.yaml.avant-hermes-kit-{TS}"))
+        print(f"  config.yaml differed: your version kept as config.yaml.avant-hermes-kit-{TS}")
     dst.write_text(texte, encoding="utf-8")
     d = charger_yaml_simple(texte)
     # Dossier de travail du terminal : Hermes le reclame a chaque tour s'il manque.
@@ -616,6 +617,7 @@ def liens():
         cible.chmod(cible.stat().st_mode | 0o111)
     outils = (
         ("hk", "hk"),
+        ("hk", "handsfold"),
         ("hk-boite.py", "hk-boite"),
         ("hermes-relance", "hermes-relance"),
         ("relance-tout", "relance-tout"),

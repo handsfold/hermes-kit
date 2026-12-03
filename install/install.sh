@@ -457,7 +457,16 @@ elif [ -n "$KIT_SCRIPT" ]; then
   dire "kit read from $HK_HOME"
 elif [ -d "$HK_HOME/.git" ]; then
   dire "updating the kit in $HK_HOME"
-  git -C "$HK_HOME" pull -q --ff-only origin "$HK_BRANCH" >>"$JOURNAL" 2>&1 || avert "pull impossible, local version kept"
+  # Same logic as hk update (backup, rewritten history, conflicts). The script is taken from the
+  # new upstream: an old clone does not have it yet.
+  MAJ=$(mktemp "${TMPDIR:-/tmp}/hk-maj.XXXXXX")
+  if git -C "$HK_HOME" fetch -q origin "+refs/heads/$HK_BRANCH:refs/hk-maj/script" >>"$JOURNAL" 2>&1 \
+     && git -C "$HK_HOME" show refs/hk-maj/script:install/hk-maj.sh > "$MAJ" 2>>"$JOURNAL"; then
+    HK_LANG="${HK_LANG:-en}" bash "$MAJ" "$HK_HOME" "$HK_BRANCH" || fatal "kit update failed: nothing was lost, see the backup path above, then rerun" 15
+  else
+    avert "pull impossible (network?), local version kept"
+  fi
+  rm -f "$MAJ"
 else
   dire "cloning the kit into $HK_HOME"
   git clone -q --branch "$HK_BRANCH" "$HK_REPO" "$HK_HOME" >>"$JOURNAL" 2>&1 \
