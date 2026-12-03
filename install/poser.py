@@ -272,10 +272,14 @@ def sinfano_par_defaut(texte: str) -> str:
     if not m:
         return texte
     bloc = m.group(0)
-    for cle, val in (("default", "sf-glm5.3-uncensored"), ("provider", "sinfano"),
-                     ("base_url", "https://sinfano.com/v1"), ("api_mode", "chat_completions")):
+    for cle, val in (
+        ("default", "sf-glm5.3-uncensored"),
+        ("provider", "sinfano"),
+        ("base_url", "https://sinfano.com/v1"),
+        ("api_mode", "chat_completions"),
+    ):
         bloc = re.sub(rf"(?m)^  {cle}: .*$", f"  {cle}: {val}", bloc, count=1)
-    return texte[: m.start()] + bloc + texte[m.end():]
+    return texte[: m.start()] + bloc + texte[m.end() :]
 
 
 def noter_sujets(texte: str) -> str:

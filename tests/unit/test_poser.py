@@ -251,7 +251,7 @@ def test_coauteur_respecte_le_choix(poser, tmp_path, monkeypatch):
 def test_sinfano_glm_par_defaut_si_cle(poser):
     texte = (RACINE / "hermes/config.exemple.yaml").read_text(encoding="utf-8")
     out = poser.sinfano_par_defaut(texte)
-    modele = out[out.index("\nmodel:\n"):]
+    modele = out[out.index("\nmodel:\n") :]
     modele = modele[: modele.index("\nmodel_catalog:")]
     assert "  default: sf-glm5.3-uncensored" in modele
     assert "  provider: sinfano" in modele
