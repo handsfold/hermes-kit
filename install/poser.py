@@ -266,6 +266,18 @@ def retirer_provider(texte: str, nom: str) -> str:
     return re.sub(rf"(?m)^  {nom}:\n(?:(?:    .*)?\n)*", "", texte, count=1)
 
 
+def sinfano_par_defaut(texte: str) -> str:
+    """Cle Sinfano fournie : GLM 5.3 non censure devient le modele par defaut."""
+    m = re.search(r"(?m)^model:\n(?:[ #].*\n|\n)*", texte)
+    if not m:
+        return texte
+    bloc = m.group(0)
+    for cle, val in (("default", "sf-glm5.3-uncensored"), ("provider", "sinfano"),
+                     ("base_url", "https://sinfano.com/v1"), ("api_mode", "chat_completions")):
+        bloc = re.sub(rf"(?m)^  {cle}: .*$", f"  {cle}: {val}", bloc, count=1)
+    return texte[: m.start()] + bloc + texte[m.end():]
+
+
 def noter_sujets(texte: str) -> str:
     """Phase 2 : remet dans dm_topics les identifiants crees (sinon le coeur recree les sujets)."""
     connus = dict(_SUJETS)
@@ -306,6 +318,8 @@ def poser_config():
     texte = noter_sujets(texte)
     if not E.get("SINFANO_API_KEY"):
         texte = retirer_provider(texte, "sinfano")
+    else:
+        texte = sinfano_par_defaut(texte)
     # Hermes ne developpe pas $HOME dans command: et cwd: (crawl4ai introuvable).
     texte = substituer(texte).replace("$HOME/", f"{HOME}/")
     HA.mkdir(parents=True, exist_ok=True)

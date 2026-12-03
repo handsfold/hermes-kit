@@ -69,7 +69,7 @@ def test_export_garde_ajouts_du_kit(tmp_path, monkeypatch):
     monkeypatch.setattr(exporter, "H", vivant)
     exporter.main()
     sortie = (dep / "hermes" / "config.exemple.yaml").read_text()
-    assert sortie.count("sinfano") >= 8 and "key_env: SINFANO_API_KEY" in sortie
+    assert sortie.count("sf-") >= 8 and "key_env: SINFANO_API_KEY" in sortie
     for h in ("stop-fond", "notifier-bascule", "rappel-fil", "qg-collecter"):
         assert f"agent-hooks/{h}.py" in sortie
     assert sortie.index("  claude-proxy:") > sortie.index("  sinfano:")

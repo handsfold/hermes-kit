@@ -232,3 +232,15 @@ def test_coauteur_respecte_le_choix(poser, tmp_path, monkeypatch):
     fusion = dict(mien)
     poser.regler_coauteur(fusion, mien)
     assert fusion["attribution"] == {"commit": ""}
+
+
+def test_sinfano_glm_par_defaut_si_cle(poser):
+    texte = (RACINE / "hermes/config.exemple.yaml").read_text(encoding="utf-8")
+    out = poser.sinfano_par_defaut(texte)
+    modele = out[out.index("\nmodel:\n"):]
+    modele = modele[: modele.index("\nmodel_catalog:")]
+    assert "  default: sf-glm5.3-uncensored" in modele
+    assert "  provider: sinfano" in modele
+    assert "  api_mode: chat_completions" in modele
+    assert "gratuit-deepseek: teamorouter" in modele  # alias gardes
+    assert out.count("sf-glm5.3-uncensored") == texte.count("sf-glm5.3-uncensored") + 1

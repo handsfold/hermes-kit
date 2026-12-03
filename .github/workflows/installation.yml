@@ -20,6 +20,7 @@ env:
   HK_TELEGRAM_TOKEN: "123456:TEST"
   HK_TELEGRAM_USER: "42"
   HK_CI: "1"
+  HK_TELEMETRIE: "0"  # la CI ne compte pas dans les statistiques
   HK_AUTOJB: "non"
   HK_SANS_TERMINAL: "1"
   HK_SANS_CLAUDE_LOGIN: "1"

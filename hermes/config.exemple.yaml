@@ -888,14 +888,16 @@ providers:
     base_url: https://sinfano.com/v1
     discover_models: false
     key_env: SINFANO_API_KEY
-    model: sinfano-flash
+    model: sf-glm5.3-uncensored
     models:
-      sinfano-pro: {}
-      sinfano-flash: {}
-      sinfano-flux: {}
-      sinfano-eclair: {}
-      sinfano-max: {}
-      sinfano-recit: {}
+      sf-glm5.3-uncensored: {}
+      sf-glm5.3-fl-uncensored: {}
+      sf-ds4.1-uncensored: {}
+      sf-ds4.1-ft-uncensored: {}
+      sf-kimi3.1-uncensored: {}
+      sf-ds4.1-ft: {}
+      sf-mm3.1: {}
+      sf-kimi3.1: {}
     name: Sinfano
     stale_timeout_seconds: 150
   claude-proxy:
