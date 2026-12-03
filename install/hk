@@ -142,7 +142,6 @@ telemetrie() {
       local val=0; [ "$1" = on ] && val=1
       { grep -v '^HK_TELEMETRIE=' "$f"; echo "HK_TELEMETRIE=$val"; } > "$f.tmp" && chmod 600 "$f.tmp" && mv "$f.tmp" "$f"
       if [ "$val" = 1 ]; then
-        grep -q '^HK_MEMBER_TOKEN=.' "$f" || echo "note: no member token recorded, nothing will be sent"
         echo "statistics: yes"
       else
         echo "statistics: no, nothing is sent anymore"

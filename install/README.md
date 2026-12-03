@@ -98,7 +98,7 @@ Exit codes: 0 ok, 1 error, 10 `HK_PRENOM` missing, 11 `HK_TELEGRAM_TOKEN` missin
 
 ### Anonymous statistics (opt-in)
 
-Enabled by default at install time (`HK_TELEMETRIE=1`; asked once in interactive installs, default **yes**). Only these events go to `/api/kit/event`: `installe`, `etape`, `telegram_ok`, `premier_resultat`, `boite_ok`, `actif_j7`, with a random install id, the kit version and the OS. Never message content, never a Telegram id, no stored IP. `actif_j7` and `premier_resultat` come from the hourly `hk-telemetrie.py` job and are sent once. Turn it off any time: `hk telemetrie off` (`on|off|voir`).
+Enabled by default at install time (`HK_TELEMETRIE=1`; asked once for members in interactive installs, default **yes**; a GitHub install without member token sends anonymously, with a line announcing it). A failed send is queued in `~/.config/hermes-kit/evenements-attente` and retried by the hourly job. Opt out: `HK_TELEMETRIE=0` or `hk telemetrie off`. Only these events go to `/api/kit/event`: `installe`, `etape`, `telegram_ok`, `premier_resultat`, `boite_ok`, `actif_j7`, with a random install id, the kit version and the OS. Never message content, never a Telegram id, no stored IP. `actif_j7` and `premier_resultat` come from the hourly `hk-telemetrie.py` job and are sent once. Turn it off any time: `hk telemetrie off` (`on|off|voir`).
 
 ## Afterwards
 

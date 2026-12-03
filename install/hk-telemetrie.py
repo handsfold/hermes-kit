@@ -3,7 +3,8 @@
 
 Lance chaque heure par un cron Hermes (script sans agent : il n'ecrit rien sur
 la sortie, donc aucun appel au modele). Si HK_TELEMETRIE n'est pas a 1, ou si
-aucun jeton membre n'est pose, il ne fait rien.
+HK_EVENT_URL est vide, il ne fait rien. Sans jeton membre (installation GitHub),
+les evenements partent en anonyme : jeton vide, identifiant d'installation aleatoire.
 
 Liste fermee d'evenements envoyes ici, une seule fois chacun :
   premier_resultat : le bot a repondu au moins une fois dans Telegram apres l'installation ;
@@ -26,6 +27,7 @@ from pathlib import Path
 ETAT = Path.home() / ".config" / "hermes-kit"
 TELEM = ETAT / "telemetrie"
 ENVOYES = ETAT / "evenements-envoyes"
+ATTENTE = ETAT / "evenements-attente"  # ecrite par install.sh quand l'envoi a echoue
 HA = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
 EVENEMENTS = {"installe", "etape", "telegram_ok", "premier_resultat", "boite_ok", "actif_j7"}
 JOUR = 86400
@@ -54,7 +56,7 @@ def envoyer(e: dict, evenement: str, etape: str = "") -> bool:
     if e.get("HK_TELEMETRIE") != "1" or evenement not in EVENEMENTS:
         return False
     url, jeton = e.get("HK_EVENT_URL", ""), e.get("HK_MEMBER_TOKEN", "")
-    if not url.startswith("https://") or not jeton:
+    if not url.startswith("https://"):
         return False
     corps = {
         "jeton": jeton,
@@ -85,6 +87,32 @@ def envoyer_une_fois(e: dict, evenement: str) -> None:
             f.write(evenement + "\n")
 
 
+def vider_attente(e: dict) -> None:
+    """Renvoie les evenements que l'installateur n'a pas pu envoyer ; garde les echecs."""
+    try:
+        lignes = ATTENTE.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    reste = []
+    for ligne in lignes[:50]:
+        nom, _, etape = ligne.partition(" ")
+        if nom == "etape" and etape:
+            ok = envoyer(e, nom, etape)
+        elif nom in EVENEMENTS and nom != "etape":
+            ok = deja(nom) or envoyer(e, nom)
+            if ok and not deja(nom):
+                with ENVOYES.open("a", encoding="utf-8") as f:
+                    f.write(nom + "\n")
+        else:
+            ok = True  # ligne inconnue : abandonnee
+        if not ok:
+            reste.append(ligne)
+    if reste:
+        ATTENTE.write_text("\n".join(reste) + "\n", encoding="utf-8")
+    else:
+        ATTENTE.unlink(missing_ok=True)
+
+
 def derniere_reponse_telegram(apres: float):
     """Horodatage de la derniere reponse du bot dans Telegram apres `apres`, ou None."""
     db = HA / "state.db"
@@ -109,6 +137,7 @@ def verifier() -> None:
     e = lire_etat()
     if e.get("HK_TELEMETRIE") != "1":
         return
+    vider_attente(e)
     try:
         installe_le = float(e.get("HK_INSTALLE_LE") or 0)
     except ValueError:

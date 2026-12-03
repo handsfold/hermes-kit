@@ -54,7 +54,7 @@ The variables `$HOME`, `$HERMES_HOME` and `$HK_HOME` are known to the commands.
 - Safe update tool => `test -x "$HERMES_HOME/scripts/hermes-maj-sure.sh"`
 - Protected settings placed => `test -s "$HERMES_HOME/maj/reglages-proteges.yaml"`
 - Crons: 9 installed => `jq -e '.jobs | length == 9' "$HERMES_HOME/cron/jobs.json"`
-- Crons: 3 active (watcher, QG digest, kit statistics, silent without token or consent), 7 paused => `jq -e '[.jobs[] | select(.enabled)] | length == 3' "$HERMES_HOME/cron/jobs.json"`
+- Crons: 3 active (watcher, QG digest, kit statistics, anonymous without token, silent without consent), 7 paused => `jq -e '[.jobs[] | select(.enabled)] | length == 3' "$HERMES_HOME/cron/jobs.json"`
 - Statistics script placed => `test -x "$HERMES_HOME/scripts/hk-telemetrie.py"`
 - Claude Code permissions set (no bypass mode, destructive actions asked) => `jq -e '.permissions.defaultMode != "bypassPermissions" and (.permissions.ask|length>0)' ~/.claude/settings.json`
 

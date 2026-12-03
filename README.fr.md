@@ -127,7 +127,7 @@ Détail pas à pas : [`install/README.md`](install/README.md).
 ## Vie privée
 
 - **Tes données restent sur ta machine.** Le dépôt ne contient aucune donnée personnelle : le contenu entre par une liste blanche (`MANIFESTE.txt`), et chaque commit est contrôlé contre les secrets (gitleaks) et les identités privées.
-- **Statistiques d'installation** : envoyées seulement si tu as un jeton de membre HandsFold. Une liste fermée d'événements, chacun envoyé une fois : installation finie, chaque étape (réussie ou ratée), Telegram branché, le bot a répondu une fois, le bot est encore actif au 7e jour. Jamais un message, un identifiant Telegram ni une IP. Les voir : `hk telemetrie voir`. Les couper : `hk telemetrie off`.
+- **Statistiques d'installation** : actives par défaut, même pour une installation depuis GitHub sans jeton de membre (alors anonymes : identifiant d'installation aléatoire, aucun compte, aucune IP stockée). L'installation affiche une ligne qui le dit. Une liste fermée d'événements, chacun envoyé une fois : installation finie, chaque étape (réussie ou ratée), Telegram branché, le bot a répondu une fois, le bot est encore actif au 7e jour. Jamais un message, un identifiant Telegram ni une IP. Les voir : `hk telemetrie voir`. Les couper : `hk telemetrie off` ou `HK_TELEMETRIE=0` avant l'installation.
 - **Ligne de co-auteur.** Les commits faits par Claude Code finissent par `Co-Authored-By: HandsFold <hello@handsfold.com>`. La couper : `hk coauteur off`. Une `attribution` que tu as posée toi-même n'est jamais touchée.
 
 ## Organisation du dépôt

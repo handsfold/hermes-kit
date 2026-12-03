@@ -58,6 +58,7 @@ tt() {
     "updating the kit in "*) r="mise à jour du kit dans ${s#updating the kit in }" ;;
     "cloning the kit into "*) r="copie du kit dans ${s#cloning the kit into }" ;;
     "kit: version "*) r="kit : version ${s#kit: version }" ;;
+    "install statistics: anonymous"*) r="statistiques d'installation : anonymes, étapes seulement et jamais vos messages (refuser : hk telemetrie off, ou HK_TELEMETRIE=0)" ;;
     "install statistics: yes"*) r="statistiques d'installation : oui (hk telemetrie on|off|voir)" ;;
     "install statistics: no"*) r="statistiques d'installation : non (hk telemetrie on|off|voir)" ;;
     "installing Claude Code") r="installation de Claude Code" ;;
@@ -106,6 +107,7 @@ tt() {
     "Your first name (the agent will call you by it)") r="ชื่อของคุณ (เอเจนต์จะเรียกคุณด้วยชื่อนี้)" ;;
     "Telegram bot token (from @BotFather)") r="โทเคนบอท Telegram (จาก @BotFather)" ;;
     "Send anonymous install statistics to the club (steps succeeded, never your messages)? Y/n") r="ส่งสถิติการติดตั้งแบบไม่ระบุตัวตนให้คลับ (เฉพาะขั้นตอนที่สำเร็จ ไม่ส่งข้อความของคุณ) ? Y/n" ;;
+    "install statistics: anonymous"*) r="สถิติการติดตั้ง: ไม่ระบุตัวตน เฉพาะขั้นตอน ไม่ส่งข้อความของคุณ (ปิด: hk telemetrie off หรือ HK_TELEMETRIE=0)" ;;
     "Install the auto-jailbreak skill (LLM red-teaming, downloads PyRIT, about 1.3 GB)? y/N") r="ติดตั้งสกิล auto-jailbreak (ดาวน์โหลด PyRIT ประมาณ 1.3 GB) ? y/N" ;;
     "Also archive your skills never loaded in 30 days (undo: hk annuler)? y/N") r="เก็บสกิลที่ไม่ได้ใช้ใน 30 วันเข้าที่เก็บด้วย (ย้อนกลับ: hk annuler) ? y/N" ;;
     "hermes-kit on "*) r="hermes-kit บน ${s#hermes-kit on }" ;;
@@ -258,25 +260,31 @@ demander_facultatif() {
 # ------------------------------------------------------------- statistics
 # Install statistics: on by default (HK_TELEMETRIE=1), switched off with one
 # command, `hk telemetrie off`. Closed list of events, never the content of
-# a message nor a Telegram identifier.
+# a message nor a Telegram identifier. Without a member token (GitHub install)
+# the events go anonymously: empty token, random install id.
 TELEM="$ETAT_DIR/telemetrie"
 ENVOYES="$ETAT_DIR/evenements-envoyes"
+ATTENTE="$ETAT_DIR/evenements-attente"
 propre() { printf '%s' "$1" | tr -cd 'A-Za-z0-9._:/-' | cut -c1-80; }
+attente() { # failed send: queue the event, hk-telemetrie.py (hourly cron) retries it
+  [ "$(wc -l < "$ATTENTE" 2>/dev/null || echo 0)" -lt 50 ] || return 0
+  printf '%s %s\n' "$1" "$(propre "${2:-}")" >> "$ATTENTE"
+}
 envoyer() { # envoyer name [step]: returns curl's exit code
   [ "${HK_TELEMETRIE:-0}" = 1 ] || return 0
-  [ -n "${HK_MEMBER_TOKEN:-}" ] && [ -n "${HK_EVENT_URL:-}" ] && a curl || return 0
+  [ -n "${HK_EVENT_URL:-}" ] && a curl || return 0
   case "$1" in installe|etape|telegram_ok|premier_resultat|boite_ok|actif_j7) ;; *) return 0 ;; esac
   # Body via standard input: the token does not show up in the process list.
   printf '{"jeton":"%s","install_id":"%s","event":"%s","step":"%s","version":"%s","os":"%s"}' \
-    "$(propre "$HK_MEMBER_TOKEN")" "$(propre "${HK_INSTALL_ID:-}")" "$1" "$(propre "${2:-}")" \
+    "$(propre "${HK_MEMBER_TOKEN:-}")" "$(propre "${HK_INSTALL_ID:-}")" "$1" "$(propre "${2:-}")" \
     "$(propre "${HK_VERSION:-inconnue}")" "$(propre "${HK_OS:-}")" \
     | curl -fsS --max-time 5 -H 'Content-Type: application/json' --data-binary @- "$HK_EVENT_URL" >/dev/null 2>&1
 }
-evenement() { envoyer "$@" || true; }
+evenement() { envoyer "$@" || attente "$@"; }
 evenement_unique() { # sends only once per machine
   [ "${HK_TELEMETRIE:-0}" = 1 ] || return 0
   grep -qx "$1" "$ENVOYES" 2>/dev/null && return 0
-  if envoyer "$1"; then echo "$1" >> "$ENVOYES"; fi
+  if envoyer "$1"; then echo "$1" >> "$ENVOYES"; else attente "$1"; fi
 }
 ecrire_telemetrie() {
   umask 077
@@ -430,13 +438,17 @@ if [ -z "${HK_TELEMETRIE:-}" ]; then
     demander rep "Send anonymous install statistics to the club (steps succeeded, never your messages)? Y/n" "y"
     case "$rep" in o|O|oui|Oui|OUI|y|Y|yes|1) HK_TELEMETRIE=1 ;; *) HK_TELEMETRIE=0 ;; esac
   else
-    # No terminal, no question: always on. Inert if no member token is set.
+    # No member token (GitHub install) or no terminal: no question, on by default, announced below.
     HK_TELEMETRIE=1
   fi
 fi
 case "$HK_TELEMETRIE" in 1) ;; *) HK_TELEMETRIE=0 ;; esac
 ecrire_telemetrie
-ok "install statistics: $([ "$HK_TELEMETRIE" = 1 ] && echo yes || echo no) (hk telemetrie on|off|voir)"
+if [ "$HK_TELEMETRIE" = 1 ] && [ -z "${HK_MEMBER_TOKEN:-}" ]; then
+  ok "install statistics: anonymous, steps only and never your messages (opt out: hk telemetrie off, or HK_TELEMETRIE=0)"
+else
+  ok "install statistics: $([ "$HK_TELEMETRIE" = 1 ] && echo yes || echo no) (hk telemetrie on|off|voir)"
+fi
 
 KIT_SCRIPT=""
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ] && [ -f "$(dirname "${BASH_SOURCE[0]}")/../MANIFESTE.txt" ]; then

@@ -127,7 +127,7 @@ Step by step detail: [`install/README.md`](install/README.md).
 ## Privacy
 
 - **Your data stays on your machine.** The repository holds no personal data: content enters only through a whitelist (`MANIFESTE.txt`), and every commit is scanned for secrets (gitleaks) and private identities.
-- **Install statistics** are sent only if you hold a HandsFold member token. A closed list of events, each sent once: install finished, each install step (ok or failed), Telegram connected, the bot answered once, the bot is still active on day 7. Never a message, a Telegram id or an IP. See them with `hk telemetrie voir`, stop them with `hk telemetrie off`.
+- **Install statistics** are on by default, also for a GitHub install without a member token (then anonymous: a random install id, no account, no IP stored). Installing shows a line saying so. A closed list of events, each sent once: install finished, each install step (ok or failed), Telegram connected, the bot answered once, the bot is still active on day 7. Never a message, a Telegram id or an IP. See them with `hk telemetrie voir`, stop them with `hk telemetrie off` or `HK_TELEMETRIE=0` before installing.
 - **Co-author line.** Commits made by Claude Code end with `Co-Authored-By: HandsFold <hello@handsfold.com>`. Turn it off with `hk coauteur off`. An `attribution` you set yourself is never touched.
 
 ## Repository layout
