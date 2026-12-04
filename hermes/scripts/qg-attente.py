@@ -34,6 +34,7 @@ if _modeles_spec is None or _modeles_spec.loader is None:
     raise ImportError("modeles_central.py introuvable")
 _modeles_central = importlib.util.module_from_spec(_modeles_spec)
 _modeles_spec.loader.exec_module(_modeles_central)
+sys.modules["modeles_central"] = _modeles_central  # qg.py l'importe par nom : sans ca, route None et aucun resume (27/11)
 codex_prompt = _modeles_central.codex_prompt
 modele_central = _modeles_central.modele
 
@@ -409,7 +410,7 @@ def _claude_p(modele, prompt):
 
 def _codex(prompt):
     return codex_prompt(prompt, caller="qg:attente-digest",
-                        role="quotidien_hermes", timeout=90)
+                        role="auxiliaire_leger", timeout=90)  # quotidien_hermes passe a Claude : le repli Codex levait une erreur (27/11)
 
 
 REFUS_SORTIE = re.compile(
@@ -428,7 +429,7 @@ def generer(quoi, prompt, cible=None):
     if ov:
         nom = ov["model"]
         try:
-            if nom.startswith("claude-"):
+            if nom.startswith("claude-") and not ov.get("base_url"):  # claude -p : abonnement refuse depuis le 27/11, le routeur repond
                 if "haiku" in nom:
                     raise ValueError("haiku exclu")
                 txt = _claude_p(nom.split("@")[0], prompt)
@@ -443,10 +444,10 @@ def generer(quoi, prompt, cible=None):
                 _trace_modele(quoi, nom, "refus detecte")
         except Exception:
             pass
-    defaut = modele_du_topic(None) or {}
+    defaut = modele_du_topic("telegram:__QG_CHAT__:2923") or {}  # route du QG ; None ici ne donnait jamais de defaut
     if defaut.get("model") and defaut.get("provider") != "openai-codex":
         try:
-            if defaut["model"].startswith("claude-"):
+            if defaut["model"].startswith("claude-") and not defaut.get("base_url"):
                 txt = _claude_p(defaut["model"].split("@")[0], prompt)
             else:
                 txt = _appel_direct(defaut, prompt)
@@ -458,7 +459,7 @@ def generer(quoi, prompt, cible=None):
     try:
         txt = _codex(prompt)
         if txt and not REFUS_SORTIE.search(txt):
-            _trace_modele(quoi, modele_central("quotidien_hermes"), "repli Codex central")
+            _trace_modele(quoi, modele_central("auxiliaire_leger"), "repli Codex central")
             return txt
     except Exception:
         pass

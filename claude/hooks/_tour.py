@@ -7,13 +7,14 @@ Ne leve jamais : sur toute erreur, renvoie un tour vide.
 import json
 
 
-def lire_tour(transcript, resultats=None):
+def lire_tour(transcript, resultats=None, ids_out=None):
     """(dernier_texte, outils, demande) depuis le dernier vrai message de USER.
 
     outils : liste chronologique de (nom, entree) des tool_use du tour.
     demande : texte du message qui a ouvert le tour (str, '' si inconnu).
     resultats : dict facultatif, rempli avec {indice de l'outil: (en_erreur, texte)}
     (ajout du 2026-10-13, pour juger si une verification a reussi).
+    ids_out : liste facultative, remplie avec les tool_use_id dans l'ordre des outils.
     """
     try:
         with open(transcript, encoding="utf-8", errors="replace") as f:
@@ -54,6 +55,8 @@ def lire_tour(transcript, resultats=None):
                 ids.append(c.get("id"))
     outils.reverse()
     ids.reverse()
+    if ids_out is not None:
+        ids_out.extend(ids)
     if resultats is not None:
         for i, tid in enumerate(ids):
             if tid in sorties:

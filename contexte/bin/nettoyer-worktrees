@@ -11,6 +11,61 @@ RACINES = ["~/Bureau/Projets/business", "~/Bureau/Projets/perso"]
 PROF, JOURS = 4, 7
 SORTIE = os.path.expanduser("~/Bureau/Projets/contexte/audits")
 
+FOND = os.path.expanduser(os.environ.get("NETTOYER_FOND", "~/.claude/agents-fond"))
+JETABLES = {"node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", "dist", "build"}
+
+def clore_chantier(wt):
+    """Worktree fusionne et supprime : le chantier qui l'utilisait passe en fusionne (sinon il reste 'pret' a vie)."""
+    for d in os.listdir(FOND) if os.path.isdir(FOND) else []:
+        try:
+            if open(f"{FOND}/{d}/worktree").read().strip() == wt and open(f"{FOND}/{d}/statut").read().strip() == "pret":
+                open(f"{FOND}/{d}/statut", "w").write("fusionne")
+        except OSError:
+            pass
+
+
+
+def occupe(wt):
+    """Raison si un chantier actif ou un processus vivant utilise le worktree, sinon None."""
+    for d in os.listdir(FOND) if os.path.isdir(FOND) else []:
+        try:
+            if open(f"{FOND}/{d}/worktree").read().strip() != wt:
+                continue
+        except OSError:
+            continue
+        try:
+            st = open(f"{FOND}/{d}/statut").read().strip()
+        except OSError:
+            st = "?"
+        if st not in ("fusionne", "echec"):
+            return f"chantier {d} ({st})"
+    reel = os.path.realpath(wt)
+    for pid in os.listdir("/proc"):
+        try:
+            cwd = os.readlink(f"/proc/{pid}/cwd")
+        except OSError:
+            continue
+        if cwd == reel or cwd.startswith(reel + "/"):
+            return f"processus {pid} y travaille"
+    return None
+
+
+def raison_garde(wt, br):
+    """Protections avant toute suppression : topic, occupe, ignores precieux, doute git."""
+    if br.startswith("topic-") or "/topic-" in wt:
+        return "copie permanente topic"
+    r = occupe(wt)
+    if r:
+        return "occupe : " + r
+    rc, o, _ = git(wt, "status", "--porcelain", "--ignored")
+    if rc != 0:
+        return "doute : git status --ignored en echec"
+    for l in o.splitlines():
+        f = l[3:]
+        if l.startswith("!!") and not f.endswith(".pyc") and not JETABLES & set(f.rstrip("/").split("/")):
+            return f"fichier ignore precieux : {f}"
+    return None
+
 
 def git(repo, *a):
     r = subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)
@@ -74,7 +129,7 @@ def main():
     ap.add_argument("--rapport", help="tests")
     a = ap.parse_args()
     agir = a.appliquer
-    lignes, c = [], dict(depots=0, worktrees=0, supprimes=0, a_supprimer=0, gardes_sales=0, non_fusionnes=0, inactifs=0, erreurs=0)
+    lignes, c = [], dict(depots=0, worktrees=0, supprimes=0, a_supprimer=0, gardes_sales=0, gardes_proteges=0, non_fusionnes=0, inactifs=0, erreurs=0)
     inactifs = []
     for racine in a.racine or RACINES:
         for repo in depots(racine):
@@ -84,8 +139,16 @@ def main():
                 c["worktrees"] += 1
                 if not br or br.startswith("sauvegarde-") or not base or br == base:
                     continue
-                fusionne = git(repo, "merge-base", "--is-ancestor", br, base)[0] == 0
-                propre = git(wt, "status", "--porcelain")[1] == "" if os.path.isdir(wt) else False
+                raison = raison_garde(wt, br)
+                rc_m = git(repo, "merge-base", "--is-ancestor", br, base)[0]
+                rc_s, st, _ = git(wt, "status", "--porcelain")
+                if not raison and (rc_m not in (0, 1) or rc_s != 0):  # 1 = non ancetre, pas une erreur
+                    raison = "doute : commande git en echec"
+                if raison:
+                    c["gardes_proteges"] += 1; lignes.append(f"- GARDE {wt} ({br}) : {raison}")
+                    continue
+                fusionne = rc_m == 0
+                propre = st == ""
                 if fusionne and propre and age_creation(wt) >= 1:  # garde : un worktree neuf est propre et "fusionne"
                     c["a_supprimer"] += 1
                     if not agir:
@@ -95,6 +158,7 @@ def main():
                     r2 = git(repo, "branch", "-d", br) if r1[0] == 0 else r1
                     if r2[0] == 0:
                         c["supprimes"] += 1; lignes.append(f"- SUPPRIME {wt} ({br})")
+                        clore_chantier(wt)
                     else:
                         c["erreurs"] += 1; lignes.append(f"- ERREUR {wt} ({br}) : {r2[2]}")
                     continue

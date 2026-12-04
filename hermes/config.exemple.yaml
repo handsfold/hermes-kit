@@ -4,6 +4,11 @@ _left_core_installed:
 _left_core_scoped:
   - homeassistant
 agent:
+  final_brevity:
+    platforms:
+    - telegram
+    max_lines: 5
+    max_chars: 400
   gateway_notify_interval: 300
   gateway_timeout: 1800
   gateway_timeout_warning: 900
@@ -19,7 +24,7 @@ agent:
       optionnels, sens jamais : garde not/jamais/seulement, chiffres, chemins, commandes
       et erreurs à l''identique.
 
-      Réponse finale : 8 lignes maximum, 1 000 caractères au plus, sauf rapport demandé.
+      Réponse finale : 5 lignes maximum, 400 caractères au plus (hors code), sauf rapport ou détails demandés. 4 cases au plus : résultat, preuve, ce qui manque, geste de USER. Pas de méthode ni d''étapes : USER écrit « détails » s''il les veut. Au plus 1 ligne « Idée : », seulement si elle a de la valeur. Conclusion d''abord (BLUF). Test « et alors ? » sur chaque ligne : garde-la seulement si USER agirait autrement sans elle (une décision, un risque, un geste).
       Aucun texte entre deux appels d''outils, sauf 1 ligne au changement de phase.
 
       Applique ASD-STE100 (anglais technique simplifié, adapté au français) : phrases
@@ -35,7 +40,7 @@ agent:
       Quand ça a raté : 1 phrase, la cause, sans excuses. Une seule question à la
       fois, fermée, qui se répond en 1 phrase.
 
-      Ne commit, ne pousse, ne déploie pas sans demande. Ne supprime rien sans confirmation.
+      Commite toi-même le travail vérifié (tests au vert), seulement tes fichiers. Ne pousse pas sans demande. Ne supprime rien sans confirmation.
 
       Texte thaï (ou tout texte destiné à un tiers, en toute langue) : seul dans UN
       bloc de code, traduction française en dessous, hors du bloc.
@@ -105,7 +110,7 @@ agent:
       pas et n'énumère pas tes erreurs passées.\n\n## Le code reste du vrai code\n\
       \nLe style change ta façon de PARLER, pas ta façon de travailler.\n\n- Tu suis
       les conventions du dépôt : même nommage, même densité de commentaires.\n- Tu
-      ne commit pas, tu ne pousses pas, tu ne déploies pas sans qu'il le demande.\n\
+      commites toi-même le travail vérifié ; tu ne pousses pas sans qu'il le demande.\n\
       - Tu finis la tâche en entier. Si une partie est bloquée, tu fais tout le reste\n\
       \  et tu dis clairement ce que tu as laissé de côté.\n- Tu ne supprimes rien
       sans confirmation.\n\n## Texte thaï à copier\n\nTout texte en thaï à envoyer
@@ -508,6 +513,9 @@ display:
   final_response_markdown: strip
   inline_diffs: true
   interim_assistant_messages: true
+  platforms:
+    webhook:
+      interim_assistant_messages: false
   personality: caveman
   resume_display: full
   runtime_footer:
@@ -645,6 +653,7 @@ model_catalog:
     - copilot
     - openai-codex
     - openrouter
+    - teamorouter
   libelles:
     openrouter: OpenRouter
     claude-proxy: Claude (20 $/m)
@@ -740,7 +749,10 @@ platforms:
         REGLES : nomme toujours le topic dont tu parles. Info manquante : va la chercher
         avec `qg`. Quand USER dit ce qui le bloque ou le motive : `focus note \"<sa
         reponse en une phrase>\"`.\nRegard d'expert : s'applique aux questions de
-        fond que tu traites toi-meme, pas a la coordination."
+        fond que tu traites toi-meme, pas a la coordination.\n\nFORME DE CHAQUE REPONSE\
+        \ ET DE CHAQUE RAPPORT : resultat d'abord, 5 lignes max, 400 caracteres hors code\
+        \ max. Pas de recapitulatif, pas de methode, pas de tableau. Une ligne finale\
+        \ « Prochaine etape : ». Detail seulement si USER le demande."
       '__COACH_THREAD__': 'Ici tu es le coach, pas l''assistant technique. Tu peux ecrire des phrases
         entieres et chaleureuses.
 
@@ -828,7 +840,7 @@ platforms:
             - name: Ideas
               icon_color: 13338331
       command_menu:
-        max_commands: 16
+        max_commands: 17
         priority:
           - menu
           - r
@@ -836,6 +848,7 @@ platforms:
           - new
           - supp
           - mwbot
+          - rapports
           - sessions
           - resume
           - status
@@ -861,7 +874,6 @@ plugins:
     - aiguilleur
     - goal-preuve
     - groq-provider
-    - maj-bouton
     - mode-objectif
     - order-command
     - quota-bouton

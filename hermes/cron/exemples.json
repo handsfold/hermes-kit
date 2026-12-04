@@ -10,7 +10,7 @@
       "schedule_display": "45 7 * * *",
       "repeat": {
         "times": null,
-        "completed": 99
+        "completed": 101
       },
       "deliver": "local",
       "script": "qg-resumer.py",
@@ -27,7 +27,7 @@
       "schedule_display": "52 7 * * *",
       "repeat": {
         "times": null,
-        "completed": 3
+        "completed": 4
       },
       "deliver": "telegram:__QG_CHAT__:__COACH_THREAD__",
       "script": "focus-coach.py",
@@ -44,7 +44,7 @@
       "schedule_display": "35 9,19 * * *",
       "repeat": {
         "times": null,
-        "completed": 134
+        "completed": 136
       },
       "deliver": "telegram:__QG_CHAT__:__COACH_THREAD__",
       "skills": [

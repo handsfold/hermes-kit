@@ -1,0 +1,492 @@
+From 84cb02a2221b223aaa41fde505f8c6c41fc6b3c1 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Concision du final : porte d'arret agent.final_brevity avant
+ diffusion
+
+Sur les plateformes configurees (agent.final_brevity.platforms), une reponse
+finale de plus de max_lines/max_chars (hors code et MEDIA:) est retenue et le
+modele la reecrit une fois. Reponse courte : aucun appel de plus. Demande de
+details exemptee (citations exclues). Reecriture encore longue : livree entiere.
+Echec de la reecriture : le texte retenu est livre. Le gateway coupe le stream
+du texte sur ces plateformes : le candidat refuse n'atteint jamais le chat.
+---
+ agent/conversation_compression.py       |   2 +-
+ agent/final_brevity.py                  |  88 ++++++++++++
+ agent/session_persistence.py            |   1 +
+ agent/turn_context.py                   |   2 +-
+ agent/turn_final_response.py            |   1 +
+ agent/turn_finalizer.py                 |   9 +-
+ agent/turn_recovery.py                  |  17 ++-
+ agent/turn_stop_gates.py                |  14 +-
+ gateway/run_turn_runner.py              |   5 +
+ tests/agent/test_final_brevity.py       |  19 +++
+ tests/gateway/test_final_brevity_e2e.py | 170 ++++++++++++++++++++++++
+ 11 files changed, 321 insertions(+), 7 deletions(-)
+ create mode 100644 agent/final_brevity.py
+ create mode 100644 tests/agent/test_final_brevity.py
+ create mode 100644 tests/gateway/test_final_brevity_e2e.py
+
+diff --git a/agent/conversation_compression.py b/agent/conversation_compression.py
+index 3f2ce36b73b..f4642a927e1 100644
+--- a/agent/conversation_compression.py
++++ b/agent/conversation_compression.py
+@@ -2223,7 +2223,7 @@ def _message_text(message: Any) -> str:
+ 
+ _SYNTHETIC_USER_FLAGS = (
+     "_todo_snapshot_synthetic", "_empty_recovery_synthetic", "_verification_stop_synthetic", "_pre_verify_synthetic",
+-    "_dropped_toolcall_nudge",
++    "_dropped_toolcall_nudge", "_brevity_rewrite_synthetic",
+ )
+ 
+ 
+diff --git a/agent/final_brevity.py b/agent/final_brevity.py
+new file mode 100644
+index 00000000000..374c1017ccd
+--- /dev/null
++++ b/agent/final_brevity.py
+@@ -0,0 +1,88 @@
++"""Final-answer brevity gate (``agent.final_brevity`` in config.yaml).
++
++On the configured platforms, a final text answer longer than ``max_lines`` / ``max_chars``
++(code blocks and ``MEDIA:`` lines excluded) is withheld and the model is asked ONCE to rewrite
++it. A short answer costs no extra call. A user message asking for details / a report is
++exempt. The rewrite is never truncated: if it is still long it is delivered as is, and if the
++rewrite call fails the withheld candidate is delivered (finalize_turn) — never a silent loss.
++The gateway turns live text streaming off on these platforms (run_turn_runner), so the
++rejected candidate never reaches the chat; interim commentary between tool calls still does.
++
++Example::
++
++    agent:
++      final_brevity:
++        platforms: [telegram]
++        max_lines: 5
++        max_chars: 400
++"""
++
++from __future__ import annotations
++
++import re
++from typing import Any, Optional
++
++DEFAULT_MAX_LINES, DEFAULT_MAX_CHARS, MAX_REWRITES = 5, 400, 1
++# Same exemption vocabulary as the Claude Code Stop hook (~/.claude/hooks/message-court.py).
++_DEFAULT_EXEMPT = (
++    r"\b(?:rapports?|d[ée]tail\w*|details?|topos?|bilans?|expliqu\w*|explain\w*|listes?|compar\w*"
++    r"|version longue|en entier|compl[eè]te?s?|propositions?|tout me dire|report)\b"
++)
++NUDGE = (
++    "[System: your final answer is too long for this chat: {lines} lines, {chars} characters "
++    "(max {max_lines} lines, {max_chars} characters outside code blocks). Rewrite it in at most "
++    "4 short lines: result, proof, what is missing, next step for the user. Keep every fact the "
++    "user needs to act; drop method and steps (the user asks for details if wanted). Reply with "
++    "the rewritten answer only, no tool calls, no reference to this instruction.]"
++)
++
++
++# Quoted text is not the user's own request: a reply quote or "> " lines saying "détails"
++# must not exempt the answer.
++_QUOTED = re.compile(r'\[Replying to[^\]:]*: "(?s:.*?)"\]|^[ \t]*>.*$', re.MULTILINE)
++
++
++def own_request(user_message: Any) -> str:
++    return _QUOTED.sub("", user_message) if isinstance(user_message, str) else ""
++
++
++def brevity_config(platform: Any, config: Optional[dict] = None) -> Optional[dict]:
++    """Effective settings for ``platform``, or None when the gate is off there."""
++    if config is None:
++        try:
++            from hermes_cli.config import load_config_readonly
++            config = load_config_readonly()
++        except Exception:
++            return None
++    cfg = ((config or {}).get("agent") or {}).get("final_brevity") if isinstance(config, dict) else None
++    if not isinstance(cfg, dict) or cfg.get("enabled") is False:
++        return None
++    plat = getattr(platform, "value", platform)
++    platforms = cfg.get("platforms") or []
++    if not plat or str(plat).lower() not in {str(p).lower() for p in platforms}:
++        return None
++    return {
++        "max_lines": int(cfg.get("max_lines") or DEFAULT_MAX_LINES),
++        "max_chars": int(cfg.get("max_chars") or DEFAULT_MAX_CHARS),
++        "exempt": re.compile(cfg.get("exempt_pattern") or _DEFAULT_EXEMPT, re.IGNORECASE),
++    }
++
++
++def measure(text: str) -> tuple[int, int]:
++    """(non-empty lines, their characters), code blocks and MEDIA: lines excluded."""
++    body = re.sub(r"```.*?```", "", text or "", flags=re.DOTALL)
++    kept = [l for l in body.splitlines() if l.strip() and not l.strip().startswith("MEDIA:")]
++    return len(kept), sum(len(l) for l in kept)
++
++
++def brevity_nudge(agent: Any, final_response: Any, user_message: Any) -> Optional[str]:
++    """Rewrite instruction when the answer breaks the limit, else None."""
++    if getattr(agent, "_brevity_rewrites", 0) >= MAX_REWRITES or not final_response:
++        return None
++    cfg = brevity_config(getattr(agent, "platform", None))
++    if cfg is None or cfg["exempt"].search(own_request(user_message)):
++        return None
++    lines, chars = measure(str(final_response))
++    if lines <= cfg["max_lines"] and chars <= cfg["max_chars"]:
++        return None
++    return NUDGE.format(lines=lines, chars=chars, max_lines=cfg["max_lines"], max_chars=cfg["max_chars"])
+diff --git a/agent/session_persistence.py b/agent/session_persistence.py
+index cdc3b31ace3..d6c8e17bc3f 100644
+--- a/agent/session_persistence.py
++++ b/agent/session_persistence.py
+@@ -40,6 +40,7 @@ _EPHEMERAL_SCAFFOLDING_FLAGS = (
+     "_verification_stop_synthetic",  # verify-on-stop nudge; the assistant candidate itself is NOT synthetic
+     "_pre_verify_synthetic",
+     "_kanban_stop_synthetic",  # kanban worker stop-guard
++    "_brevity_rewrite_synthetic",  # withheld over-long final + its rewrite request
+     "_dropped_toolcall_nudge",  # internal retry instruction; must not replay as user context
+ )
+ 
+diff --git a/agent/turn_context.py b/agent/turn_context.py
+index 193632e6d6d..b0e1b3cf193 100644
+--- a/agent/turn_context.py
++++ b/agent/turn_context.py
+@@ -633,7 +633,7 @@ _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
+     ("_harness_metrics_turn", None),
+     ("_iteration_budget_warning_injected", False),
+     ("_run_budget_wrapup_injected", False), ("_verification_stop_nudges", 0),
+-    ("_pre_verify_nudges", 0),
++    ("_pre_verify_nudges", 0), ("_brevity_rewrites", 0), ("_brevity_withheld_response", None),
+ )
+ 
+ 
+diff --git a/agent/turn_final_response.py b/agent/turn_final_response.py
+index 8b0c9b14930..e9ce5ebeb84 100644
+--- a/agent/turn_final_response.py
++++ b/agent/turn_final_response.py
+@@ -334,6 +334,7 @@ def finish_text_response(
+         conversation_history=conversation_history,
+         pending_verification_response=_pending_verification_response,
+         pending_verification_response_previewed=_pending_verification_response_previewed,
++        user_message=user_message,
+     )
+     _pending_verification_response = _sg.pending_verification_response
+     _pending_verification_response_previewed = _sg.pending_verification_response_previewed
+diff --git a/agent/turn_finalizer.py b/agent/turn_finalizer.py
+index 27ff316d3a8..758c8032e49 100644
+--- a/agent/turn_finalizer.py
++++ b/agent/turn_finalizer.py
+@@ -25,7 +25,7 @@ from agent.served_model import result_model_fields
+ # Verification-continuation nudges (verify-on-stop / pre_verify) must be stripped from
+ # returned/live history to avoid role-alternation breaks; the assistant response is
+ # real content and is not flagged. (#65919)
+-_VERIFICATION_CONTINUATION_FLAGS = ("_verification_stop_synthetic", "_pre_verify_synthetic")
++_VERIFICATION_CONTINUATION_FLAGS = ("_verification_stop_synthetic", "_pre_verify_synthetic", "_brevity_rewrite_synthetic")
+ 
+ _SENTENCE_END = {".", "!", "?", "。", "！", "？", "`", ")"}
+ 
+@@ -524,6 +524,13 @@ def finalize_turn(
+         _pending_verification_response_previewed=_pending_verification_response_previewed,
+         logger=logger,
+     )
++    # The brevity gate withheld a complete answer and the rewrite call then failed or came
++    # back empty: deliver the withheld answer rather than an error or nothing.
++    _withheld = getattr(agent, "_brevity_withheld_response", None)
++    if _withheld and not interrupted and (failed or not (final_response or "").strip()):
++        logger.warning("brevity rewrite failed (%s); delivering the withheld answer", _turn_exit_reason)
++        final_response, failed = _withheld, False
++        _turn_exit_reason = "brevity_rewrite_failed_withheld_delivered"
+ 
+     # A non-interrupted turn that fell out of the loop after a tool result, with no
+     # follow-up assistant text, is the Desktop/TUI "silent stop" (#55316, #54756): the
+diff --git a/agent/turn_recovery.py b/agent/turn_recovery.py
+index cac9f42da9b..e3d2ae0e726 100644
+--- a/agent/turn_recovery.py
++++ b/agent/turn_recovery.py
+@@ -777,8 +777,19 @@ def recover_after_classification(
+     return False, recovered_with_pool
+ 
+ 
+-def _failed_turn_result(final_response: str, messages: Any, api_call_count: int, error: str) -> dict[str, Any]:
++def _failed_turn_result(
++    final_response: str, messages: Any, api_call_count: int, error: str, agent: Any = None,
++) -> dict[str, Any]:
+     """Base failed-turn result dict shared by the two terminal paths."""
++    withheld = getattr(agent, "_brevity_withheld_response", None)
++    if withheld and isinstance(messages, list):
++        # The brevity gate withheld a complete answer and only its rewrite call failed:
++        # deliver that answer instead of an error (no silent loss), as a real transcript row.
++        logger.warning("brevity rewrite failed (%s); delivering the withheld answer", error)
++        messages[:] = [m for m in messages if not (isinstance(m, dict) and m.get("_brevity_rewrite_synthetic"))]
++        messages.append({"role": "assistant", "content": withheld})
++        return {"final_response": withheld, "messages": messages, "api_calls": api_call_count,
++                "completed": True, "failed": False, "brevity_rewrite_error": error}
+     return {
+         "final_response": final_response, "messages": messages, "api_calls": api_call_count,
+         "completed": False, "failed": True, "error": error,
+@@ -1099,7 +1110,7 @@ def nonretryable_client_error_result(
+     _final_response, _keep_partial = _with_delivered_partial(
+         _final_response, _nonretryable_summary, delivered,
+     )
+-    result = _failed_turn_result(_final_response, messages, api_call_count, _nonretryable_summary)
++    result = _failed_turn_result(_final_response, messages, api_call_count, _nonretryable_summary, agent)
+     result.update({
+         "failure_reason": classified.reason.value,
+         "failure_retryable": bool(classified.retryable),
+@@ -1240,7 +1251,7 @@ def max_retries_exhausted_result(
+             "happens when it writes a very large file in one go. Ask me to write the file in "
+             "smaller sections (or via execute_code with Python's open())."
+         )
+-    result = _failed_turn_result(_final_response, messages, api_call_count, _final_summary)
++    result = _failed_turn_result(_final_response, messages, api_call_count, _final_summary, agent)
+     result.update({
+         # Classified reason so callers (kanban worker in cli.py) can tell a quota wall
+         # (``rate_limit`` / ``billing``) from a task failure.
+diff --git a/agent/turn_stop_gates.py b/agent/turn_stop_gates.py
+index 9580c635d46..9e39ff38017 100644
+--- a/agent/turn_stop_gates.py
++++ b/agent/turn_stop_gates.py
+@@ -105,7 +105,7 @@ def _append_interim_answer(agent, final_msg, messages, conversation_history, flu
+ def apply_stop_gates(
+     agent: Any, final_msg: dict[str, Any], *, final_response: Any, messages: list[dict[str, Any]],
+     conversation_history: Any, pending_verification_response: Any,
+-    pending_verification_response_previewed: Any,
++    pending_verification_response_previewed: Any, user_message: Any = None,
+ ) -> StopGateVerdict:
+     """Run verify-on-stop → pre_verify hook → kanban stop guard, in that order. Nudges
+     are user-role rows appended only after the assistant answer row, so role alternation
+@@ -170,6 +170,18 @@ def apply_stop_gates(
+             "(kanban_complete/kanban_request_review/kanban_block) — nudging to finish"
+         )
+         return verdict
++    # Brevity gate: withhold an over-long final (NOT emitted as interim, so the rejected
++    # candidate never reaches the chat) and ask once for a rewrite. Both rows are scaffolding.
++    from agent.final_brevity import brevity_nudge
++    _brevity = brevity_nudge(agent, final_response, user_message)
++    if _brevity:
++        agent._brevity_rewrites = getattr(agent, "_brevity_rewrites", 0) + 1
++        agent._brevity_withheld_response = final_response
++        final_msg["_brevity_rewrite_synthetic"] = True
++        append_message(messages, final_msg)
++        verdict = _continue(_brevity, "_brevity_rewrite_synthetic")
++        logger.info("brevity gate: final withheld (%d chars), rewrite requested", len(final_response or ""))
++        return verdict
+     return StopGateVerdict(
+         continue_turn=False, final_response=final_response,
+         pending_verification_response=pending_verification_response,
+diff --git a/gateway/run_turn_runner.py b/gateway/run_turn_runner.py
+index 7e29a4cdf8c..4d532ed727e 100644
+--- a/gateway/run_turn_runner.py
++++ b/gateway/run_turn_runner.py
+@@ -929,6 +929,11 @@ class TurnRunner:
+         # display.platforms.<plat>.streaming may disable streaming per platform; None = follow global.
+         plat_streaming = ctx.resolve_display_setting(ctx.user_config, platform_key, "streaming")
+         want_stream_deltas = not ctx.scheduled_heartbeat and scfg.enabled_for(plat_streaming)
++        # agent.final_brevity may rewrite the final before delivery: live text deltas would show
++        # the rejected candidate, so the final goes out whole (interim commentary still does).
++        from agent.final_brevity import brevity_config
++        if want_stream_deltas and brevity_config(platform_key, ctx.user_config):
++            want_stream_deltas = False
+         want_interim_messages = bool(ctx.interim_assistant_messages_enabled) and not ctx.scheduled_heartbeat
+         if want_stream_deltas or want_interim_messages:
+             try:
+diff --git a/tests/agent/test_final_brevity.py b/tests/agent/test_final_brevity.py
+new file mode 100644
+index 00000000000..c42bc032226
+--- /dev/null
++++ b/tests/agent/test_final_brevity.py
+@@ -0,0 +1,19 @@
++from agent.final_brevity import brevity_config, measure, own_request
++
++CFG = {"agent": {"final_brevity": {"platforms": ["telegram"]}}}
++
++
++def test_scope_is_configurable_per_platform():
++    assert brevity_config("telegram", CFG)["max_lines"] == 5
++    assert brevity_config("discord", CFG) is None
++    assert brevity_config("telegram", {}) is None
++    assert brevity_config("telegram", {"agent": {"final_brevity": {"platforms": ["telegram"], "enabled": False}}}) is None
++
++
++def test_measure_skips_code_and_media():
++    assert measure("a\n```\nx\ny\n```\nMEDIA:/f.png\n\nb") == (2, 2)
++
++
++def test_quotes_are_not_the_users_request():
++    assert own_request('[Replying to Bot: "les détails\nici"]\n\nok') == "\n\nok"
++    assert own_request("> détails\nfais court") == "\nfais court"
+diff --git a/tests/gateway/test_final_brevity_e2e.py b/tests/gateway/test_final_brevity_e2e.py
+new file mode 100644
+index 00000000000..e94a973124a
+--- /dev/null
++++ b/tests/gateway/test_final_brevity_e2e.py
+@@ -0,0 +1,170 @@
++"""agent.final_brevity end to end: gateway._run_agent → real AIAgent loop → Telegram capture.
++
++Only the provider call is faked (it streams its text through the agent's real delta path);
++the stop gate, finalizer, stream consumer and adapter are the production code.
++"""
++
++import importlib
++import sys
++import types
++from types import SimpleNamespace
++from unittest.mock import patch
++
++import pytest
++
++from gateway.config import Platform, StreamingConfig
++from gateway.session import SessionSource
++from tests.gateway.test_run_progress_topics import ProgressCaptureAdapter, _make_runner
++
++import run_agent as _real_run_agent
++
++_AIAgent = _real_run_agent.AIAgent
++
++LONG = "\n".join(f"Ligne {i} : un compte rendu de méthode inutile pour USER." for i in range(1, 13))
++SHORT = "Corrigé : porte active.\nPreuve : test vert.\nProchaine étape : rien."
++BREVITY = {"agent": {"final_brevity": {"platforms": ["telegram"], "max_lines": 5, "max_chars": 400}}}
++STREAM = {"enabled": True, "edit_interval": 0.01, "buffer_threshold": 1}
++
++
++def _response(text):
++    msg = SimpleNamespace(content=text, tool_calls=None)
++    return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason="stop")],
++                           model="test/model", usage=None)
++
++
++async def _run(monkeypatch, tmp_path, script, *, brevity=True, message="corrige le bug"):
++    """``script``: one text (or Exception) per provider call. Returns (adapter, result, calls)."""
++    import hermes_yaml as yaml
++
++    cfg = {"streaming": STREAM, "display": {"interim_assistant_messages": True}}
++    if brevity:
++        cfg.update(BREVITY)
++    (tmp_path / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    calls = []
++
++    class ScriptedAgent(_AIAgent):
++        def __init__(self, **kwargs):
++            kwargs.update(api_key="test-key", base_url="https://example.invalid/v1",
++                          provider="openai-compat", model="test/model", max_iterations=6,
++                          skip_context_files=True, skip_memory=True)
++            with (patch("model_tools.get_tool_definitions", return_value=[]),
++                  patch("model_tools.check_toolset_requirements", return_value={}),
++                  patch("agent.process_bootstrap.OpenAI")):
++                super().__init__(**kwargs)
++            self._cached_system_prompt = "prompt"
++            self._session_db = None
++            self.save_trajectories = False
++            self.compression_enabled = False
++            self._cleanup_task_resources = lambda *_a, **_k: None
++            self._interruptible_streaming_api_call = self._provider
++            self._interruptible_api_call = self._provider
++
++        def _provider(self, *_a, **_k):
++            calls.append(_a)
++            step = script[min(len(calls), len(script)) - 1]
++            if isinstance(step, Exception):
++                raise step
++            for chunk in step.splitlines(keepends=True):  # streamed like a real provider
++                self._fire_stream_delta(chunk)
++            return _response(step)
++
++    fake_dotenv = types.ModuleType("dotenv")
++    fake_dotenv.load_dotenv = lambda *a, **k: None
++    monkeypatch.setitem(sys.modules, "dotenv", fake_dotenv)
++    monkeypatch.setattr(_real_run_agent, "AIAgent", ScriptedAgent)
++
++    adapter = ProgressCaptureAdapter(platform=Platform.TELEGRAM)
++    runner = _make_runner(adapter)
++    runner.config.streaming = StreamingConfig.from_dict(STREAM)
++    gateway_run = importlib.import_module("gateway.run")
++    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
++    monkeypatch.setattr(gateway_run, "_resolve_runtime_agent_kwargs", lambda: {"api_key": "***"})
++    source = SessionSource(platform=Platform.TELEGRAM, chat_id="-1001", chat_type="group", thread_id="17585")
++    with patch("hermes_cli.plugins.invoke_hook", return_value=[]):
++        result = await runner._run_agent(
++            message=message, context_prompt="", history=[], source=source,
++            session_id="sess-brevity", session_key="agent:main:telegram:group:-1001:17585",
++        )
++    return adapter, result, calls
++
++
++def _chat(adapter, result):
++    """Everything that reached the chat: sends, edits, plus the gateway's own final send."""
++    seen = [c["content"] for c in adapter.sent] + [c["content"] for c in adapter.edits]
++    if not result.get("already_sent"):
++        seen.append(result["final_response"])
++    return seen
++
++
++def _shown(adapter, result, text):
++    return any(text in s for s in _chat(adapter, result))
++
++
++@pytest.mark.asyncio
++async def test_before_fix_long_candidate_streams_to_telegram(monkeypatch, tmp_path):
++    adapter, result, calls = await _run(monkeypatch, tmp_path, [LONG], brevity=False)
++    assert len(calls) == 1 and result["final_response"] == LONG
++    assert _shown(adapter, result, "Ligne 1 ")  # the long text reaches the chat
++    assert result.get("already_sent") is True  # delivered by the live stream, not a final send
++
++
++@pytest.mark.asyncio
++async def test_long_is_rewritten_and_candidate_never_shown(monkeypatch, tmp_path):
++    adapter, result, calls = await _run(monkeypatch, tmp_path, [LONG, SHORT])
++    assert len(calls) == 2
++    assert result["final_response"] == SHORT
++    assert not _shown(adapter, result, "Ligne 1 ")
++    assert adapter.edits == []  # no live streaming on a brevity platform
++    assert [t for t in _chat(adapter, result) if t.strip()] == [SHORT]  # one message, no duplicate
++    # the withheld candidate and the rewrite nudge are not durable transcript
++    assert not any("Ligne 1 " in str(m.get("content")) for m in result["messages"])
++
++
++@pytest.mark.asyncio
++async def test_short_answer_costs_no_extra_call(monkeypatch, tmp_path):
++    _adapter, result, calls = await _run(monkeypatch, tmp_path, [SHORT])
++    assert len(calls) == 1 and result["final_response"] == SHORT
++
++
++@pytest.mark.asyncio
++async def test_explicit_details_request_is_exempt(monkeypatch, tmp_path):
++    _adapter, result, calls = await _run(monkeypatch, tmp_path, [LONG], message="donne-moi les détails")
++    assert len(calls) == 1 and result["final_response"] == LONG
++
++
++@pytest.mark.asyncio
++async def test_quoted_details_or_details_in_answer_do_not_exempt(monkeypatch, tmp_path):
++    quoted = '[Replying to Bot: "voir les détails plus haut"]\n\nok, et maintenant ?'
++    _adapter, result, calls = await _run(monkeypatch, tmp_path, [LONG + "\nDétails : rapport complet.", SHORT],
++                                        message=quoted)
++    assert len(calls) == 2 and result["final_response"] == SHORT
++    # a short summary mentioning "détails" passes untouched
++    _adapter, result, calls = await _run(monkeypatch, tmp_path, ["Fait. Écris « détails » pour le rapport."])
++    assert len(calls) == 1
++
++
++@pytest.mark.asyncio
++async def test_proxy_multi_block_answer_is_rewritten_once(monkeypatch, tmp_path):
++    # claude-proxy streams every CLI text block of the turn: candidate + its own rewrite.
++    adapter, result, calls = await _run(monkeypatch, tmp_path, [LONG + "\n\n" + SHORT, SHORT])
++    assert len(calls) == 2 and result["final_response"] == SHORT
++    assert not _shown(adapter, result, "Ligne 1 ")
++    assert [t for t in _chat(adapter, result) if t.strip()] == [SHORT]
++
++
++@pytest.mark.asyncio
++async def test_rewrite_still_long_is_delivered_whole(monkeypatch, tmp_path):
++    longer = LONG + "\nLigne 13."
++    _adapter, result, calls = await _run(monkeypatch, tmp_path, [LONG, longer, SHORT])
++    assert len(calls) == 2  # bounded: one rewrite only
++    assert result["final_response"] == longer  # never truncated
++
++
++@pytest.mark.asyncio
++async def test_rewrite_failure_delivers_withheld_answer(monkeypatch, tmp_path):
++    monkeypatch.setattr("time.sleep", lambda *_a: None)
++    adapter, result, _calls = await _run(monkeypatch, tmp_path, [LONG, RuntimeError("provider down")])
++    assert result["final_response"] == LONG
++    assert _shown(adapter, result, "Ligne 12 ")
++    assert not _shown(adapter, result, "provider down") and result.get("failed") is False

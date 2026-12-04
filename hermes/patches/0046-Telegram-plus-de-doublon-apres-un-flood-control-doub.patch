@@ -1,0 +1,476 @@
+From bd5f78b928341b0d1ae2c6012fa7be656a7f01b0 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Telegram : plus de doublon apres un flood control (doublon du
+ 03/12)
+
+Un envoi refuse avec un retry_after court attend puis reessaie une fois. L'apercu partiel du flux est supprime une fois la reponse finale arrivee.
+---
+ gateway/platforms/base.py                     | 15 +++
+ gateway/run_turn.py                           | 91 +++++++++++++++----
+ gateway/stream_consumer.py                    |  5 +
+ gateway/stream_consumer_fallback.py           |  3 +
+ plugins/platforms/telegram/adapter.py         | 36 +++++++-
+ .../test_interim_only_consumer_warning.py     | 57 +++++++++++-
+ .../gateway/test_telegram_split_send_flood.py | 68 ++++++++++++++
+ 7 files changed, 252 insertions(+), 23 deletions(-)
+
+diff --git a/gateway/platforms/base.py b/gateway/platforms/base.py
+index 62b7ef75738..55fe17f1209 100644
+--- a/gateway/platforms/base.py
++++ b/gateway/platforms/base.py
+@@ -4471,9 +4471,24 @@ class BasePlatformAdapter(ABC):
+             event, session_key, text_content, metadata,
+             reply_to=_reply_anchor_for_event(event), is_ephemeral_response=is_ephemeral_response)
+         record_delivery(result)
++        if result.success:
++            await self._delete_stale_stream_previews(event, delivery_adapter, result.message_id)
+         if ephemeral_ttl and ephemeral_ttl > 0 and result.success and result.message_id:
+             delivery_adapter._schedule_ephemeral_delete(event.source.chat_id, result.message_id, ephemeral_ttl)
+ 
++    @staticmethod
++    async def _delete_stale_stream_previews(event: MessageEvent, adapter: Any, sent_id: Any) -> None:
++        """The full final just landed as a new message: delete the stream consumer's partial preview(s)
++        of it (stamped on the event by the runner), which would otherwise show its head twice."""
++        delete_fn = getattr(adapter, "delete_message", None)
++        for mid in getattr(event, "_stale_stream_preview_ids", None) or ():
++            if delete_fn is None or not mid or str(mid) == str(sent_id):
++                continue
++            try:
++                await delete_fn(event.source.chat_id, mid)
++            except Exception as exc:
++                logger.debug("[%s] stale stream preview %s not deleted: %s", adapter.name, mid, exc, exc_info=True)
++
+     async def _notify_turn_error(self, event: MessageEvent, e: BaseException) -> Optional[dict]:
+         """Tell the user a turn failed rather than leaving radio silence (last resort:
+         a failing notice is logged, never raised). Returns the thread metadata used."""
+diff --git a/gateway/run_turn.py b/gateway/run_turn.py
+index bebe6523d30..8df23128594 100644
+--- a/gateway/run_turn.py
++++ b/gateway/run_turn.py
+@@ -47,6 +47,8 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
+ 
+ # Log-record parity with the origin module.
+ logger = logging.getLogger("gateway.run")
++# Max seconds the normal final send waits for a stream consumer delivery ack still in flight.
++GRACE_ACK_STREAM = 3.0
+ 
+ _tool_call_logger_lock = threading.Lock()
+ 
+@@ -1963,6 +1965,10 @@ class GatewayTurnMixin:
+                 event._streamed_final_response = str(response or "")
+             return None
+ 
++        if agent_result.get("stale_stream_preview_ids"):
++            # Read by the final send: deletes the stream's partial preview once the full final lands.
++            with suppress(Exception):
++                event._stale_stream_preview_ids = list(agent_result["stale_stream_preview_ids"])
+         return response
+ 
+     # Chat-side next steps keyed by HTTP status; Hermes commands only (/login is the gateway's own
+@@ -4097,21 +4103,10 @@ class GatewayTurnMixin:
+         response["already_sent"] = True
+         logger.info(*ok)
+ 
+-    async def _run_agent_mark_streamed_delivery(self, response: Any, turn_ctx: TurnContext) -> None:
+-        """Set ``response["already_sent"]`` when streaming already delivered the final reply.
+-
+-        Never when the agent failed (the error is unseen content) or on "(empty)". Both suppression
+-        flags reflect call success, not content, so reconcile against the recorded turn-final
+-        payload: a mismatch (False, incl. payload-less split delivery) never suppresses; None (no
+-        record) keeps legacy trust."""
+-        _sc, source, session_key = turn_ctx.stream_consumer_holder[0], turn_ctx.source, turn_ctx.session_key
+-        if not isinstance(response, dict) or response.get("failed"):
+-            return
+-        _final = response.get("final_response") or ""
+-        _is_empty_sentinel = not _final or _final == "(empty)"
+-        # response_previewed: only suppress if that EXACT text was delivered, not unrelated commentary.
+-        # Unrelated commentary/progress must not be mistaken for the final response (#14238).
+-        _previewed = bool(response.get("response_previewed"))
++    def _run_agent_final_delivery_signals(
++        self, _sc, _final: str, *, previewed: bool, is_empty_sentinel: bool,
++    ) -> tuple[bool, bool, bool]:
++        """``(streamed, content_delivered, stale_finalized)``: did the stream consumer deliver the final?"""
+         _content_delivered = bool(_sc and getattr(_sc, "final_content_delivered", False))
+         # #71643: a *successful* finalize edit can still carry only the last preview snapshot — deltas
+         # generated between that edit and stream completion never reach any API call, and both suppression
+@@ -4122,20 +4117,70 @@ class GatewayTurnMixin:
+         # path) keeps legacy trust; the failed-finalize family (#51828 / #33793) is unaffected because those
+         # paths leave the flags False or record the complete fallback payload.
+         _stale_finalized = False
+-        if _content_delivered and not _is_empty_sentinel:
++        if _content_delivered and not is_empty_sentinel:
+             _matcher = getattr(_sc, "delivered_final_matches", None)
+             if callable(_matcher):
+                 with suppress(Exception):
+                     _stale_finalized = _matcher(_final) is False
+             if _stale_finalized:
+                 _content_delivered = False
++        # Suppress the normal send only when the actual final reply reached the user.
++        _streamed = self._run_agent_stream_confirmed_final_delivery(_sc, _final, previewed=previewed)
++        return _streamed, _content_delivered, _stale_finalized
++
++    async def _run_agent_await_stream_ack_grace(
++        self, _sc, _final: str, *, previewed: bool, session_key: str,
++    ) -> tuple[bool, bool, bool]:
++        """Active stream consumer but no delivery signal yet: re-check every 100 ms for up to
++        ``GRACE_ACK_STREAM`` seconds (env ``HERMES_STREAM_ACK_GRACE``) before the normal final send.
++
++        Safe: the consumer was fed the very deltas of this final, so a signal that appears during the
++        wait means the user already has this exact text (the matchers still reject a stale or
++        different payload); if none appears the final goes out as before, only up to 3 s later."""
++        try:
++            grace = float(os.environ.get("HERMES_STREAM_ACK_GRACE") or GRACE_ACK_STREAM)  # health: allow HX002 -- tuning knob requested by the operator (USER, 03/12)
++        except ValueError:
++            grace = GRACE_ACK_STREAM
++        deadline = time.monotonic() + max(0.0, grace)
++        signals = (False, False, False)
++        while time.monotonic() < deadline:
++            await asyncio.sleep(0.1)
++            signals = self._run_agent_final_delivery_signals(
++                _sc, _final, previewed=previewed, is_empty_sentinel=False,
++            )
++            if signals[0] or signals[1]:  # a stale (not-yet-visible) payload may still land: keep waiting
++                logger.info("Stream delivery signal arrived during the ack grace for session %s.", session_key)
++                break
++        return signals
++
++    async def _run_agent_mark_streamed_delivery(self, response: Any, turn_ctx: TurnContext) -> None:
++        """Set ``response["already_sent"]`` when streaming already delivered the final reply.
++
++        Never when the agent failed (the error is unseen content) or on "(empty)". Both suppression
++        flags reflect call success, not content, so reconcile against the recorded turn-final
++        payload: a mismatch (False, incl. payload-less split delivery) never suppresses; None (no
++        record) keeps legacy trust."""
++        _sc, source, session_key = turn_ctx.stream_consumer_holder[0], turn_ctx.source, turn_ctx.session_key
++        if not isinstance(response, dict) or response.get("failed"):
++            return
++        _final = response.get("final_response") or ""
++        _is_empty_sentinel = not _final or _final == "(empty)"
++        # response_previewed: only suppress if that EXACT text was delivered, not unrelated commentary.
++        # Unrelated commentary/progress must not be mistaken for the final response (#14238).
++        _previewed = bool(response.get("response_previewed"))
++        _streamed, _content_delivered, _stale_finalized = self._run_agent_final_delivery_signals(
++            _sc, _final, previewed=_previewed, is_empty_sentinel=_is_empty_sentinel,
++        )
+         # Plugin hooks may append content after streaming finished — then send the final version.
+         _transformed = bool(response.get("response_transformed"))
+-        # Suppress the normal send only when the actual final reply reached the user.
+-        _streamed = self._run_agent_stream_confirmed_final_delivery(_sc, _final, previewed=_previewed)
+         if _is_empty_sentinel:
+             return
+         _sk = session_key or "?"
++        _active_sc = _sc is not None and getattr(_sc, "stream_deltas_enabled", True)
++        if _active_sc and not (_transformed or _streamed or _content_delivered):
++            _streamed, _content_delivered, _stale_finalized = await self._run_agent_await_stream_ack_grace(
++                _sc, _final, previewed=_previewed, session_key=_sk,
++            )
+         if not _transformed and (_streamed or _content_delivered):
+             logger.info(
+                 "Suppressing normal final send for session %s: final delivery already confirmed (streamed=%s previewed=%s content_delivered=%s).",
+@@ -4172,7 +4217,7 @@ class GatewayTurnMixin:
+                     fail_result="Transformed-final edit failed for session %s (%s); sending transformed response via normal final send.",
+                     fail_exc="Failed to edit streamed message for session %s: %s",
+                 )
+-        elif _sc is not None and getattr(_sc, "stream_deltas_enabled", True):
++        elif _active_sc:
+             # DUPLICATE-RISK DIAGNOSTIC: a stream consumer existed but suppression did NOT fire; log
+             # the decision inputs ("signal never set" vs "ack-pending race"). Skipped for consumers
+             # never fed the final's deltas (interim-only wiring, #105341) — they cannot have raced
+@@ -4183,6 +4228,14 @@ class GatewayTurnMixin:
+                 "possible duplicate send (see wecom ack-timeout RCA).",
+                 _sk, _streamed, _previewed, _content_delivered, _transformed, len(_final),
+             )
++            # The full final is about to go out as a new message: the stream's partial preview(s)
++            # of this segment then repeat its head. Deleted by the final send only once it lands.
++            _stale_ids = set(_sc._stale_preview_ids(segment_only=True)) if hasattr(_sc, "_stale_preview_ids") else set()
++            if getattr(_sc, "_orphan_preview_id", None):
++                _stale_ids.add(str(_sc._orphan_preview_id))
++            _stale_ids.discard("__no_edit__")
++            if _stale_ids:
++                response["stale_stream_preview_ids"] = sorted(_stale_ids)
+ 
+     def _run_agent_schedule_bubble_cleanup(self, response: Any, _cleanup_adapter: Any, turn_ctx: TurnContext) -> None:
+         """Schedule deletion of tracked temporary progress bubbles after the final response lands.
+diff --git a/gateway/stream_consumer.py b/gateway/stream_consumer.py
+index 67c451b186b..53415805759 100644
+--- a/gateway/stream_consumer.py
++++ b/gateway/stream_consumer.py
+@@ -142,6 +142,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
+         self._adapter_requires_finalize = getattr(adapter, "REQUIRES_EDIT_FINALIZE", False) is True
+         # Telegram bounds edit retries at 5s; a fallback must not wait longer.
+         self._max_fallback_flood_retry_seconds = 5.0
++        # Preview a failed fallback left on screen: the gateway's full final send makes it a duplicate.
++        self._orphan_preview_id: Optional[str] = None
+ 
+         self._queue: queue.Queue = queue.Queue()
+         # Every real preview id on screen this response (fresh-final deletes them all);
+@@ -539,6 +541,9 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
+         loop adopts it as the finalize payload.  Interrupt/error paths call ``finish()`` bare."""
+         if final_text is not None:
+             self._queue.put((_FINAL_TEXT, final_text))
++            # Early ack at enqueue time: the gateway's payload reconcile (delivered_final_matches) still
++            # rejects it unless the final is actually visible, and failure paths reset it to False.
++            self._final_content_delivered = True
+         self._queue.put(_DONE)
+ 
+     async def run(self) -> None:
+diff --git a/gateway/stream_consumer_fallback.py b/gateway/stream_consumer_fallback.py
+index f6c571747c6..3e97fd1ff41 100644
+--- a/gateway/stream_consumer_fallback.py
++++ b/gateway/stream_consumer_fallback.py
+@@ -136,6 +136,9 @@ class StreamFallbackMixin:
+                 # prevents a duplicate of the partial.  Nothing landed: let the
+                 # gateway final send try once more.
+                 self._already_sent = sent_any_chunk
++                # The gateway now re-sends the FULL final: remember the partial so it is deleted
++                # once that send lands (it would otherwise show the head of the answer twice).
++                self._orphan_preview_id = stale_message_id
+                 self._message_id = last_message_id
+                 self._last_sent_text = last_successful_chunk
+                 self._fallback_prefix = ""
+diff --git a/plugins/platforms/telegram/adapter.py b/plugins/platforms/telegram/adapter.py
+index 19ad4c56a3f..f80890b08e5 100644
+--- a/plugins/platforms/telegram/adapter.py
++++ b/plugins/platforms/telegram/adapter.py
+@@ -195,6 +195,16 @@ _FLOOD_INLINE_WAIT_CAP_SECS = 5.0
+ # R27 : l'edition FINALE d'un message streame attend plus longtemps. Si elle est refusee, l'envoi final
+ # repart en nouveau message et l'apercu deja visible fait doublon (Opsec, 7 cas du 02 au 04/11/2026).
+ _FLOOD_FINAL_WAIT_CAP_SECS = 30.0
++# A send refused with retry_after <= this waits it out (+ margin) and retries ONCE instead of failing
++# closed: failing closed handed the full final to the gateway while the stream preview stayed on screen
++# (doublon du 03/12/2026, retry_after=32s). Beyond it the send still fails closed with the local cooldown.
++_FLOOD_SEND_RETRY_CAP_SECS = 35.0
++_FLOOD_SEND_RETRY_MARGIN_SECS = 2.0
++# Min gap between outbound calls to a chat that hit flood control in the last 60s.
++TELEGRAM_FLOOD_SPACING = 1.2
++_TELEGRAM_FLOOD_SPACING_WINDOW_SECS = 60.0
++# A send flood penalty arms the local per-chat refusal only past this; shorter ones are paced, not refused.
++_FLOOD_LOCAL_REFUSAL_MIN_SECS = 60.0
+ 
+ # Shared per-chat outbound budget (#116312): Telegram counts an editMessageText against the
+ # SAME per-chat allowance as a sendMessage, but streaming previews used to pace only edits at
+@@ -3503,6 +3513,7 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+             thread_kwargs = dict(thread_kwargs)
+             thread_kwargs["message_thread_id"] = None
+         effective_thread_id = thread_kwargs.get("message_thread_id")
++        flood_retried = False
+         for _send_attempt in range(3):
+             try:
+                 send_kwargs = {
+@@ -3567,6 +3578,15 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+                     # coroutine open for. Sleeping the server value verbatim pinned send() for 97 minutes in
+                     # production and froze inbound on every platform when it ran on the gateway boot path
+                     # (#91969).
++                    self._note_chat_flood(chat_id)
++                    if _FLOOD_INLINE_WAIT_CAP_SECS < wait <= _FLOOD_SEND_RETRY_CAP_SECS and not flood_retried and _send_attempt < 2:
++                        flood_retried = True
++                        logger.warning(
++                            "[%s] Telegram flood control on send (retry_after=%.1fs); waiting %.1fs then retrying once: %s",
++                            self.name, wait, wait + _FLOOD_SEND_RETRY_MARGIN_SECS, safe_send_error)
++                        await asyncio.sleep(wait + _FLOOD_SEND_RETRY_MARGIN_SECS)
++                        self._hold_chat_outbound_slot(chat_id)  # re-arm at the post-flood 1.2s spacing
++                        continue
+                     if wait > _FLOOD_INLINE_WAIT_CAP_SECS:
+                         logger.warning(
+                             "[%s] Telegram flood control on send (retry_after=%.1fs > %.0fs); failing closed instead of sleeping: %s",
+@@ -3927,6 +3947,7 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+             if retry_after is not None or "retry after" in err_str:
+                 wait = retry_after if retry_after else 1.0
+                 _cap = _FLOOD_FINAL_WAIT_CAP_SECS if finalize else _FLOOD_INLINE_WAIT_CAP_SECS
++                self._note_chat_flood(chat_id)
+                 if wait > _cap:
+                     # Log AFTER the cap check: "waiting 33.0s" followed by no wait misled an investigation.
+                     logger.warning(
+@@ -5764,11 +5785,12 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+                     locks.pop(key, None)
+ 
+     def _record_send_flood_cooldown(self, chat_id: Any, wait: float) -> SendResult:
+-        """A send refused with ``retry_after=wait`` arms a per-chat window during which ``send()`` fails
++        """A send refused with ``retry_after=wait`` (> 60s) arms a per-chat window during which ``send()`` fails
+         closed locally (same ``flood_control:<s>`` result, so ledger recognition and redelivery timing are
+         unchanged) instead of firing more requests into a penalty Telegram lengthens while it is hammered."""
+-        until: dict[str, float] = self.__dict__.setdefault("_telegram_send_cooldown_until", {})
+-        until[str(normalize_telegram_chat_id(chat_id))] = asyncio.get_running_loop().time() + max(1.0, min(float(wait), 300.0))
++        if float(wait) > _FLOOD_LOCAL_REFUSAL_MIN_SECS:
++            until: dict[str, float] = self.__dict__.setdefault("_telegram_send_cooldown_until", {})
++            until[str(normalize_telegram_chat_id(chat_id))] = asyncio.get_running_loop().time() + min(float(wait), 300.0)
+         return _flood_cap_result(wait)
+ 
+     def _send_flood_cooldown_remaining(self, chat_id: Any) -> Optional[float]:
+@@ -5802,10 +5824,18 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+             return 0.0
+         return remaining
+ 
++    def _note_chat_flood(self, chat_id: Any) -> None:
++        """Stamp a flood-control hit: this chat's sends/edits are spaced by ``TELEGRAM_FLOOD_SPACING`` for 60s."""
++        seen: dict[str, float] = self.__dict__.setdefault("_telegram_chat_flood_seen_at", {})
++        seen[str(normalize_telegram_chat_id(chat_id))] = asyncio.get_running_loop().time()
++
+     def _hold_chat_outbound_slot(self, chat_id: Any) -> None:
+         """Arm/re-arm this chat's slot after an actual send/edit API call fires."""
+         slot_until: dict[str, float] = self.__dict__.setdefault("_telegram_chat_outbound_slot_until", {})
+         budget = getattr(self, "_telegram_chat_outbound_slot_secs", _TELEGRAM_CHAT_OUTBOUND_BUDGET_SECS)
++        flood_at = self.__dict__.get("_telegram_chat_flood_seen_at", {}).get(str(normalize_telegram_chat_id(chat_id)))
++        if flood_at is not None and asyncio.get_running_loop().time() - flood_at < _TELEGRAM_FLOOD_SPACING_WINDOW_SECS:
++            budget = max(budget, TELEGRAM_FLOOD_SPACING)
+         slot_until[str(normalize_telegram_chat_id(chat_id))] = (
+             asyncio.get_running_loop().time() + max(0.0, budget))
+ 
+diff --git a/tests/gateway/test_interim_only_consumer_warning.py b/tests/gateway/test_interim_only_consumer_warning.py
+index fababef960f..0246d261f6f 100644
+--- a/tests/gateway/test_interim_only_consumer_warning.py
++++ b/tests/gateway/test_interim_only_consumer_warning.py
+@@ -11,6 +11,7 @@ lost its delivery confirmation\", so it logged a guaranteed-false-positive
+ """
+ 
+ import asyncio
++import time
+ from types import SimpleNamespace
+ 
+ import pytest
+@@ -51,9 +52,10 @@ def _consumer(stream_deltas_enabled):
+     )
+ 
+ 
+-def test_stream_capable_consumer_still_warns(caplog):
++def test_stream_capable_consumer_still_warns(caplog, monkeypatch):
+     """Control: a consumer that CAN receive final deltas keeps the diagnostic
+     (the wecom ack-timeout case it was written for)."""
++    monkeypatch.setenv("HERMES_STREAM_ACK_GRACE", "0")
+     caplog = _run_mark_streamed_delivery(_consumer(True), caplog)
+     assert any("possible duplicate send" in r.message for r in caplog.records)
+ 
+@@ -63,3 +65,56 @@ def test_interim_only_consumer_skips_duplicate_warning(caplog):
+     interim messages on) is never fed the final's deltas — no false positive."""
+     caplog = _run_mark_streamed_delivery(_consumer(False), caplog)
+     assert not any("possible duplicate send" in r.message for r in caplog.records)
++
++
++def _run_with_late_ack(consumer, ack_after):
++    """Run the decision while the consumer's delivery ack lands ``ack_after`` seconds later."""
++    harness = _InterimOnlyHarness()
++    turn_ctx = SimpleNamespace(
++        stream_consumer_holder=[consumer],
++        source=SimpleNamespace(platform="telegram"),
++        session_key="sess-ack-grace",
++    )
++    response = {"final_response": "olá"}
++
++    async def _main():
++        if ack_after is not None:
++            asyncio.get_running_loop().call_later(
++                ack_after, setattr, consumer, "final_content_delivered", True
++            )
++        await harness._run_agent_mark_streamed_delivery(response, turn_ctx)
++
++    started = time.monotonic()
++    asyncio.run(_main())
++    return response, time.monotonic() - started
++
++
++def test_late_stream_ack_within_grace_suppresses_final(monkeypatch):
++    """Ack lands 300 ms after the decision point: the grace sees it, the normal final is suppressed."""
++    monkeypatch.delenv("HERMES_STREAM_ACK_GRACE", raising=False)
++    response, elapsed = _run_with_late_ack(_consumer(True), 0.3)
++    assert response.get("already_sent") is True
++    assert elapsed < 1.5
++
++
++def test_no_stream_ack_within_grace_sends_final(monkeypatch):
++    """No signal for the whole 3 s grace: the normal final send still goes out."""
++    monkeypatch.delenv("HERMES_STREAM_ACK_GRACE", raising=False)
++    response, elapsed = _run_with_late_ack(_consumer(True), None)
++    assert not response.get("already_sent")
++    assert elapsed >= 2.9
++
++
++def test_finish_with_final_sets_content_delivered_but_reconcile_guards_it():
++    """Enqueuing the last delta raises content_delivered at once; the payload reconcile still
++    reports False while nothing is visible, so a never-delivered final is not suppressed."""
++    from unittest.mock import MagicMock
++    from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
++
++    adapter = MagicMock(REQUIRES_EDIT_FINALIZE=False, MAX_MESSAGE_LENGTH=4096)
++    consumer = GatewayStreamConsumer(adapter=adapter, chat_id="c", config=StreamConsumerConfig())
++    consumer.finish()
++    assert consumer.final_content_delivered is False
++    consumer.finish("réponse complète")
++    assert consumer.final_content_delivered is True
++    assert consumer.delivered_final_matches("réponse complète") is False
+diff --git a/tests/gateway/test_telegram_split_send_flood.py b/tests/gateway/test_telegram_split_send_flood.py
+index 90ec30a6a7b..b41e4b05a7b 100644
+--- a/tests/gateway/test_telegram_split_send_flood.py
++++ b/tests/gateway/test_telegram_split_send_flood.py
+@@ -114,3 +114,71 @@ async def test_concurrent_split_sends_to_one_chat_do_not_interleave():
+     assert len(order) >= 4
+     switches = sum(1 for a, b in itertools.pairwise(order) if a != b)
+     assert switches == 1, order
++
++
++@pytest.mark.asyncio
++async def test_send_retries_once_after_32s_flood(monkeypatch):
++    """RetryAfter 32s (past the 5s inline cap, within the 35s send cap): the adapter waits
++    retry_after + 2s and retries ONCE itself, so the final lands instead of failing closed."""
++    calls = {"n": 0}
++
++    async def fake_send_message(text: str, **_kw):
++        calls["n"] += 1
++        if calls["n"] == 1:
++            raise _FloodError(32.0)
++        return MagicMock(message_id=2000 + calls["n"])
++
++    adapter = _adapter(AsyncMock(side_effect=fake_send_message))
++    sleep = AsyncMock()
++    monkeypatch.setattr("plugins.platforms.telegram.adapter.asyncio.sleep", sleep)
++
++    result = await adapter._send_with_retry(chat_id="4242", content="bonjour")
++
++    assert result.success is True and result.message_id == "2002"
++    assert calls["n"] == 2
++    assert 34.0 in [c.args[0] for c in sleep.await_args_list if c.args]
++
++
++@pytest.mark.asyncio
++async def test_flood_spaces_next_sends_to_that_chat_by_1_2s(monkeypatch):
++    """After a flood on chat 4242, its next send waits for the 1.2s spacing slot; another chat keeps the default."""
++    calls = {"n": 0}
++
++    async def fake_send_message(text: str, **_kw):
++        calls["n"] += 1
++        if calls["n"] == 1:
++            raise _FloodError(32.0)
++        return MagicMock(message_id=3000 + calls["n"])
++
++    adapter = _adapter(AsyncMock(side_effect=fake_send_message))
++    sleep = AsyncMock()
++    monkeypatch.setattr("plugins.platforms.telegram.adapter.asyncio.sleep", sleep)
++
++    await adapter._send_with_retry(chat_id="4242", content="un")
++    assert adapter._chat_outbound_slot_remaining("4242") > 1.1
++    sleep.reset_mock()
++    assert (await adapter.send("4242", "deux")).success is True
++    assert any(1.1 < c.args[0] <= 1.2 for c in sleep.await_args_list if c.args)
++    await adapter.send("999", "autre")
++    assert 0 < adapter._chat_outbound_slot_remaining("999") <= 1.0
++
++
++@pytest.mark.asyncio
++async def test_flood_under_60s_fails_closed_without_local_refusal(monkeypatch):
++    """retry_after=45s (past the 35s retry cap, under 60s): the send fails closed, but the next send
++    to that chat still reaches the API — the local refusal only arms past 60s."""
++    calls = {"n": 0}
++
++    async def fake_send_message(text: str, **_kw):
++        calls["n"] += 1
++        if calls["n"] == 1:
++            raise _FloodError(45.0)
++        return MagicMock(message_id=4000 + calls["n"])
++
++    adapter = _adapter(AsyncMock(side_effect=fake_send_message))
++    monkeypatch.setattr("plugins.platforms.telegram.adapter.asyncio.sleep", AsyncMock())
++
++    first = await adapter.send("4242", "un")
++    assert first.success is False and first.error == "flood_control:45.0"
++    again = await adapter.send("4242", "deux")
++    assert again.success is True and calls["n"] == 2

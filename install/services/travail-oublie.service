@@ -4,4 +4,4 @@ OnFailure=alerte-panne@%n.service
 
 [Service]
 Type=oneshot
-ExecStart=$HOME/Bureau/Projets/contexte/bin/travail-oublie
+ExecStart=%h/Bureau/Projets/contexte/bin/travail-oublie

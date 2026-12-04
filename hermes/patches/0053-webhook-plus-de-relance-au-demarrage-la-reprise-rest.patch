@@ -1,0 +1,330 @@
+From 793a4767f581a3800840c922aaee45c1a0d03309 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] webhook : plus de relance au demarrage, la reprise reste a
+ resume_pending et delivery_ledger
+
+La relance du prompt depuis webhook_deliveries.json doublait les mecanismes
+existants : un tour repris par resume_pending tournait deux fois, et une
+reponse deja dans le registre etait livree pendant que le prompt etait rejoue.
+Le demarrage ne fait plus que recharger _delivery_info pour que send() trouve
+la cible. Repro combinee : tests/gateway/test_webhook_relance_double.py.
+---
+ gateway/platforms/webhook.py                  |  27 +--
+ .../gateway/test_webhook_livraison_durable.py |  23 +-
+ tests/gateway/test_webhook_relance_double.py  | 205 ++++++++++++++++++
+ 3 files changed, 215 insertions(+), 40 deletions(-)
+ create mode 100644 tests/gateway/test_webhook_relance_double.py
+
+diff --git a/gateway/platforms/webhook.py b/gateway/platforms/webhook.py
+index 80bb3cf285c..1c2d3162bd0 100644
+--- a/gateway/platforms/webhook.py
++++ b/gateway/platforms/webhook.py
+@@ -64,7 +64,6 @@ _DYNAMIC_ROUTES_FILENAME = "webhook_subscriptions.json"
+ # Durable per-delivery state: an accepted (202) agent run survives a failed turn or a gateway restart.
+ _DELIVERY_STATE_FILENAME = "webhook_deliveries.json"
+ _DELIVERY_STATE_MAX_AGE_SECONDS = 86400
+-_DELIVERY_MAX_ATTEMPTS = 3
+ _RATE_WINDOW_SECONDS = 60.0
+ # Hosts that only serve same-machine connections; anything else is a public bind.
+ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "ip6-localhost", "ip6-loopback"})
+@@ -452,12 +451,12 @@ class WebhookAdapter(BasePlatformAdapter):
+         self._save_delivery_state(state, path)
+ 
+     async def _recover_webhook_deliveries(self) -> int:
+-        """After (re)connect: reload ``_delivery_info`` for every stored delivery so ``send()`` still finds its
+-        target, then re-run each pending one (same prompt, payload and delivery id) below the attempt cap."""
++        """After (re)connect: reload ``_delivery_info`` for every stored delivery so ``send()`` (and the
++        resume_pending / delivery_ledger recovery that calls it) still finds its target."""
+         path = self._delivery_state_path()
+         state = self._load_delivery_state(path)
+         self._save_delivery_state(state, path)  # persists the 24h purge
+-        now, relaunched = time.time(), 0
++        now = time.time()
+         for key, entry in state.items():
+             delivery = entry.get("delivery")
+             if not isinstance(delivery, dict):
+@@ -466,24 +465,8 @@ class WebhookAdapter(BasePlatformAdapter):
+                 self._delivery_info[key] = delivery
+                 self._delivery_info_created[key] = now
+                 self._delivery_info_order.append((now, key))
+-            if entry.get("status") != "pending":
+-                continue
+-            identity = _WebhookDeliveryIdentity.from_parts(
+-                entry.get("profile"), str(entry.get("route", "")), str(entry.get("delivery_id", "")))
+-            if identity in self._seen_deliveries:
+-                continue  # still running in this process (reconnect, not restart)
+-            if int(entry.get("attempts") or 0) >= _DELIVERY_MAX_ATTEMPTS:
+-                logger.warning("[webhook] Delivery %s on route %s failed %s times; not retrying",
+-                               identity.delivery_id, identity.route, entry.get("attempts"))
+-                continue
+-            self._seen_deliveries[identity] = now
+-            self._spawn_agent_run(entry.get("payload"), str(entry.get("prompt", "")), identity.delivery_id, now,
+-                                  route_config={}, route_name=identity.route, profile=entry.get("profile"),
+-                                  event_type=str(entry.get("event_type", "")), delivery=delivery)
+-            relaunched += 1
+-        if relaunched:
+-            logger.info("[webhook] Relaunched %d pending delivery(ies) from %s", relaunched, path)
+-        return relaunched
++        # No relaunch here: a run cut by the restart is resumed by resume_pending / delivery_ledger (one reprise only).
++        return 0
+ 
+     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
+         return {"name": chat_id, "type": "webhook"}
+diff --git a/tests/gateway/test_webhook_livraison_durable.py b/tests/gateway/test_webhook_livraison_durable.py
+index a25cb8ec692..4a0e93460b2 100644
+--- a/tests/gateway/test_webhook_livraison_durable.py
++++ b/tests/gateway/test_webhook_livraison_durable.py
+@@ -78,7 +78,8 @@ async def test_echec_libere_le_retry_du_meme_request_id(home):
+ 
+ 
+ @pytest.mark.asyncio
+-async def test_pending_relance_apres_redemarrage(home):
++async def test_pending_recharge_la_cible_sans_relancer(home):
++    """La reprise apres redemarrage appartient a resume_pending / delivery_ledger : ici, seule la cible revient."""
+     a = _adapter()
+     assert await _post(a) == (202, "accepted")
+     premier = a.handle_message.await_args.args[0]
+@@ -87,12 +88,10 @@ async def test_pending_relance_apres_redemarrage(home):
+     assert (entree["route"], entree["delivery_id"], entree["prompt"]) == (ROUTE, "req-durable-1", "tache A finie")
+ 
+     b = _adapter()
+-    assert await b._recover_webhook_deliveries() == 1
++    assert await b._recover_webhook_deliveries() == 0
+     await asyncio.sleep(0)
+-    assert b.handle_message.await_count == 1
+-    relance = b.handle_message.await_args.args[0]
+-    assert (relance.text, relance.message_id) == (premier.text, premier.message_id)
+-    assert relance.source.chat_id == _chat_id()
++    assert b.handle_message.await_count == 0
++    assert premier.source.chat_id == _chat_id()
+ 
+     delivery = b._delivery_info[_chat_id()]
+     assert delivery["deliver"] == "telegram"
+@@ -141,15 +140,3 @@ async def test_trois_echecs_arretent_la_relance(home):
+     await asyncio.sleep(0)
+     assert b.handle_message.await_count == 0
+     assert _etat(home)[_chat_id()]["status"] == "pending"
+-
+-
+-@pytest.mark.asyncio
+-async def test_crash_a_chaque_relance_reste_plafonne(home):
+-    """Un tour qui fait tomber le gateway ne rapporte jamais FAILURE : le plafond doit tenir quand meme."""
+-    a = _adapter()
+-    assert (await _post(a))[0] == 202
+-    relances = []
+-    for _ in range(4):
+-        b = _adapter()  # restart sans on_processing_complete
+-        relances.append(await b._recover_webhook_deliveries())
+-    assert relances == [1, 1, 0, 0]
+diff --git a/tests/gateway/test_webhook_relance_double.py b/tests/gateway/test_webhook_relance_double.py
+new file mode 100644
+index 00000000000..f571c5531f4
+--- /dev/null
++++ b/tests/gateway/test_webhook_relance_double.py
+@@ -0,0 +1,205 @@
++"""Redemarrage du gateway : une livraison webhook en vol est-elle relancee deux fois ?
++
++Chemin reel combine : WebhookAdapter.connect() (bind 127.0.0.1:0, recuperation de
++webhook_deliveries.json), puis GatewayRunner._claim_pending_obligations /
++_redeliver_claimed_obligations (registre reel en SQLite temporaire) et
++_schedule_resume_pending_sessions, dans l'ordre du boot (run_startup.py ~1531-1543).
++
++Seul le tour agent est bouchonne, au niveau du gestionnaire de messages de l'adaptateur
++(ce que le runner branche sur _handle_message). Limite : le runner est partiel
++(make_restart_runner) ; le bouchon reproduit donc la reservation du creneau de session
++que fait _handle_message (run_inbound.py:1353) et le garde tant que le tour est en vol.
++L'effacement de resume_pending apres un tour reussi (_run_agent) n'est pas reproduit : un
++second passage de reprise apres un tour reussi serait donc un faux doublon, d'ou un seul
++passage par test, comme au boot.
++
++A : tour recupere encore en vol au passage de reprise ; le creneau occupe fait sauter la reprise.
++A2 : tour recupere en echec avant le passage de reprise ; la reprise relance un tour vide.
++A2 et B sont des reproductions : rouges tant que le doublon existe.
++"""
++
++import asyncio
++import json
++import os
++import sys
++from datetime import datetime
++from unittest.mock import AsyncMock
++
++import pytest
++from aiohttp.test_utils import TestClient, TestServer
++
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++
++from restart_test_helpers import make_restart_runner
++from test_webhook_adapter import _INSECURE_NO_AUTH, _create_app, _make_adapter
++
++from gateway import delivery_ledger as dl
++from gateway.config import Platform
++from gateway.platforms.event import ProcessingOutcome
++from gateway.platforms.webhook import _WebhookDeliveryIdentity
++from gateway.session import SessionEntry
++
++ROUTE = "agent-fond-fini"
++ROUTES = {ROUTE: {"secret": _INSECURE_NO_AUTH, "prompt": "{liste}", "deliver": "log"}}
++PAYLOAD = {"liste": "tache A finie"}
++HEADERS = {"X-Request-ID": "req-double-1"}
++CHAT_ID = _WebhookDeliveryIdentity.from_parts(None, ROUTE, "req-double-1").session_chat_id
++
++
++@pytest.fixture
++def home(tmp_path, monkeypatch):
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    monkeypatch.setattr(dl, "_db_path", lambda: tmp_path / "state.db")
++    return tmp_path
++
++
++def _etat(home):
++    return json.loads((home / "webhook_deliveries.json").read_text())
++
++
++async def _post(adapter):
++    async with TestClient(TestServer(_create_app(adapter))) as cli:
++        resp = await cli.post(f"/webhooks/{ROUTE}", json=PAYLOAD, headers=HEADERS)
++        assert resp.status == 202
++    await asyncio.sleep(0)
++
++
++async def _avant_redemarrage():
++    """Process 1 : livraison acceptee, tour jamais termine (gateway tue pendant le drain)."""
++    first = _make_adapter(routes=ROUTES, host="127.0.0.1")
++    first.handle_message = AsyncMock()
++    await _post(first)
++    return first.handle_message.await_args.args[0].source
++
++
++def _boot(source, fail=False):
++    """Process 2 : adaptateur webhook neuf enregistre dans un runner, session marquee resume_pending."""
++    adapter = _make_adapter(routes=ROUTES, host="127.0.0.1")
++    runner, _ = make_restart_runner(adapter)
++    runner.adapters = {Platform.WEBHOOK: adapter}
++    key = runner._session_key_for_source(source)
++    entry = SessionEntry(
++        session_key=key, session_id="sid-webhook", created_at=datetime.now(), updated_at=datetime.now(),
++        origin=source, platform=Platform.WEBHOOK, chat_type="webhook", resume_pending=True,
++        resume_reason="restart_timeout", last_resume_marked_at=datetime.now())
++    runner.session_store._entries = {key: entry}
++
++    runner.session_store.clear_resume_pending.side_effect = (
++        lambda k: setattr(runner.session_store._entries[k], "resume_pending", False))
++
++    turns, done = [], asyncio.Event()
++
++    async def handler(event):
++        k = runner._session_key_for_source(event.source)
++        turns.append((k, event.text))
++        runner._session_state(k).turn.agent = object()
++        try:
++            if fail:
++                raise RuntimeError("provider down")
++            await done.wait()
++        finally:
++            runner._release_running_agent_state(k)
++
++    adapter.set_message_handler(handler)
++    return runner, adapter, key, turns, done
++
++
++async def _settle(n=20):
++    for _ in range(n):
++        await asyncio.sleep(0)
++
++
++@pytest.mark.asyncio
++async def test_a_resume_pending_et_recuperation_webhook_un_seul_tour(home):
++    source = await _avant_redemarrage()
++    assert _etat(home)[CHAT_ID]["status"] == "pending"
++    runner, adapter, key, turns, done = _boot(source)
++    try:
++        assert await adapter.connect() is True
++        await _settle()
++        runner._schedule_resume_pending_sessions()
++        await _settle()
++    finally:
++        done.set()
++        await adapter.disconnect()
++    mine = [t for t in turns if t[0] == key]
++    assert len(mine) == 1, f"tours lances pour la livraison : {mine}"
++
++
++@pytest.mark.asyncio
++async def test_a2_recuperation_en_echec_puis_reprise_relance_encore(home):
++    source = await _avant_redemarrage()
++    runner, adapter, key, turns, done = _boot(source, fail=True)
++    try:
++        assert await adapter.connect() is True
++        await _settle()
++        runner._schedule_resume_pending_sessions()
++        await _settle()
++    finally:
++        done.set()
++        await adapter.disconnect()
++    mine = [t for t in turns if t[0] == key]
++    assert len(mine) == 1, f"tours lances pour la livraison : {mine}"
++
++
++@pytest.mark.asyncio
++async def test_b_reponse_dans_le_registre_livree_une_fois_sans_rejouer_le_prompt(home):
++    source = await _avant_redemarrage()
++    runner, adapter, key, turns, done = _boot(source)
++    oid = dl.compute_obligation_id(key, "req-double-1", "reponse finale")
++    dl.record_obligation(obligation_id=oid, session_key=key, platform="webhook", chat_id=CHAT_ID,
++                         thread_id=None, content="reponse finale")
++    with dl._connect() as conn:
++        conn.execute("UPDATE delivery_obligations SET owner_pid=999999999, owner_started_at=1")
++    sent = []
++    real_send = adapter.send
++
++    async def send(chat_id, content, reply_to=None, metadata=None):
++        sent.append((chat_id, content))
++        return await real_send(chat_id, content, reply_to=reply_to, metadata=metadata)
++
++    adapter.send = send
++    try:
++        assert await adapter.connect() is True
++        await _settle()
++        claimed = await runner._claim_pending_obligations()
++        await runner._redeliver_claimed_obligations(claimed)
++        runner._schedule_resume_pending_sessions()
++        await _settle()
++    finally:
++        done.set()
++        await _settle()
++        await adapter.disconnect()
++    assert [c for c in sent if c[1].endswith("reponse finale")] == [(CHAT_ID, "reponse finale")]
++    assert [t for t in turns if t[0] == key] == [], "le prompt deja repondu a ete rejoue"
++
++
++@pytest.mark.asyncio
++async def test_c_echec_apres_202_pas_de_relance_automatique_dans_le_meme_process(home):
++    adapter = _make_adapter(routes=ROUTES, host="127.0.0.1")
++    adapter.handle_message = AsyncMock()
++    await _post(adapter)
++    await adapter.on_processing_complete(adapter.handle_message.await_args.args[0], ProcessingOutcome.FAILURE)
++    await asyncio.sleep(0.2)
++    # Constat : seul un retry du fournisseur (meme X-Request-ID) ou un redemarrage relance.
++    assert adapter.handle_message.await_count == 1
++    entree = _etat(home)[CHAT_ID]
++    assert (entree["status"], entree["attempts"]) == ("pending", 1)
++
++
++@pytest.mark.asyncio
++async def test_d_apres_trois_lancements_seul_le_journal_signale_l_abandon(home, caplog):
++    adapter = _make_adapter(routes=ROUTES, host="127.0.0.1")
++    adapter.handle_message = AsyncMock()
++    for _ in range(3):
++        await _post(adapter)
++        await adapter.on_processing_complete(adapter.handle_message.await_args.args[0], ProcessingOutcome.FAILURE)
++    neuf = _make_adapter(routes=ROUTES, host="127.0.0.1")
++    neuf.handle_message = AsyncMock()
++    assert await neuf._recover_webhook_deliveries() == 0
++    # Constat : l'entree reste "pending" avec attempts=3, aucun statut ni champ d'echec durable ;
++    # l'abandon n'apparait que dans le journal, et l'entree est purgee apres 24 h.
++    entree = _etat(home)[CHAT_ID]
++    assert (entree["status"], entree["attempts"]) == ("pending", 3)
++    assert not {"error", "last_error", "failed_at", "abandoned"} & set(entree)
++    assert sorted(p.name for p in home.iterdir() if "webhook" in p.name) == ["webhook_deliveries.json"]

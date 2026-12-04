@@ -229,6 +229,16 @@
             "command": "python3 $HOME/.claude/hooks/projet-sans-socle.py"
           }
         ]
+      },
+      {
+        "matcher": "Edit|Write|MultiEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 $HOME/.claude/hooks/depot-principal-propre.py",
+            "timeout": 2
+          }
+        ]
       }
     ],
     "PermissionRequest": [
@@ -494,6 +504,16 @@
             "type": "command",
             "command": "$HOME/.claude/hooks/chasse-garde.sh",
             "timeout": 60
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 $HOME/.claude/hooks/message-court.py",
+            "timeout": 5,
+            "statusMessage": "Message court"
           }
         ]
       }

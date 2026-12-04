@@ -1,0 +1,195 @@
+From a0c8a0867f9b4998ccbea7f2c2fca5f31669e6f9 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] webhook : la reprise resume_pending rejoue le prompt durable
+ quand le crash a precede le transcript
+
+Un crash entre le 202 et l'ecriture du prompt relancait la reprise avec un
+texte vide et un succes vide perdait le rapport. La reprise existante relit
+le prompt pending de webhook_deliveries.json si le transcript est vide ;
+une livraison completed ou un transcript deja ecrit ne rejouent rien. Une
+entree pending purgee apres 24 h est desormais journalisee en erreur.
+---
+ gateway/platforms/webhook.py                 | 18 ++++
+ gateway/run_startup.py                       | 19 +++-
+ tests/gateway/test_webhook_reprise_prompt.py | 97 ++++++++++++++++++++
+ 3 files changed, 132 insertions(+), 2 deletions(-)
+ create mode 100644 tests/gateway/test_webhook_reprise_prompt.py
+
+diff --git a/gateway/platforms/webhook.py b/gateway/platforms/webhook.py
+index ba19551f69a..ba5e0779d3d 100644
+--- a/gateway/platforms/webhook.py
++++ b/gateway/platforms/webhook.py
+@@ -416,6 +416,15 @@ class WebhookAdapter(BasePlatformAdapter):
+         return (isinstance(entry, dict) and entry.get("status") == "completed"
+                 and now - entry["at"] < self._idempotency_ttl)
+ 
++    def resume_prompt(self, session_chat_id: str) -> Optional[str]:
++        """Durable original prompt of a still-pending delivery, so a resume_pending reprise (crash between the 202 and the transcript write) replays the real prompt instead of empty text; a completed delivery replays nothing."""
++        entry = self._load_delivery_state(self._delivery_state_path()).get(session_chat_id)
++        if isinstance(entry, dict) and entry.get("status") == "pending":
++            prompt = entry.get("prompt")
++            if isinstance(prompt, str) and prompt:
++                return prompt
++        return None
++
+     def _persist_pending_delivery(self, identity: _WebhookDeliveryIdentity, payload: Any, prompt: str,
+                                   event_type: str, profile, now: float) -> None:
+         key = identity.session_chat_id
+@@ -465,7 +474,16 @@ class WebhookAdapter(BasePlatformAdapter):
+         """After (re)connect: reload ``_delivery_info`` for every stored delivery so ``send()`` (and the
+         resume_pending / delivery_ledger recovery that calls it) still finds its target."""
+         path = self._delivery_state_path()
++        try:
++            raw = json.loads(path.read_text(encoding="utf-8"))
++        except Exception:
++            raw = {}
+         state = self._load_delivery_state(path)
++        for key, entry in (raw.items() if isinstance(raw, dict) else ()):
++            if key not in state and isinstance(entry, dict) and entry.get("status") == "pending":
++                logger.error("[webhook] Delivery %s on route %s dropped after 24h without completing (attempts=%s); "
++                             "its report was never delivered", entry.get("delivery_id"), entry.get("route"),
++                             entry.get("attempts"))
+         self._save_delivery_state(state, path)  # persists the 24h purge
+         now = time.time()
+         for key, entry in state.items():
+diff --git a/gateway/run_startup.py b/gateway/run_startup.py
+index 4e91a22a9cf..faa801f4775 100644
+--- a/gateway/run_startup.py
++++ b/gateway/run_startup.py
+@@ -633,8 +633,10 @@ class GatewayStartupMixin:
+             _resume_state.turn.agent = _AGENT_PENDING_SENTINEL
+             _resume_state.turn.started_ts = time.time()
+             self._persist_active_agents()
+-            # Empty-text internal event: the _is_resume_pending branch prepends the reason-aware note.
+-            event = MessageEvent(text="", message_type=MessageType.TEXT, source=source, internal=True)
++            # Internal event, empty text unless a durably stored prompt never reached the transcript;
++            # the _is_resume_pending branch prepends the reason-aware note.
++            text = self._resume_original_text(adapter, source, entry)
++            event = MessageEvent(text=text, message_type=MessageType.TEXT, source=source, internal=True)
+             task = self._retain_background_task(
+                 asyncio.create_task(self._run_startup_resume_event(adapter, event, entry.session_key))
+             )
+@@ -648,6 +650,19 @@ class GatewayStartupMixin:
+             logger.info("Scheduled auto-resume for %d restart-interrupted session(s)", scheduled)
+         return scheduled
+ 
++    def _resume_original_text(self, adapter, source, entry) -> str:
++        """An adapter that durably stored the accepted request (webhook) gets its original prompt replayed when the crash hit before the transcript recorded it; otherwise the empty-text resume note path is kept."""
++        try:
++            resume_prompt = getattr(adapter, "resume_prompt", None)
++            if not callable(resume_prompt):
++                return ""
++            prompt = resume_prompt(source.chat_id)
++            if isinstance(prompt, str) and prompt and self.session_store.load_transcript(entry.session_id) == []:
++                return prompt
++        except Exception as exc:
++            logger.debug("Resume prompt lookup failed for %s: %s", entry.session_key, exc)
++        return ""
++
+     def _startup_should_abort(self) -> bool:
+         return self._restart_requested or self._draining or self._shutdown_event.is_set()
+ 
+diff --git a/tests/gateway/test_webhook_reprise_prompt.py b/tests/gateway/test_webhook_reprise_prompt.py
+new file mode 100644
+index 00000000000..bc010ff89c7
+--- /dev/null
++++ b/tests/gateway/test_webhook_reprise_prompt.py
+@@ -0,0 +1,97 @@
++"""Reprise webhook apres redemarrage : le prompt original est-il rejoue ?
++
++Trou repare : crash apres le 202, avant l'ecriture du prompt dans le transcript. La reprise
++resume_pending (runner._schedule_resume_pending_sessions, vrai chemin) recevait alors un texte
++vide : le tour repartait sans la demande. Transcript vide = prompt jamais enregistre.
++"""
++
++import asyncio
++import json
++import os
++import sys
++
++import pytest
++
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++
++from test_webhook_relance_double import (
++    CHAT_ID, ROUTE, ROUTES, _avant_redemarrage, _boot, _etat, _post, _settle, home)
++
++from gateway.platforms.event import MessageEvent, ProcessingOutcome
++
++
++async def _reprise(runner, adapter, done):
++    try:
++        assert await adapter.connect() is True
++        await _settle()
++        runner._schedule_resume_pending_sessions()
++        await _settle()
++    finally:
++        done.set()
++        await adapter.disconnect()
++
++
++@pytest.mark.asyncio
++async def test_reprise_rejoue_le_prompt_original_une_fois(home):
++    source = await _avant_redemarrage()
++    runner, adapter, key, turns, done = _boot(source)
++    runner.session_store.load_transcript.return_value = []
++    await _reprise(runner, adapter, done)
++    assert [t for t in turns if t[0] == key] == [(key, "tache A finie")]
++    assert adapter._delivery_info[CHAT_ID]["route"] == ROUTE
++
++
++@pytest.mark.asyncio
++async def test_succes_deja_livre_ne_rejoue_pas(home):
++    source = await _avant_redemarrage()
++    etat = _etat(home)
++    etat[CHAT_ID]["status"] = "completed"
++    (home / "webhook_deliveries.json").write_text(json.dumps(etat))
++    runner, adapter, key, turns, done = _boot(source)
++    runner.session_store.load_transcript.return_value = []
++    await _reprise(runner, adapter, done)
++    assert not [t for t in turns if t[0] == key and "tache A finie" in (t[1] or "")]
++
++
++@pytest.mark.asyncio
++async def test_transcript_deja_ecrit_ne_double_pas_le_prompt(home):
++    source = await _avant_redemarrage()
++    runner, adapter, key, turns, done = _boot(source)
++    runner.session_store.load_transcript.return_value = [{"role": "user", "content": "tache A finie"}]
++    await _reprise(runner, adapter, done)
++    # Le texte reste vide : la note de reprise de run_turn_runner s'en charge.
++    assert not [t for t in turns if t[0] == key and "tache A finie" in (t[1] or "")]
++
++
++@pytest.mark.asyncio
++async def test_echec_de_la_reprise_relance_bornee(home):
++    source = await _avant_redemarrage()
++    runner, adapter, key, turns, done = _boot(source, fail=True)
++    runner.session_store.load_transcript.return_value = []
++    await _reprise(runner, adapter, done)
++    mine = [t for t in turns if t[0] == key]
++    assert len(mine) == 2, f"tours lances pour la livraison : {mine}"
++    assert all(t[1] == "tache A finie" for t in mine)
++    assert _etat(home)[CHAT_ID]["attempts"] == 2
++
++
++@pytest.mark.asyncio
++async def test_cancelled_et_disconnect_ne_doublent_pas(home):
++    source = await _avant_redemarrage()
++    runner, adapter, key, turns, done = _boot(source)
++    runner.session_store.load_transcript.return_value = []
++    captured = []
++    original = adapter.handle_message
++
++    async def handle_message(event):
++        captured.append(event)
++        return await original(event)
++
++    adapter.handle_message = handle_message
++    await _reprise(runner, adapter, done)
++    event = MessageEvent(text="tache A finie", source=captured[0].source if captured else source)
++    await adapter.disconnect()
++    await adapter.on_processing_complete(event, ProcessingOutcome.FAILURE)
++    await adapter.on_processing_complete(event, ProcessingOutcome.CANCELLED)
++    await _settle()
++    assert len([t for t in turns if t[0] == key]) == 1

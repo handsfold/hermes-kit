@@ -1,0 +1,378 @@
+From 40233ebc044d005d16224417a77a9068bc005060 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] webhook : livraison durable, un 202 n'est plus perdu sur
+ echec ou redemarrage
+
+Etat par livraison (pending/completed) dans webhook_deliveries.json du home
+du profil. Un echec libere le retry du meme X-Request-ID ; un pending est
+relance au demarrage (plafond 3 lancements) et _delivery_info est recharge
+pour que send(), delivery_ledger et resume_pending retrouvent la cible.
+Seul un completed reste duplicate apres redemarrage.
+---
+ gateway/platforms/webhook.py                  | 128 ++++++++++++++-
+ .../gateway/test_webhook_livraison_durable.py | 155 ++++++++++++++++++
+ 2 files changed, 280 insertions(+), 3 deletions(-)
+ create mode 100644 tests/gateway/test_webhook_livraison_durable.py
+
+diff --git a/gateway/platforms/webhook.py b/gateway/platforms/webhook.py
+index c948fe838a6..80bb3cf285c 100644
+--- a/gateway/platforms/webhook.py
++++ b/gateway/platforms/webhook.py
+@@ -36,7 +36,7 @@ except ImportError:
+ 
+ from gateway.config import Platform, PlatformConfig
+ from gateway.platforms.base import BasePlatformAdapter, SendResult
+-from gateway.platforms.event import MessageEvent, MessageType
++from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
+ from gateway.platforms.tcp_site import start_tcp_site
+ from gateway.platforms.webhook_coalesce import WebhookCoalescer, validate_coalesce_config
+ from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor
+@@ -61,6 +61,10 @@ DEFAULT_HOST = None
+ DEFAULT_PORT = 8644
+ _INSECURE_NO_AUTH = "INSECURE_NO_AUTH"
+ _DYNAMIC_ROUTES_FILENAME = "webhook_subscriptions.json"
++# Durable per-delivery state: an accepted (202) agent run survives a failed turn or a gateway restart.
++_DELIVERY_STATE_FILENAME = "webhook_deliveries.json"
++_DELIVERY_STATE_MAX_AGE_SECONDS = 86400
++_DELIVERY_MAX_ATTEMPTS = 3
+ _RATE_WINDOW_SECONDS = 60.0
+ # Hosts that only serve same-machine connections; anything else is a public bind.
+ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "ip6-localhost", "ip6-loopback"})
+@@ -226,6 +230,9 @@ class WebhookAdapter(BasePlatformAdapter):
+         self._seen_deliveries: dict[_WebhookDeliveryIdentity, float] = {}
+         self._idempotency_ttl: int = 3600  # 1 hour
+         self._seen_deliveries_next_prune_at: float = 0.0
++        # session chat_id -> (identity, state file) of runs started by THIS process; the file is pinned at
++        # spawn so completion lands in the same file even when it fires under another profile scope.
++        self._pending_deliveries: dict[str, tuple[_WebhookDeliveryIdentity, Any]] = {}
+         self._rate_counts: dict[str, deque[float]] = {}  # per-route hit timestamps in a fixed window
+         self._rate_limit: int = int(extra.get("rate_limit", 30))  # per minute
+         self._max_body_bytes: int = int(extra.get("max_body_bytes", 1_048_576))  # 1MB
+@@ -287,6 +294,7 @@ class WebhookAdapter(BasePlatformAdapter):
+         logger.info("[webhook] Listening on %s:%d — routes: %s", self._host or "* (all interfaces, IPv4+IPv6)",
+                     self._port, ", ".join(self._routes.keys()) or "(none configured)")
+         self._wire_plugin_handlers(None)
++        await self._recover_webhook_deliveries()
+         return True
+ 
+     async def disconnect(self) -> None:
+@@ -358,6 +366,8 @@ class WebhookAdapter(BasePlatformAdapter):
+         """Return True when this route/profile-qualified delivery should be processed."""
+         if (seen_at := self._seen_deliveries.get(identity)) is not None and now - seen_at < self._idempotency_ttl:
+             return False
++        if self._completed_delivery_in_state(identity, now):
++            return False
+         if seen_at is not None:
+             self._seen_deliveries.pop(identity, None)
+         self._seen_deliveries[identity] = now
+@@ -365,6 +375,116 @@ class WebhookAdapter(BasePlatformAdapter):
+             self._prune_seen_deliveries(now)
+         return True
+ 
++    @staticmethod
++    def _delivery_state_path():
++        from hermes_constants import get_hermes_home
++        return get_hermes_home() / _DELIVERY_STATE_FILENAME
++
++    @staticmethod
++    def _load_delivery_state(path) -> dict:
++        """Fresh (< 24h) entries of the delivery state file; any read/parse error yields ``{}`` (never blocks intake)."""
++        try:
++            data = json.loads(path.read_text(encoding="utf-8"))
++        except FileNotFoundError:
++            return {}
++        except (OSError, ValueError) as e:
++            logger.error("[webhook] Failed to read delivery state %s: %s", path, e)
++            return {}
++        if not isinstance(data, dict):
++            return {}
++        cutoff = time.time() - _DELIVERY_STATE_MAX_AGE_SECONDS
++        return {k: v for k, v in data.items()
++                if isinstance(v, dict) and isinstance(v.get("at"), (int, float)) and v["at"] >= cutoff}
++
++    @staticmethod
++    def _save_delivery_state(state: dict, path) -> None:
++        """Atomic write (tmp + os.replace); errors are logged, never raised."""
++        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
++        try:
++            path.parent.mkdir(parents=True, exist_ok=True)
++            tmp.write_text(json.dumps(state, ensure_ascii=False, default=str), encoding="utf-8")
++            os.replace(tmp, path)
++        except (OSError, TypeError, ValueError) as e:
++            logger.error("[webhook] Failed to write delivery state %s: %s", path, e)
++            with suppress(OSError):
++                tmp.unlink()
++
++    def _completed_delivery_in_state(self, identity: _WebhookDeliveryIdentity, now: float) -> bool:
++        """A delivery completed within the TTL by this or a previous process (dedup survives restart).
++        A pending entry never blocks here: this process's own runs are already in ``_seen_deliveries``."""
++        entry = self._load_delivery_state(self._delivery_state_path()).get(identity.session_chat_id)
++        return (isinstance(entry, dict) and entry.get("status") == "completed"
++                and now - entry["at"] < self._idempotency_ttl)
++
++    def _persist_pending_delivery(self, identity: _WebhookDeliveryIdentity, payload: Any, prompt: str,
++                                  event_type: str, profile, now: float) -> None:
++        key = identity.session_chat_id
++        path = self._delivery_state_path()
++        self._pending_deliveries[key] = (identity, path)
++        state = self._load_delivery_state(path)
++        prev = state.get(key)
++        # Counted per launch, not per FAILURE: a run that crashes the gateway never reports, so it must still hit the cap.
++        attempts = int(prev.get("attempts") or 0) + 1 if isinstance(prev, dict) and prev.get("status") == "pending" else 1
++        state[key] = {"status": "pending", "at": now, "attempts": attempts, "delivery": self._delivery_info[key],
++                      "prompt": prompt, "payload": payload, "route": identity.route, "profile": profile,
++                      "event_type": event_type, "delivery_id": identity.delivery_id}
++        self._save_delivery_state(state, path)
++
++    def _settle_delivery(self, session_chat_id: str, outcome: Any) -> None:
++        """SUCCESS -> completed (kept for TTL dedup). FAILURE/CANCELLED -> stays pending (attempts are counted per launch) and the
++        identity leaves ``_seen_deliveries`` so a provider retry of the same delivery id is accepted."""
++        pending = self._pending_deliveries.pop(session_chat_id, None)
++        identity, path = pending if pending else (None, self._delivery_state_path())
++        succeeded = outcome == ProcessingOutcome.SUCCESS
++        if not succeeded and identity is not None:
++            self._seen_deliveries.pop(identity, None)
++        state = self._load_delivery_state(path)
++        entry = state.get(session_chat_id)
++        if not isinstance(entry, dict):
++            return
++        if succeeded:
++            entry.update(status="completed", at=time.time())
++        else:
++            self._seen_deliveries.pop(_WebhookDeliveryIdentity.from_parts(
++                entry.get("profile"), str(entry.get("route", "")), str(entry.get("delivery_id", ""))), None)
++            logger.warning("[webhook] Delivery %s on route %s did not complete (%s), attempt %d kept pending",
++                           entry.get("delivery_id"), entry.get("route"), outcome, entry["attempts"])
++        self._save_delivery_state(state, path)
++
++    async def _recover_webhook_deliveries(self) -> int:
++        """After (re)connect: reload ``_delivery_info`` for every stored delivery so ``send()`` still finds its
++        target, then re-run each pending one (same prompt, payload and delivery id) below the attempt cap."""
++        path = self._delivery_state_path()
++        state = self._load_delivery_state(path)
++        self._save_delivery_state(state, path)  # persists the 24h purge
++        now, relaunched = time.time(), 0
++        for key, entry in state.items():
++            delivery = entry.get("delivery")
++            if not isinstance(delivery, dict):
++                continue
++            if key not in self._delivery_info:
++                self._delivery_info[key] = delivery
++                self._delivery_info_created[key] = now
++                self._delivery_info_order.append((now, key))
++            if entry.get("status") != "pending":
++                continue
++            identity = _WebhookDeliveryIdentity.from_parts(
++                entry.get("profile"), str(entry.get("route", "")), str(entry.get("delivery_id", "")))
++            if identity in self._seen_deliveries:
++                continue  # still running in this process (reconnect, not restart)
++            if int(entry.get("attempts") or 0) >= _DELIVERY_MAX_ATTEMPTS:
++                logger.warning("[webhook] Delivery %s on route %s failed %s times; not retrying",
++                               identity.delivery_id, identity.route, entry.get("attempts"))
++                continue
++            self._seen_deliveries[identity] = now
++            self._spawn_agent_run(entry.get("payload"), str(entry.get("prompt", "")), identity.delivery_id, now,
++                                  route_config={}, route_name=identity.route, profile=entry.get("profile"),
++                                  event_type=str(entry.get("event_type", "")), delivery=delivery)
++            relaunched += 1
++        if relaunched:
++            logger.info("[webhook] Relaunched %d pending delivery(ies) from %s", relaunched, path)
++        return relaunched
++
+     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
+         return {"name": chat_id, "type": "webhook"}
+ 
+@@ -709,13 +829,13 @@ class WebhookAdapter(BasePlatformAdapter):
+                                   "delivery_id": delivery_id}, status=202)
+ 
+     def _spawn_agent_run(self, payload: Any, prompt: str, delivery_id: str, now: float, *, route_config: dict,
+-                         route_name: str, profile, event_type: str) -> asyncio.Task:
++                         route_name: str, profile, event_type: str, delivery: Optional[dict] = None) -> asyncio.Task:
+         """Record delivery info and fire the agent run (shared by the immediate and coalesced paths)."""
+         identity = _WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id)
+         session_chat_id = identity.session_chat_id
+         # ``profile`` rides along so the reply leg (``send`` → ``_deliver_cross_platform``) egresses through
+         # THIS profile's adapter, home channel and secrets — not the first profile that has the platform.
+-        self._delivery_info[session_chat_id] = {
++        self._delivery_info[session_chat_id] = delivery or {
+             "deliver": route_config.get("deliver", "log"), "profile": profile,
+             "deliver_extra": self._render_delivery_extra(route_config.get("deliver_extra", {}), payload),
+             "route": route_name,
+@@ -729,6 +849,7 @@ class WebhookAdapter(BasePlatformAdapter):
+             source.profile = profile
+         event = MessageEvent(text=prompt, message_type=MessageType.TEXT, source=source, raw_message=payload,
+                              message_id=delivery_id)
++        self._persist_pending_delivery(identity, payload, prompt, event_type, profile, now)
+         # The per-delivery session is closed by ``on_processing_complete`` once the run finishes
+         # (``handle_message`` is fire-and-forget, so nothing can be closed here).
+         task = asyncio.create_task(self.handle_message(event))
+@@ -740,6 +861,7 @@ class WebhookAdapter(BasePlatformAdapter):
+         """Close the one-shot per-delivery session: ``prune_sessions`` only reaps rows with ``ended_at`` set, so
+         unclosed webhook sessions leak unbounded. Fires at the true end of the run; ``end_session()`` is
+         first-reason-wins."""
++        self._settle_delivery(event.source.chat_id, outcome)
+         await self._end_webhook_session(event, event.source.chat_id)
+ 
+     async def _end_webhook_session(self, event: MessageEvent, session_chat_id: str) -> None:
+diff --git a/tests/gateway/test_webhook_livraison_durable.py b/tests/gateway/test_webhook_livraison_durable.py
+new file mode 100644
+index 00000000000..a25cb8ec692
+--- /dev/null
++++ b/tests/gateway/test_webhook_livraison_durable.py
+@@ -0,0 +1,155 @@
++"""Livraison durable du webhook : etat par livraison dans HERMES_HOME/webhook_deliveries.json.
++
++Bout en bout simule (aiohttp TestServer, handle_message en AsyncMock), sans Telegram ni reseau externe.
++"""
++
++import asyncio
++import json
++import os
++import sys
++import time
++from unittest.mock import AsyncMock
++
++import pytest
++from aiohttp.test_utils import TestClient, TestServer
++
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++
++from test_webhook_adapter import _INSECURE_NO_AUTH, _create_app, _make_adapter
++
++from gateway.platforms.event import ProcessingOutcome
++from gateway.platforms.webhook import _WebhookDeliveryIdentity
++
++ROUTE = "agent-fond-fini"
++ROUTES = {
++    ROUTE: {
++        "secret": _INSECURE_NO_AUTH,
++        "prompt": "{liste}",
++        "deliver": "telegram",
++        "deliver_extra": {"chat_id": "{cible_chat}", "message_thread_id": "{cible_thread}"},
++    },
++    "autre-route": {"secret": _INSECURE_NO_AUTH, "prompt": "{liste}"},
++}
++PAYLOAD = {"liste": "tache A finie", "cible_chat": "-100123", "cible_thread": "42"}
++HEADERS = {"X-Request-ID": "req-durable-1"}
++
++
++@pytest.fixture
++def home(tmp_path, monkeypatch):
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    return tmp_path
++
++
++def _adapter():
++    adapter = _make_adapter(routes=ROUTES)
++    adapter.handle_message = AsyncMock()
++    return adapter
++
++
++def _etat(home):
++    return json.loads((home / "webhook_deliveries.json").read_text())
++
++
++def _chat_id(route=ROUTE, delivery_id="req-durable-1", profile=None):
++    return _WebhookDeliveryIdentity.from_parts(profile, route, delivery_id).session_chat_id
++
++
++async def _post(adapter, route=ROUTE):
++    async with TestClient(TestServer(_create_app(adapter))) as cli:
++        resp = await cli.post(f"/webhooks/{route}", json=PAYLOAD, headers=HEADERS)
++        data = await resp.json()
++    await asyncio.sleep(0)
++    return resp.status, data["status"]
++
++
++@pytest.mark.asyncio
++async def test_echec_libere_le_retry_du_meme_request_id(home):
++    adapter = _adapter()
++    assert await _post(adapter) == (202, "accepted")
++    assert _etat(home)[_chat_id()]["status"] == "pending"
++    event = adapter.handle_message.await_args.args[0]
++
++    await adapter.on_processing_complete(event, ProcessingOutcome.FAILURE)
++    entree = _etat(home)[_chat_id()]
++    assert (entree["status"], entree["attempts"]) == ("pending", 1)
++
++    assert await _post(adapter) == (202, "accepted")
++    assert adapter.handle_message.await_count == 2
++
++
++@pytest.mark.asyncio
++async def test_pending_relance_apres_redemarrage(home):
++    a = _adapter()
++    assert await _post(a) == (202, "accepted")
++    premier = a.handle_message.await_args.args[0]
++    entree = _etat(home)[_chat_id()]
++    assert entree["status"] == "pending"
++    assert (entree["route"], entree["delivery_id"], entree["prompt"]) == (ROUTE, "req-durable-1", "tache A finie")
++
++    b = _adapter()
++    assert await b._recover_webhook_deliveries() == 1
++    await asyncio.sleep(0)
++    assert b.handle_message.await_count == 1
++    relance = b.handle_message.await_args.args[0]
++    assert (relance.text, relance.message_id) == (premier.text, premier.message_id)
++    assert relance.source.chat_id == _chat_id()
++
++    delivery = b._delivery_info[_chat_id()]
++    assert delivery["deliver"] == "telegram"
++    assert delivery["deliver_extra"]["chat_id"] == "-100123"
++    assert delivery["deliver_extra"]["message_thread_id"] == "42"
++
++
++@pytest.mark.asyncio
++async def test_succes_reste_duplicate_apres_redemarrage(home):
++    a = _adapter()
++    assert await _post(a) == (202, "accepted")
++    await a.on_processing_complete(a.handle_message.await_args.args[0], ProcessingOutcome.SUCCESS)
++    assert _etat(home)[_chat_id()]["status"] == "completed"
++
++    b = _adapter()
++    assert await b._recover_webhook_deliveries() == 0
++    assert await _post(b) == (200, "duplicate")
++    assert b.handle_message.await_count == 0
++
++
++@pytest.mark.asyncio
++async def test_isolation_route_et_profil(home):
++    adapter = _adapter()
++    assert await _post(adapter) == (202, "accepted")
++    await adapter.on_processing_complete(adapter.handle_message.await_args.args[0], ProcessingOutcome.SUCCESS)
++
++    assert await _post(adapter, route="autre-route") == (202, "accepted")
++    autre_profil = _WebhookDeliveryIdentity.from_parts("autre", ROUTE, "req-durable-1")
++    assert adapter._record_delivery_id(autre_profil, time.time()) is True
++
++    neuf = _adapter()
++    assert neuf._record_delivery_id(autre_profil, time.time()) is True
++    assert await _post(neuf) == (200, "duplicate")
++
++
++@pytest.mark.asyncio
++async def test_trois_echecs_arretent_la_relance(home):
++    adapter = _adapter()
++    for n in range(3):
++        assert await _post(adapter) == (202, "accepted")
++        await adapter.on_processing_complete(adapter.handle_message.await_args.args[0], ProcessingOutcome.FAILURE)
++        assert _etat(home)[_chat_id()]["attempts"] == n + 1
++
++    b = _adapter()
++    assert await b._recover_webhook_deliveries() == 0
++    await asyncio.sleep(0)
++    assert b.handle_message.await_count == 0
++    assert _etat(home)[_chat_id()]["status"] == "pending"
++
++
++@pytest.mark.asyncio
++async def test_crash_a_chaque_relance_reste_plafonne(home):
++    """Un tour qui fait tomber le gateway ne rapporte jamais FAILURE : le plafond doit tenir quand meme."""
++    a = _adapter()
++    assert (await _post(a))[0] == 202
++    relances = []
++    for _ in range(4):
++        b = _adapter()  # restart sans on_processing_complete
++        relances.append(await b._recover_webhook_deliveries())
++    assert relances == [1, 1, 0, 0]

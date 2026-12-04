@@ -303,6 +303,12 @@ def tick(a):
     print(f"tick : {lances} lance(s)")
 
 
+def etat(c):
+    """Le registre sait la fusion faite ; agents-fond reste a 'pret' : afficher fusionne sans toucher la fiche."""
+    s = c.get("statut") or statut(c["agent"])
+    return "fusionne" if s == "pret" and c.get("fusion") == "fusionne" else s
+
+
 def liste(a):
     r = lire_reg()
     if not r: print("aucun chantier"); return
@@ -312,12 +318,12 @@ def liste(a):
             if c.get("sujet") and (c.get("statut") == "en_file" or retenue(c)):
                 ouverts.setdefault((os.path.basename(c.get("projet", "")), c["sujet"]), []).append(c)
         for (p, s), cs in sorted(ouverts.items()):
-            st = ",".join(c.get("statut") or statut(c["agent"]) for c in cs)
+            st = ",".join(etat(c) for c in cs)
             wt = next((c["worktree"] for c in reversed(cs) if c.get("worktree")), "-")
             print(f"{s}  {p}  {len(cs)} chantier(s) [{st}]  {wt}")
         if not ouverts: print("aucun sujet ouvert")
         return
-    for c in r: print(f"{c.get('statut') or statut(c['agent']):10} {c['agent']}  {c['nom']}  | {', '.join(c['zones'])}")
+    for c in r: print(f"{etat(c):10} {c['agent']}  {c['nom']}  | {', '.join(c.get('zones') or [c.get('worktree', '')])}")
 
 def inbox(a):
     """Vue centrale locale : aucune notification ni action implicite."""

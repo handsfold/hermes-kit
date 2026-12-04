@@ -1,0 +1,167 @@
+From 089b1da14ee63d37e4536053d86918f810c79583 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] webhook : un tour en echec dans un gateway vivant est relance
+ une fois avec le vrai prompt
+
+Le proxy POST une seule fois et ne retente jamais un 202 : sans relance, un FAILURE
+laissait l'entree pending jusqu'a la purge 24 h. La relance reutilise l'entree de
+webhook_deliveries.json et _spawn_agent_run (plafond 2 lancements, CANCELLED laisse
+a resume_pending). Couvre aussi la reprise vide de resume_pending qui echoue.
+---
+ gateway/platforms/webhook.py                  | 11 +++
+ .../test_webhook_echec_meme_processus.py      | 71 +++++++++++++++++++
+ tests/gateway/test_webhook_relance_double.py  | 19 ++---
+ 3 files changed, 86 insertions(+), 15 deletions(-)
+ create mode 100644 tests/gateway/test_webhook_echec_meme_processus.py
+
+diff --git a/gateway/platforms/webhook.py b/gateway/platforms/webhook.py
+index 1c2d3162bd0..0b840c18b6a 100644
+--- a/gateway/platforms/webhook.py
++++ b/gateway/platforms/webhook.py
+@@ -64,6 +64,7 @@ _DYNAMIC_ROUTES_FILENAME = "webhook_subscriptions.json"
+ # Durable per-delivery state: an accepted (202) agent run survives a failed turn or a gateway restart.
+ _DELIVERY_STATE_FILENAME = "webhook_deliveries.json"
+ _DELIVERY_STATE_MAX_AGE_SECONDS = 86400
++_DELIVERY_MAX_ATTEMPTS = 2  # first run + one same-process relaunch after FAILURE
+ _RATE_WINDOW_SECONDS = 60.0
+ # Hosts that only serve same-machine connections; anything else is a public bind.
+ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "ip6-localhost", "ip6-loopback"})
+@@ -449,6 +450,16 @@ class WebhookAdapter(BasePlatformAdapter):
+             logger.warning("[webhook] Delivery %s on route %s did not complete (%s), attempt %d kept pending",
+                            entry.get("delivery_id"), entry.get("route"), outcome, entry["attempts"])
+         self._save_delivery_state(state, path)
++        # A run that FAILED in a live process gets one same-process relaunch from the stored entry: producers such as
++        # the proxy POST once and never retry a 202. CANCELLED (restart) stays with resume_pending / delivery_ledger.
++        if (outcome == ProcessingOutcome.FAILURE and self.is_connected
++                and int(entry.get("attempts") or 0) < _DELIVERY_MAX_ATTEMPTS and isinstance(entry.get("delivery"), dict)):
++            identity = _WebhookDeliveryIdentity.from_parts(
++                entry.get("profile"), str(entry.get("route", "")), str(entry.get("delivery_id", "")))
++            self._seen_deliveries[identity] = time.time()
++            self._spawn_agent_run(entry.get("payload"), str(entry.get("prompt", "")), identity.delivery_id, time.time(),
++                                  route_config={}, route_name=identity.route, profile=entry.get("profile"),
++                                  event_type=str(entry.get("event_type", "")), delivery=entry["delivery"])
+ 
+     async def _recover_webhook_deliveries(self) -> int:
+         """After (re)connect: reload ``_delivery_info`` for every stored delivery so ``send()`` (and the
+diff --git a/tests/gateway/test_webhook_echec_meme_processus.py b/tests/gateway/test_webhook_echec_meme_processus.py
+new file mode 100644
+index 00000000000..10106313290
+--- /dev/null
++++ b/tests/gateway/test_webhook_echec_meme_processus.py
+@@ -0,0 +1,71 @@
++"""Chemin agent-fond reel : le proxy POST une seule fois (X-Request-ID aleatoire) et ne retente jamais un 202.
++Un tour qui echoue (FAILURE) dans un gateway vivant doit donc etre relance une fois par le gateway lui-meme."""
++
++import asyncio
++import os
++import sys
++import time
++
++import pytest
++
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++
++from test_webhook_livraison_durable import _adapter, _chat_id, _etat, _post, home
++
++from gateway.platforms.event import ProcessingOutcome
++
++
++def _vivant():
++    a = _adapter()
++    a._running = True
++    return a
++
++
++@pytest.mark.asyncio
++async def test_echec_relance_une_fois_meme_prompt_et_cible(home):
++    a = _vivant()
++    assert await _post(a) == (202, "accepted")
++    premier = a.handle_message.await_args.args[0]
++    await a.on_processing_complete(premier, ProcessingOutcome.FAILURE)
++    await asyncio.sleep(0)
++    assert a.handle_message.await_count == 2
++    relance = a.handle_message.await_args.args[0]
++    assert (relance.text, relance.message_id, relance.source.chat_id) == (premier.text, premier.message_id, _chat_id())
++    assert a._delivery_info[_chat_id()]["deliver_extra"]["message_thread_id"] == "42"
++    assert _etat(home)[_chat_id()]["attempts"] == 2
++
++    await a.on_processing_complete(relance, ProcessingOutcome.SUCCESS)
++    assert _etat(home)[_chat_id()]["status"] == "completed"
++    assert await _post(a) == (200, "duplicate")
++
++
++@pytest.mark.asyncio
++async def test_second_echec_ne_boucle_pas(home):
++    a = _vivant()
++    assert await _post(a) == (202, "accepted")
++    for _ in range(2):
++        await a.on_processing_complete(a.handle_message.await_args.args[0], ProcessingOutcome.FAILURE)
++        await asyncio.sleep(0)
++    assert a.handle_message.await_count == 2
++    assert _etat(home)[_chat_id()]["status"] == "pending"
++
++
++@pytest.mark.asyncio
++async def test_annulation_redemarrage_ne_relance_pas(home):
++    a = _vivant()
++    assert await _post(a) == (202, "accepted")
++    await a.on_processing_complete(a.handle_message.await_args.args[0], ProcessingOutcome.CANCELLED)
++    await asyncio.sleep(0)
++    assert a.handle_message.await_count == 1  # reprise laissee a resume_pending
++
++
++@pytest.mark.asyncio
++async def test_pending_expire_24h_purge(home):
++    a = _vivant()
++    assert await _post(a) == (202, "accepted")
++    etat = _etat(home)
++    etat[_chat_id()]["at"] = time.time() - 86401
++    (home / "webhook_deliveries.json").write_text(__import__("json").dumps(etat))
++    b = _adapter()
++    await b._recover_webhook_deliveries()
++    assert _chat_id() not in _etat(home)  # limite assumee : un pending de plus de 24h disparait
+diff --git a/tests/gateway/test_webhook_relance_double.py b/tests/gateway/test_webhook_relance_double.py
+index f571c5531f4..50a092bc491 100644
+--- a/tests/gateway/test_webhook_relance_double.py
++++ b/tests/gateway/test_webhook_relance_double.py
+@@ -14,7 +14,7 @@ second passage de reprise apres un tour reussi serait donc un faux doublon, d'ou
+ passage par test, comme au boot.
+ 
+ A : tour recupere encore en vol au passage de reprise ; le creneau occupe fait sauter la reprise.
+-A2 : tour recupere en echec avant le passage de reprise ; la reprise relance un tour vide.
++A2 : tour repris en echec : une relance meme processus, plafonnee.
+ A2 et B sont des reproductions : rouges tant que le doublon existe.
+ """
+ 
+@@ -139,7 +139,9 @@ async def test_a2_recuperation_en_echec_puis_reprise_relance_encore(home):
+         done.set()
+         await adapter.disconnect()
+     mine = [t for t in turns if t[0] == key]
+-    assert len(mine) == 1, f"tours lances pour la livraison : {mine}"
++    # Tour repris en echec : une seule relance meme processus (plafond 2 lancements), jamais plus.
++    assert len(mine) == 2, f"tours lances pour la livraison : {mine}"
++    assert mine[-1][1] == "tache A finie"  # la relance porte le vrai prompt, pas la note vide
+ 
+ 
+ @pytest.mark.asyncio
+@@ -174,19 +176,6 @@ async def test_b_reponse_dans_le_registre_livree_une_fois_sans_rejouer_le_prompt
+     assert [t for t in turns if t[0] == key] == [], "le prompt deja repondu a ete rejoue"
+ 
+ 
+-@pytest.mark.asyncio
+-async def test_c_echec_apres_202_pas_de_relance_automatique_dans_le_meme_process(home):
+-    adapter = _make_adapter(routes=ROUTES, host="127.0.0.1")
+-    adapter.handle_message = AsyncMock()
+-    await _post(adapter)
+-    await adapter.on_processing_complete(adapter.handle_message.await_args.args[0], ProcessingOutcome.FAILURE)
+-    await asyncio.sleep(0.2)
+-    # Constat : seul un retry du fournisseur (meme X-Request-ID) ou un redemarrage relance.
+-    assert adapter.handle_message.await_count == 1
+-    entree = _etat(home)[CHAT_ID]
+-    assert (entree["status"], entree["attempts"]) == ("pending", 1)
+-
+-
+ @pytest.mark.asyncio
+ async def test_d_apres_trois_lancements_seul_le_journal_signale_l_abandon(home, caplog):
+     adapter = _make_adapter(routes=ROUTES, host="127.0.0.1")

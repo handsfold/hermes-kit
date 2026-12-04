@@ -6,6 +6,7 @@ REG = os.environ.get("INTEGRER_REG", HOME + "/.claude/chantiers.json")
 FOND = os.environ.get("INTEGRER_FOND", HOME + "/.claude/agents-fond")
 VERROU = os.environ.get("INTEGRER_VERROU", HOME + "/.claude/integrer.lock")
 CTX = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+BORNEE = CTX + "/bin/porte-bornee"  # file d'attente + delai + plafond memoire (env PORTE_*)
 
 def _portes_de():
     # chantier est un script sans .py qui lance argparse a l'import : on n'execute que ses definitions.
@@ -42,12 +43,26 @@ def qg(c, titre, resume):
         subprocess.run([cmd, "add", titre, "--resume", resume[:3000], "--source", "integrer:" + c["agent"],
                         "--regime", "question"], capture_output=True)
 
-def echec(c, etat, detail, titre):
-    ecrire(c["agent"], fusion=etat, fusion_detail=detail)
+def echec(c, etat, detail, titre, **x):
+    ecrire(c["agent"], fusion=etat, fusion_detail=detail, **x)
     qg(c, f"{titre} : {c.get('nom','')}", detail)
     print(f"{c['agent']} {etat} : {detail[:200]}")
 
+def base_de(wt):
+    """Depot principal (premier worktree liste) et sa branche courante."""
+    main = git(wt, "worktree", "list", "--porcelain").stdout.split("\n")[0].split(" ", 1)[1]
+    return main, git(main, "symbolic-ref", "--short", "HEAD").stdout.strip()
+
 def candidat(c):
+    if c.get("type") == "topic":
+        # copie de topic Hermes : candidate des qu'elle a du travail commite nouveau, une fois par sha
+        wt, br = c.get("worktree", ""), c.get("branche", "")
+        if not (wt and br and os.path.isdir(wt)):
+            return False
+        _, base = base_de(wt)
+        sha = git(wt, "rev-parse", br).stdout.strip()
+        avance = git(wt, "rev-list", "--count", f"{base}..{br}").stdout.strip()
+        return bool(base and sha and avance not in ("", "0") and c.get("fusion_sha") != sha)
     d = f"{FOND}/{c['agent']}"
     st = c.get("statut") or lire(d + "/statut")
     wt = c.get("worktree") or lire(d + "/worktree")
@@ -81,7 +96,7 @@ def integrer(c):
         porte, _ = _portes_de()(main)
     if not porte:
         return echec(c, "porte_rouge", "aucune porte exploitable", "PORTE ABSENTE")
-    r = subprocess.run(porte, shell=True, cwd=wt, capture_output=True, text=True)
+    r = subprocess.run([BORNEE, porte], cwd=wt, capture_output=True, text=True)
     if r.returncode:
         return echec(c, "porte_rouge", (r.stdout + r.stderr)[-1200:], "PORTE ROUGE")
     touches = set(git(wt, "diff", "--name-only", f"{base}...{br}").stdout.split())
@@ -96,6 +111,66 @@ def integrer(c):
         git(main, "branch", "-d", br)
     print(f"{aid} fusionne dans {base}")
 
+def integrer_topic(c):
+    """Copie de topic (03/12) : un tour d'agent peut y tourner. On ne la touche jamais (ni add, ni rebase,
+    ni suppression) : la fusion se fait dans un worktree temporaire detache sur la base."""
+    aid, wt, br = c["agent"], c["worktree"], c["branche"]
+    main, base = base_de(wt)
+    sha = git(wt, "rev-parse", br).stdout.strip()
+    tmp = tempfile.mkdtemp(prefix="integrer-topic-")
+    try:
+        r = git(main, "worktree", "add", "-q", "--detach", tmp, base)
+        if r.returncode:
+            return echec(c, "conflit", "worktree temporaire : " + r.stderr[-400:], "FUSION REFUSEE", fusion_sha=sha)
+        for env in (".venv", "node_modules"):  # outils de la porte, absents d'un worktree neuf
+            if os.path.isdir(f"{main}/{env}") and not os.path.exists(f"{tmp}/{env}"):
+                os.symlink(f"{main}/{env}", f"{tmp}/{env}")
+        r = git(tmp, "merge", "--no-edit", "-m", f"Fusion {c.get('nom') or br}", br)
+        if r.returncode:
+            fich = git(tmp, "diff", "--name-only", "--diff-filter=U").stdout.split()
+            git(tmp, "merge", "--abort")
+            return echec(c, "conflit", "merge de %s sur %s, fichiers : %s" % (br, base, ", ".join(fich) or "?"),
+                         "CONFLIT", fusion_sha=sha)
+        porte = os.environ.get("INTEGRER_PORTE")
+        if porte is None:
+            porte, _ = _portes_de()(main)
+        if not porte:
+            return echec(c, "porte_rouge", "aucune porte exploitable", "PORTE ABSENTE", fusion_sha=sha)
+        r = subprocess.run([BORNEE, porte], cwd=tmp, capture_output=True, text=True)
+        if r.returncode:
+            return echec(c, "porte_rouge", (r.stdout + r.stderr)[-1200:], "PORTE ROUGE", fusion_sha=sha)
+        touches = set(git(tmp, "diff", "--name-only", f"{base}...{br}").stdout.split())
+        sales = {l[3:].split(" -> ")[-1].strip('"') for l in git(main, "status", "--porcelain").stdout.splitlines()}
+        if touches & sales:
+            return echec(c, "conflit", "depot_principal_sale : " + ", ".join(sorted(touches & sales)),
+                         "DEPOT PRINCIPAL SALE", fusion_sha=sha)
+        r = git(main, "merge", "--ff-only", git(tmp, "rev-parse", "HEAD").stdout.strip())
+        if r.returncode:
+            return echec(c, "conflit", "ff-only refuse : " + (r.stderr or r.stdout)[-600:], "FUSION REFUSEE", fusion_sha=sha)
+        ecrire(aid, fusion="fusionne", fusion_detail="", fusion_sha=sha)
+        print(f"{aid} fusionne dans {base}")
+    finally:
+        for env in (".venv", "node_modules"):  # retirer le lien avant la suppression, jamais la cible
+            if os.path.islink(f"{tmp}/{env}"):
+                os.unlink(f"{tmp}/{env}")
+        git(main, "worktree", "remove", "--force", tmp)
+        shutil.rmtree(tmp, ignore_errors=True)
+        git(main, "worktree", "prune")
+
+def signaler_sale(c):
+    """Copie de topic avec du travail non commite intouche depuis 24 h : 1 message au QG, pas plus."""
+    wt = c.get("worktree", "")
+    if not os.path.isdir(wt):
+        return
+    fichiers = [l[3:].split(" -> ")[-1].strip('"') for l in git(wt, "status", "--porcelain").stdout.splitlines()]
+    dates = [os.path.getmtime(os.path.join(wt, f)) for f in fichiers if os.path.exists(os.path.join(wt, f))]
+    vieux = bool(dates) and time.time() - max(dates) > 86400
+    if vieux and not c.get("sale_signale"):
+        qg(c, f"TRAVAIL NON COMMITE : {c.get('nom', '')}", f"{wt} : " + ", ".join(fichiers[:30]))
+        ecrire(c["agent"], sale_signale=True)
+    elif not fichiers and c.get("sale_signale"):
+        ecrire(c["agent"], sale_signale=False)
+
 def main():
     p = argparse.ArgumentParser(); p.add_argument("id", nargs="?"); p.add_argument("--essai", action="store_true")
     a = p.parse_args()
@@ -106,7 +181,10 @@ def main():
         cands = [c for c in lire_reg() if candidat(c) and a.id in (None, c["agent"])]
         for c in cands:
             if a.essai: print("candidat :", c["agent"], c.get("nom", ""))
-            else: integrer(c)
+            else: integrer_topic(c) if c.get("type") == "topic" else integrer(c)
         if not cands: print("aucun candidat")
+        if not a.essai:
+            for c in lire_reg():
+                if c.get("type") == "topic": signaler_sale(c)
 
 main()

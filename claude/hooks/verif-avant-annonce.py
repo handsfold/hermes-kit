@@ -30,6 +30,9 @@ refusee si :
      « dis ou tu as verifie »).
   8. la reponse annonce « regle » ET avoue « pas encore verifie » : USER lit la
      tete (cas du [SILENT] du 13/10, 19:07).
+  9. aucun 2e agent (Agent/Task) n'a verifie apres la modification : les tests
+     de l'auteur partagent ses angles morts, verts ici et en panne en prod
+     (USER, 03/12 ; EvilGenie arXiv 2511.21654, arXiv 2610.14629).
 Echappatoire : dire que ce n'est pas verifie SANS annoncer de reussite
 (« correctif pose, non verifie »), ou VERIF_ANNONCE_OFF=1. Un seul refus par tour
 (stop_hook_active), fail-open sur toute erreur. Journal : ~/.claude/hooks/refus.log
@@ -122,6 +125,33 @@ def modifs_code(outils):
     return [i for i, _ in garde], (garde[-1][1] if garde else "")
 
 
+# script jetable lance depuis le terminal : il peut ecrire dans un vrai fichier (03/12)
+LANCE_JETABLE = re.compile(r"\b(?:python\S*|bash|sh)\s+(?:-\S+\s+)*(\S+\.(?:py|sh))\b")
+ECRIT_SH = re.compile(r"\bsed\s+(?:-\w+\s+)*-\w*i|\btee\b|>>?\s*\S|\bshutil\.|\.write_bytes\(")
+
+
+CHEMIN_CODE = re.compile(r"(?:^|[\s'\"(=])(~?/[^\s'\"()]+\.(?:" + EXT + r"))\b")
+
+
+def ecrit_vrai_fichier(script, outils=()):
+    """Fichier de code hors jetable que le script jetable ecrit, sinon ''.
+
+    Contenu lu dans le Write du tour, sinon sur disque (le script peut etre efface avant le Stop)."""
+    ecrits = [str(e.get("content", "")) for n, e in outils
+              if n == "Write" and os.path.expanduser(str(e.get("file_path", ""))) == os.path.expanduser(script)]
+    contenu = ecrits[-1] if ecrits else ""
+    if not contenu:
+        try:
+            with open(os.path.expanduser(script), encoding="utf-8", errors="replace") as f:
+                contenu = f.read(200_000)
+        except OSError:
+            return ""
+    if not (ECRIT_PY.search(contenu) or ECRIT_SH.search(contenu)):
+        return ""
+    cibles = [c for c in NOM_CODE.findall(contenu) + CHEMIN_CODE.findall(contenu) if not any(j in c for j in JETABLE)]
+    return cibles[-1] if cibles else ""
+
+
 def _modifs(outils):
     """Toutes les modifications : (indices, fichiers), fichiers temporaires compris."""
     idx, fichiers = [], []
@@ -140,6 +170,11 @@ def _modifs(outils):
             if m:
                 idx.append(i)
                 fichiers.append(m.group(1) or m.group(2))
+            for script in LANCE_JETABLE.findall(cmd):
+                cible = any(j in script for j in JETABLE) and ecrit_vrai_fichier(script, outils)
+                if cible:
+                    idx.append(i)
+                    fichiers.append(cible)
             for seg in re.split(r"&&|;|\|\||\||\n", cmd):
                 if re.match(r"\s*sed\s+(?:-\w+\s+)*-\w*i", seg):
                     cible = seg.split()[-1].strip("'\"") if seg.split() else ""
@@ -187,8 +222,31 @@ def execute_apres(outils, debut):
 REPARE = re.compile(r"\b(corrig[ée]e?s?|r[ée]gl[ée]e?s?|r[ée]solue?s?|r[ée]par[ée]e?s?)\b", re.I)
 
 
-def decision(texte, outils, resultats=None, demande=""):
-    """Renvoie (annonce, fichier, motif) si le tour doit etre refuse, sinon None."""
+def sous_agents(transcript, ids):
+    """{indice de l'outil Agent: outils lances par ce 2e agent}, lus dans subagents/."""
+    out = {}
+    dossier = os.path.join(str(transcript or "")[:-len(".jsonl")], "subagents")
+    try:
+        metas = [n for n in os.listdir(dossier) if n.endswith(".meta.json")]
+    except OSError:
+        return out
+    from _tour import lire_tour
+    for n in metas:
+        try:
+            with open(os.path.join(dossier, n)) as f:
+                tid = json.load(f).get("toolUseId")
+        except (OSError, ValueError):
+            continue
+        if tid in ids:
+            out[ids.index(tid)] = lire_tour(os.path.join(dossier, n[:-len(".meta.json")] + ".jsonl"))[1]
+    return out
+
+
+def decision(texte, outils, resultats=None, demande="", agents=None):
+    """Renvoie (annonce, fichier, motif) si le tour doit etre refuse, sinon None.
+
+    agents : {indice d'un outil Agent: outils lances par ce 2e agent}. Un 2e agent
+    compte seulement s'il a lui-meme execute une verification (03/12)."""
     if not texte:
         return None
     m = ANNONCE.search(texte)
@@ -217,6 +275,12 @@ def decision(texte, outils, resultats=None, demande=""):
             r"<title>[^<]*(?:connexion|login|sign in)[^<]*</title>|(?:connexion|login|sign in)\s+(?:required|page)",
             sortie or "", re.I):
         return m.group(0), fichier, "preuve_insuffisante"
+    # Les tests de l'auteur partagent ses angles morts : vert ici, panne en prod
+    # (USER, 03/12). Une annonce exige un 2e agent qui essaie la vraie cible.
+    # Un 2e agent qui relit seulement le code ne prouve rien : il doit avoir lance une commande.
+    if not any(outils[i][0] in ("Agent", "Task") and verifications((agents or {}).get(i, []), -1)
+               for i in verifs):
+        return m.group(0), fichier, "seul"
     voulus = lieux(demande)
     if voulus:
         # le site peut etre vise par un script de test ecrit plus tot dans le tour,
@@ -242,10 +306,10 @@ def main():
         return 0
     try:
         from _tour import lire_tour
-        res = {}
-        texte, outils, demande = lire_tour(d.get("transcript_path", ""), res)
+        res, ids = {}, []
+        texte, outils, demande = lire_tour(d.get("transcript_path", ""), res, ids)
         texte = d.get("last_assistant_message") or texte
-        r = decision(texte, outils, res, demande)
+        r = decision(texte, outils, res, demande, sous_agents(d.get("transcript_path", ""), ids))
     except Exception:
         return 0
     if not r:
@@ -267,6 +331,10 @@ def main():
         "contradiction": "tu ecris aussi que ce n'est pas verifie. USER lit la premiere phrase : "
                          "ne dis pas « regle » avant la preuve. Ecris « correctif pose, pas encore "
                          "verifie : <ce qui manque> », ou verifie d'abord.",
+        "seul": "seuls tes propres tests l'ont verifie, et ils partagent tes angles morts. "
+                "Lance un 2e agent (outil Agent, model sonnet) qui essaie la vraie cible "
+                "(service, URL, Telegram) sans lire ton test, puis cite son resultat. "
+                "Un 2e agent qui relit seulement le code ne compte pas : il doit lancer une commande.",
         "muet": "ta reponse ne dit pas comment ni ou tu l'as verifie. "
                 "Regle apprise : dis ou tu as verifie (commande, resultat, endroit).",
     }.get(motif) or (

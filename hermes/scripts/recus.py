@@ -25,7 +25,7 @@ import time
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from veilleur import poster, _demarrage_gateway, a_repondu  # noqa: E402
+from veilleur import poster, _demarrage_gateway, a_repondu, session_activity  # noqa: E402
 from qg_adresse import adresse
 
 DB = os.path.expanduser("~/.hermes/qg.db")
@@ -71,6 +71,9 @@ def controler(c, now):
         coupe = g is not None and debut < g - 5
         trop_vieux = now - debut > TOUR_MAX
         if not (coupe or trop_vieux):
+            continue
+        # Un tour long qui bat encore dans state.db n'est pas mort (faux positif Sinfano 03/12).
+        if not coupe and (session_activity(sid) or 0) > now - 600:
             continue
         # Le hook de fin a pu rater son ecriture alors que le tour a repondu.
         # Le transcript fait foi : on ferme le recu sans alerter.

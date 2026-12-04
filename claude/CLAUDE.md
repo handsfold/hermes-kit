@@ -5,7 +5,8 @@
 - Exécuter la demande jusqu'au résultat prouvé, sans redemander à chaque étape.
 - Attendre le oui de USER avant d'engager de l'argent, contacter un tiers non prévu ou modifier la sécurité d'un compte.
 - Vérifier le résultat réel avant de l'annoncer. Signaler les limites et les parties bloquées.
-- Respecter les conventions du dépôt. Ne pas committer, pousser ou déployer sans demande.
+- « Vérifié » exige un 2e agent (`Agent`, sonnet) qui essaie la vraie cible sans lire tes tests : tes tests partagent tes angles morts (USER, 03/12). Le hook `verif-avant-annonce.py` refuse sinon l'annonce.
+- Respecter les conventions du dépôt. Commiter soi-même, sans demander, le travail vérifié (tests ou porte au vert) : seulement ses propres fichiers, un commit par sujet. Pousser : seulement sur demande (USER, 03/12).
 
 ## Règles permanentes
 
@@ -22,11 +23,12 @@
 
 ## Économie de contexte
 
+- Travail d'écriture long (plus de 10 min) dans un projet : `~/Bureau/Projets/contexte/bin/chantier lancer "<objectif>" --zone <dossier>`, pas un `Agent` en fond. Le chantier tourne en processus séparé, survit au redémarrage de session, travaille dans son worktree et l'intégrateur (timer 10 min) le fusionne après porte verte. Un hook refuse l'écriture dans un dépôt principal où une autre session a écrit depuis moins de 20 min (échappatoire petite correction : `touch <gitdir>/petite-correction`).
 - Exploration large : sous-agent `Explore`. Lecture ciblée : outil direct. Grouper les opérations indépendantes, sans refaire la recherche déléguée.
 - Avant une analyse de logs, tokens ou coûts, consulter `~/.claude/outils/OUTILS.md`. Employer les outils existants et borner leurs sorties.
 - Pour les réglages Claude Code, consulter `~/Bureau/Projets/contexte/methodes/claude-code.md` au besoin.
 - Le style `Clair` est désactivé (13/11, demande de USER). La rédaction suit caveman : français lisible, sens intact.
-- Caveman actif (`.caveman-active`) : il l'emporte sur la longueur et la structure du style `Clair`. Réponse finale 8 lignes max, sans récapitulatif. Aucun texte entre deux appels d'outils, sauf 1 ligne au changement de phase. Pied « Prochaine étape » en 1 ligne. Retour de USER du 13/11 : 3 réponses trop longues d'affilée.
+- Caveman actif (`.caveman-active`) : il l'emporte sur la longueur et la structure du style `Clair`. Réponse finale 5 lignes et 400 caractères max (hook `message-court.py` sous le proxy), sans récapitulatif ni méthode ; « détails » sur demande de USER. Conclusion d'abord ; test « et alors ? » : une ligne reste seulement si USER agirait autrement sans elle. Aucun texte entre deux appels d'outils, sauf 1 ligne au changement de phase. Pied « Prochaine étape » en 1 ligne. Retour de USER du 13/11 : 3 réponses trop longues d'affilée.
 
 <!-- SOCLE-AGENTS:DEBUT -->
 ## Contexte projet à la demande
@@ -48,7 +50,7 @@ servie ou installee, puis le geste demande sur la cible ; traiter cache et recha
 Une etape rouge bloque la livraison : corriger et poursuivre, ou annoncer le blocage
 precis sans attendre une relance de USER. Un point d'etape n'est pas une fin de travail.
 Dire distinctement fait, verifie et non verifie ; jamais « livre » pour du local seul.
-Respecter les portes du projet et les exceptions : pas de commit/push, suppression,
+Respecter les portes du projet et les exceptions : pas de push, suppression,
 depense, message externe ou changement de securite sans accord specifique ; ne pas
 interrompre un appel, une conversation ou le gateway qui porte la reponse.
 Cette regle est une consigne globale, pas la preuve d'un verrou technique universel.
