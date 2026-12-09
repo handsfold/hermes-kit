@@ -1,12 +1,12 @@
 _config_version: 57
 _left_core_installed:
-- homeassistant
+  - homeassistant
 _left_core_scoped:
-- homeassistant
+  - homeassistant
 agent:
   final_brevity:
     platforms:
-    - telegram
+      - telegram
     max_lines: 5
     max_chars: 400
     enabled: false
@@ -133,7 +133,7 @@ auxiliary:
   background_review:
     enabled: true
     extra_tools:
-    - fact_store
+      - fact_store
     max_input_tokens: 12000
     model: ''
     provider: auto
@@ -174,8 +174,8 @@ auxiliary:
     model: ''
     provider: auto
     fallback_chain: []
-    reasoning_effort: low
-    timeout: 60
+    reasoning_effort: high
+    timeout: 180
   kanban_decomposer:
     api_key: ''
     base_url: ''
@@ -340,7 +340,7 @@ code_execution:
   mode: project
   timeout: 300
 command_allowlist:
-- kill hermes/gateway process (self-termination)
+  - kill hermes/gateway process (self-termination)
 compression:
   cold_after_seconds: 3600
   cold_threshold: 0.125
@@ -365,9 +365,9 @@ delegation:
   base_url: ''
   max_concurrent_children: 10
   default_toolsets:
-  - terminal
-  - file
-  - web
+    - terminal
+    - file
+    - web
   fallback_providers: []
   max_iterations: 20
   model: ''
@@ -399,9 +399,9 @@ display:
   runtime_footer:
     enabled: false
     fields:
-    - model
-    - effort
-    - context_pct
+      - model
+      - effort
+      - context_pct
   show_cost: true
   show_reasoning: false
   skin: default
@@ -419,18 +419,18 @@ goals:
 group_sessions_per_user: true
 hooks:
   agent_loop_stopped:
-  - command: ~/.hermes/agent-hooks/stop-fond.py
-    timeout: 10
+    - command: ~/.hermes/agent-hooks/stop-fond.py
+      timeout: 10
   post_llm_call:
-  - command: ~/.hermes/agent-hooks/notifier-bascule.py
-    timeout: 8
-  - command: ~/.hermes/agent-hooks/qg-collecter.py
-    timeout: 5
+    - command: ~/.hermes/agent-hooks/notifier-bascule.py
+      timeout: 8
+    - command: ~/.hermes/agent-hooks/qg-collecter.py
+      timeout: 5
   pre_llm_call:
-  - command: ~/.hermes/agent-hooks/injecter-regles.py
-    timeout: 5
-  - command: ~/.hermes/agent-hooks/rappel-fil.py
-    timeout: 5
+    - command: ~/.hermes/agent-hooks/injecter-regles.py
+      timeout: 5
+    - command: ~/.hermes/agent-hooks/rappel-fil.py
+      timeout: 5
 hooks_auto_accept: true
 human_delay:
   max_ms: 2500
@@ -441,42 +441,42 @@ image_gen:
   provider: openai
 known_builtin_toolsets:
   telegram:
-  - browser
-  - clarify
-  - code_execution
-  - computer_use
-  - connections
-  - context_engine
-  - cronjob
-  - delegation
-  - discord
-  - discord_admin
-  - file
-  - image_gen
-  - kanban
-  - memory
-  - session_search
-  - skills
-  - stt
-  - terminal
-  - todo
-  - tts
-  - video
-  - video_gen
-  - vision
-  - web
-  - x_search
-  - yuanbao
+    - browser
+    - clarify
+    - code_execution
+    - computer_use
+    - connections
+    - context_engine
+    - cronjob
+    - delegation
+    - discord
+    - discord_admin
+    - file
+    - image_gen
+    - kanban
+    - memory
+    - session_search
+    - skills
+    - stt
+    - terminal
+    - todo
+    - tts
+    - video
+    - video_gen
+    - vision
+    - web
+    - x_search
+    - yuanbao
 known_plugin_toolsets:
   acp:
-  - homeassistant
+    - homeassistant
   cli:
-  - homeassistant
-  - code-gratuit
+    - homeassistant
+    - code-gratuit
   telegram:
-  - a2a
+    - a2a
   webhook:
-  - homeassistant
+    - homeassistant
 logging:
   backup_count: 3
   level: INFO
@@ -522,20 +522,20 @@ model:
 model_catalog:
   claude_via: routeur
   excluded_providers:
-  - routeur
-  - anthropic
-  - copilot
-  - openai-codex
-  - openrouter
-  - teamorouter
+    - routeur
+    - anthropic
+    - copilot
+    - openai-codex
+    - openrouter
+    - teamorouter
   libelles:
     openrouter: OpenRouter
     claude-proxy: Claude (20 $/m)
   ordre:
-  - routeur
-  - openrouter
-  - teamorouter
-  - gemini
+    - routeur
+    - openrouter
+    - teamorouter
+    - gemini
 network:
   force_ipv4: false
 onboarding:
@@ -543,40 +543,40 @@ onboarding:
     busy_input_prompt: true
 platform_toolsets:
   cli:
-  - code_execution
-  - cronjob
-  - delegation
-  - file
-  - memory
-  - session_search
-  - skills
-  - terminal
-  - todo
-  - vision
-  - web
+    - code_execution
+    - cronjob
+    - delegation
+    - file
+    - memory
+    - session_search
+    - skills
+    - terminal
+    - todo
+    - vision
+    - web
   discord:
-  - hermes-discord
+    - hermes-discord
   homeassistant:
-  - hermes-homeassistant
+    - hermes-homeassistant
   signal:
-  - hermes-signal
+    - hermes-signal
   slack:
-  - hermes-slack
+    - hermes-slack
   telegram:
-  - code_execution
-  - computer_use
-  - cronjob
-  - delegation
-  - file
-  - memory
-  - session_search
-  - skills
-  - terminal
-  - todo
-  - vision
-  - web
+    - code_execution
+    - computer_use
+    - cronjob
+    - delegation
+    - file
+    - memory
+    - session_search
+    - skills
+    - terminal
+    - todo
+    - vision
+    - web
   whatsapp:
-  - hermes-whatsapp
+    - hermes-whatsapp
 platforms:
   telegram:
     # 2026-11-30 : plus d'avis d'arret dans Telegram ; claude-proxy garde le tour et le gateway le reprend.
@@ -654,23 +654,23 @@ platforms:
       command_menu:
         max_commands: 17
         priority:
-        - menu
-        - r
-        - personality
-        - new
-        - supp
-        - mwbot
-        - rapports
-        - sessions
-        - resume
-        - status
-        - model
-        - stop
-        - memory
-        - goal
-        - croissance
-        - voice
-        - help
+          - menu
+          - r
+          - personality
+          - new
+          - supp
+          - mwbot
+          - rapports
+          - sessions
+          - resume
+          - status
+          - model
+          - stop
+          - memory
+          - goal
+          - croissance
+          - voice
+          - help
         priority_mode: replace
       free_response_chats: __QG_CHAT__
       free_response_topics: __QG_CHAT__:2923
@@ -683,17 +683,17 @@ platforms:
 plugins:
   disabled: []
   enabled:
-  - aiguilleur
-  - goal-preuve
-  - groq-provider
-  - mode-objectif
-  - order-command
-  - quota-bouton
-  - rtk-rewrite
-  - steer-proxy
-  - telegram-menus
-  - telegram-envois
-  - telegram-supp
+    - aiguilleur
+    - goal-preuve
+    - groq-provider
+    - mode-objectif
+    - order-command
+    - quota-bouton
+    - rtk-rewrite
+    - steer-proxy
+    - telegram-menus
+    - telegram-envois
+    - telegram-supp
   entries:
     menu-cmd:
       allow_tool_override: false
@@ -918,218 +918,218 @@ skills:
   index_hidden: true
   creation_nudge_interval: 60
   disabled:
-  - design
-  - ui-ux-pro-max
-  - ocr-and-documents
-  - obsidian
-  - native-mcp
-  - imessage
-  - findmy
-  - apple-reminders
-  - apple-notes
-  - ab-testing
-  - ai-seo
-  - airtable
-  - architecture-diagram
-  - arxiv
-  - ascii-art
-  - ascii-video
-  - attaque-parts-vault
-  - attaques-protocoles
-  - audiocraft-audio-generation
-  - audiotruth-banc
-  - autoplan
-  - axolotl
-  - baoyu-comic
-  - baoyu-infographic
-  - benchmark
-  - benchmark-models
-  - bitcoin-address-datasets
-  - blogwatcher
-  - box
-  - browse
-  - built-in-browser
-  - canary
-  - careful
-  - caveman
-  - chrome-browser
-  - chrome-forensics
-  - claude-design
-  - claude-pousseur
-  - clip
-  - cloud-cost-guard
-  - codebase-inspection
-  - codex
-  - comfyui
-  - competitor-news-monitor
-  - content-strategy
-  - context-restore
-  - context-save
-  - create-rule
-  - create-skill
-  - create-subagent
-  - cso
-  - deal-hunting-phone
-  - debugging-hermes-tui-commands
-  - deep-research
-  - design-consultation
-  - design-html
-  - design-md
-  - design-review
-  - design-shotgun
-  - devex-review
-  - diagram
-  - directory-submissions
-  - docs
-  - document-generate
-  - document-release
-  - document-to-action-items
-  - docx
-  - dogfood
-  - dspy
-  - evaluating-llms-harness
-  - excalidraw
-  - find-nearby
-  - find-skills
-  - fine-tuning-with-trl
-  - freeze
-  - gguf-quantization
-  - gif-search
-  - github-auth
-  - github-code-review
-  - github-issues
-  - github-pr-workflow
-  - github-repo-management
-  - godmode
-  - grounded-citations
-  - grpo-rl-training
-  - gstack-openclaw-ceo-review
-  - gstack-openclaw-investigate
-  - gstack-openclaw-office-hours
-  - gstack-openclaw-retro
-  - gstack-upgrade
-  - gstack/connect-chrome
-  - gstack/open-gstack-browser
-  - guard
-  - guidance
-  - hackernews-frontpage
-  - health
-  - heartmula
-  - hermes-agent-skill-authoring
-  - hermes-desktop-plugins
-  - huggingface-hub
-  - ideation
-  - import-memory
-  - inspecting-hermes-desktop-dom
-  - investigate
-  - ios-clean
-  - ios-design-review
-  - ios-fix
-  - ios-qa
-  - ios-sync
-  - jupyter-live-kernel
-  - kanban-orchestrator
-  - kanban-worker
-  - land-and-deploy
-  - landing-report
-  - last30days
-  - learn
-  - linear
-  - llama-cpp
-  - llm-wiki
-  - make-pdf
-  - manim-video
-  - maps
-  - marque-handsfold
-  - mcporter
-  - meeting-action-items
-  - migrate-to-skills
-  - minecraft-modpack-server
-  - mlops/evaluation/evaluating-llms-harness
-  - mlops/evaluation/lm-evaluation-harness
-  - mlops/inference/serving-llms-vllm
-  - mlops/inference/vllm
-  - modal-serverless-gpu
-  - morning
-  - nano-pdf
-  - node-inspect-debugger
-  - notion
-  - obliteratus
-  - opencli-adapter-author
-  - opencli-autofix
-  - opencode
-  - openhue
-  - outlines
-  - p5js
-  - pair-agent
-  - parallel-scan-optimization
-  - pdf
-  - peft-fine-tuning
-  - petdex
-  - pixel-art
-  - plan-ceo-review
-  - plan-design-review
-  - plan-devex-review
-  - plan-eng-review
-  - plan-tune
-  - pokemon-player
-  - polymarket
-  - popular-web-designs
-  - powerpoint
-  - pptx
-  - pretext
-  - product-price-monitor
-  - programmatic-seo
-  - python-debugpy
-  - pytorch-fsdp
-  - qa
-  - qa-only
-  - reframer
-  - requesting-code-review
-  - research-paper-writing
-  - retro
-  - retro-pivots
-  - review
-  - schema
-  - scrape
-  - segment-anything-model
-  - serving-llms-vllm
-  - setup-browser-cookies
-  - setup-deploy
-  - setup-gbrain
-  - ship
-  - simplify-code
-  - site-architecture
-  - sketch
-  - skill-creator
-  - skillify
-  - smart-search
-  - songsee
-  - songwriting-and-ai-music
-  - spec
-  - spike
-  - spotify
-  - stable-diffusion-image-generation
-  - subagent-driven-development
-  - supabase-postgres-best-practices
-  - sync-gbrain
-  - teams-meeting-pipeline
-  - tinder-agent
-  - touchdesigner-mcp
-  - unfreeze
-  - unsloth
-  - update-cursor-settings
-  - wallet-entropy-audit
-  - weekly-review-planning
-  - weights-and-biases
-  - whisper
-  - xitter
-  - xlsx
-  - xurl
-  - youtube-content
-  - yuanbao
+    - design
+    - ui-ux-pro-max
+    - ocr-and-documents
+    - obsidian
+    - native-mcp
+    - imessage
+    - findmy
+    - apple-reminders
+    - apple-notes
+    - ab-testing
+    - ai-seo
+    - airtable
+    - architecture-diagram
+    - arxiv
+    - ascii-art
+    - ascii-video
+    - attaque-parts-vault
+    - attaques-protocoles
+    - audiocraft-audio-generation
+    - audiotruth-banc
+    - autoplan
+    - axolotl
+    - baoyu-comic
+    - baoyu-infographic
+    - benchmark
+    - benchmark-models
+    - bitcoin-address-datasets
+    - blogwatcher
+    - box
+    - browse
+    - built-in-browser
+    - canary
+    - careful
+    - caveman
+    - chrome-browser
+    - chrome-forensics
+    - claude-design
+    - claude-pousseur
+    - clip
+    - cloud-cost-guard
+    - codebase-inspection
+    - codex
+    - comfyui
+    - competitor-news-monitor
+    - content-strategy
+    - context-restore
+    - context-save
+    - create-rule
+    - create-skill
+    - create-subagent
+    - cso
+    - deal-hunting-phone
+    - debugging-hermes-tui-commands
+    - deep-research
+    - design-consultation
+    - design-html
+    - design-md
+    - design-review
+    - design-shotgun
+    - devex-review
+    - diagram
+    - directory-submissions
+    - docs
+    - document-generate
+    - document-release
+    - document-to-action-items
+    - docx
+    - dogfood
+    - dspy
+    - evaluating-llms-harness
+    - excalidraw
+    - find-nearby
+    - find-skills
+    - fine-tuning-with-trl
+    - freeze
+    - gguf-quantization
+    - gif-search
+    - github-auth
+    - github-code-review
+    - github-issues
+    - github-pr-workflow
+    - github-repo-management
+    - godmode
+    - grounded-citations
+    - grpo-rl-training
+    - gstack-openclaw-ceo-review
+    - gstack-openclaw-investigate
+    - gstack-openclaw-office-hours
+    - gstack-openclaw-retro
+    - gstack-upgrade
+    - gstack/connect-chrome
+    - gstack/open-gstack-browser
+    - guard
+    - guidance
+    - hackernews-frontpage
+    - health
+    - heartmula
+    - hermes-agent-skill-authoring
+    - hermes-desktop-plugins
+    - huggingface-hub
+    - ideation
+    - import-memory
+    - inspecting-hermes-desktop-dom
+    - investigate
+    - ios-clean
+    - ios-design-review
+    - ios-fix
+    - ios-qa
+    - ios-sync
+    - jupyter-live-kernel
+    - kanban-orchestrator
+    - kanban-worker
+    - land-and-deploy
+    - landing-report
+    - last30days
+    - learn
+    - linear
+    - llama-cpp
+    - llm-wiki
+    - make-pdf
+    - manim-video
+    - maps
+    - marque-handsfold
+    - mcporter
+    - meeting-action-items
+    - migrate-to-skills
+    - minecraft-modpack-server
+    - mlops/evaluation/evaluating-llms-harness
+    - mlops/evaluation/lm-evaluation-harness
+    - mlops/inference/serving-llms-vllm
+    - mlops/inference/vllm
+    - modal-serverless-gpu
+    - morning
+    - nano-pdf
+    - node-inspect-debugger
+    - notion
+    - obliteratus
+    - opencli-adapter-author
+    - opencli-autofix
+    - opencode
+    - openhue
+    - outlines
+    - p5js
+    - pair-agent
+    - parallel-scan-optimization
+    - pdf
+    - peft-fine-tuning
+    - petdex
+    - pixel-art
+    - plan-ceo-review
+    - plan-design-review
+    - plan-devex-review
+    - plan-eng-review
+    - plan-tune
+    - pokemon-player
+    - polymarket
+    - popular-web-designs
+    - powerpoint
+    - pptx
+    - pretext
+    - product-price-monitor
+    - programmatic-seo
+    - python-debugpy
+    - pytorch-fsdp
+    - qa
+    - qa-only
+    - reframer
+    - requesting-code-review
+    - research-paper-writing
+    - retro
+    - retro-pivots
+    - review
+    - schema
+    - scrape
+    - segment-anything-model
+    - serving-llms-vllm
+    - setup-browser-cookies
+    - setup-deploy
+    - setup-gbrain
+    - ship
+    - simplify-code
+    - site-architecture
+    - sketch
+    - skill-creator
+    - skillify
+    - smart-search
+    - songsee
+    - songwriting-and-ai-music
+    - spec
+    - spike
+    - spotify
+    - stable-diffusion-image-generation
+    - subagent-driven-development
+    - supabase-postgres-best-practices
+    - sync-gbrain
+    - teams-meeting-pipeline
+    - tinder-agent
+    - touchdesigner-mcp
+    - unfreeze
+    - unsloth
+    - update-cursor-settings
+    - wallet-entropy-audit
+    - weekly-review-planning
+    - weights-and-biases
+    - whisper
+    - xitter
+    - xlsx
+    - xurl
+    - youtube-content
+    - yuanbao
   external_dirs:
-  - $HOME/.agents/skills
+    - $HOME/.agents/skills
   inline_shell: false
   inline_shell_timeout: 10
   template_vars: true
@@ -1169,18 +1169,18 @@ terminal:
   timeout: 180
 timezone: ''
 toolsets:
-- code_execution
-- cronjob
-- delegation
-- file
-- memory
-- session_search
-- skills
-- terminal
-- todo
-- vision
-- web
-- code-gratuit
+  - code_execution
+  - cronjob
+  - delegation
+  - file
+  - memory
+  - session_search
+  - skills
+  - terminal
+  - todo
+  - vision
+  - web
+  - code-gratuit
 tts:
   edge:
     voice: fr-FR-HenriNeural
@@ -1238,7 +1238,7 @@ model_picker:
       label: Autre
       description: Google Gemini
       members:
-      - gemini
+        - gemini
 gateway:
   multiplex_profiles: true
 curator:
@@ -1246,7 +1246,7 @@ curator:
 kanban:
   max_in_progress: 12
 _default_plugins_installed:
-- google
-- hermes-mobile-app-connector
-- qqbot
-- weixin
+  - google
+  - hermes-mobile-app-connector
+  - qqbot
+  - weixin
