@@ -24,6 +24,15 @@ for k, o in enumerate(scenario.get("outils", [])):
 lignes.append({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": texte}]}})
 with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
     f.write("\n".join(json.dumps(l) for l in lignes) + "\n")
+# un outil Agent a son transcript de 2e agent dans <session>/subagents/ (format Claude Code)
+for k, o in enumerate(scenario.get("outils", [])):
+    if o[0] == "Agent":
+        d = f.name[:-len(".jsonl")] + "/subagents"
+        os.makedirs(d, exist_ok=True)
+        json.dump({"toolUseId": f"t{k}"}, open(f"{d}/agent-t{k}.meta.json", "w"))
+        essai = o[1].get("essai", [["Bash", {"command": "curl -s localhost:8000/etat"}]])
+        open(f"{d}/agent-t{k}.jsonl", "w").write(json.dumps({"type": "user", "message": {"content": "essaie"}}) + "\n" + json.dumps(
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "a", "name": n, "input": e} for n, e in essai]}}) + "\n")
 entree = {"transcript_path": scenario.get("transcript", f.name),
           "stop_hook_active": scenario.get("actif", False)}
 if scenario.get("brut") is not None:
@@ -61,11 +70,13 @@ cas $T PASSE '{"nom":"fail-open : transcript absent","transcript":"/tmp/inexista
 
 V=verif-avant-annonce.py
 EDIT='["Edit",{"file_path":"/srv/projet/app.py","old_string":"a","new_string":"b"}]'
+# 2e agent qui essaie la vraie cible (03/12) : sans lui, une annonce est refusee
+CONTRE='["Agent",{"prompt":"essaie la vraie cible"}]'
 cas $V REFUS "{\"nom\":\"code modifie, rien execute, annonce 'c'est corrige'\",\"texte\":\"C'est corrigé : le bug est réglé.\",\"outils\":[$EDIT]}"
 cas $V REFUS "{\"nom\":\"code modifie, seulement git diff apres\",\"texte\":\"J'ai corrigé le bug.\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"git diff app.py\"}]]}"
 cas $V REFUS '{"nom":"sed -i sur un .py puis annonce","texte":"Le bug est corrigé.","outils":[["Bash",{"command":"sed -i s/a/b/ /srv/projet/app.py"}]]}'
-cas $V PASSE "{\"nom\":\"code modifie puis execute\",\"texte\":\"C'est corrigé : testé, la sortie est bonne.\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"python3 /srv/projet/app.py\"}]]}"
-cas $V PASSE "{\"nom\":\"code modifie puis curl\",\"texte\":\"Ça marche maintenant, vérifié par curl.\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"curl -s localhost:8000/health\"}]]}"
+cas $V PASSE "{\"nom\":\"code modifie puis execute\",\"texte\":\"C'est corrigé : testé, la sortie est bonne.\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"python3 /srv/projet/app.py\"}],$CONTRE]}"
+cas $V PASSE "{\"nom\":\"code modifie puis curl\",\"texte\":\"Ça marche maintenant, vérifié par curl.\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"curl -s localhost:8000/health\"}],$CONTRE]}"
 cas $V REFUS "{\"nom\":\"annonce ET aveu non verifie (cas SILENT 19:07)\",\"texte\":\"C'est réglé.\\n- Pas encore vérifié sur un vrai passage.\",\"outils\":[$EDIT]}"
 cas $V PASSE "{\"nom\":\"en ligne, aveu sur une donnee\",\"texte\":\"C'est en ligne : la page Routes est servie.\\n- **Prix d'achat** non vérifié.\",\"outils\":[$EDIT]}"
 cas $V PASSE "{\"nom\":\"aveu sans annonce de reussite\",\"texte\":\"Correctif posé, non vérifié : pas de serveur ici.\",\"outils\":[$EDIT]}"
@@ -80,24 +91,48 @@ cas $V PASSE '{"nom":"fail-open : entree illisible","brut":"{"}'
 OK="C'est corrigé : vérifié, la sortie est bonne."
 cas $V REFUS "{\"nom\":\"seulement un redemarrage apres\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"systemctl --user restart app.service\"}]]}"
 cas $V REFUS "{\"nom\":\"seulement py_compile apres\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"python3 -m py_compile /srv/projet/app.py\"}]]}"
-cas $V PASSE "{\"nom\":\"redemarrage puis curl\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"systemctl --user restart app && curl -s localhost:8000\"}]]}"
+cas $V PASSE "{\"nom\":\"redemarrage puis curl\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"systemctl --user restart app && curl -s localhost:8000\"}],$CONTRE]}"
 cas $V REFUS "{\"nom\":\"verification en erreur (code de sortie)\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"python3 verif.py\"},\"Exit code 1\",true]]}"
 cas $V REFUS "{\"nom\":\"cas SILENT : Parse error dans la sortie\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"bash verif.sh\"},\"Parse error: no such column\"]]}"
-cas $V PASSE "{\"nom\":\"echec puis verification reussie\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"python3 verif.py\"},\"Traceback (most recent call last)\"],[\"Bash\",{\"command\":\"python3 verif.py\"},\"3 ok\"]]}"
+cas $V PASSE "{\"nom\":\"echec puis verification reussie\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"python3 verif.py\"},\"Traceback (most recent call last)\"],[\"Bash\",{\"command\":\"python3 verif.py\"},\"3 ok\"],$CONTRE]}"
 cas $V REFUS "{\"nom\":\"USER cite un site, preuve en local\",\"demande\":\"pilotage.entreprise-a.co.th ne marche pas\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"curl -s localhost:8800\"}]]}"
-cas $V PASSE "{\"nom\":\"USER cite un site, preuve sur ce site\",\"demande\":\"https://pilotage.entreprise-a.co.th/x ne marche pas\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"bin/verif-ui.sh https://pilotage.entreprise-a.co.th/x\"}]]}"
-cas $V PASSE "{\"nom\":\"site dans la memoire injectee seulement\",\"demande\":\"corrige le bug <memory-context>voir exemple.tld</memory-context>\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"python3 app.py\"}]]}"
+cas $V PASSE "{\"nom\":\"USER cite un site, preuve sur ce site\",\"demande\":\"https://pilotage.entreprise-a.co.th/x ne marche pas\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"bin/verif-ui.sh https://pilotage.entreprise-a.co.th/x\"}],$CONTRE]}"
+cas $V PASSE "{\"nom\":\"site dans la memoire injectee seulement\",\"demande\":\"corrige le bug <memory-context>voir exemple.tld</memory-context>\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"python3 app.py\"}],$CONTRE]}"
 cas $V REFUS "{\"nom\":\"annonce qui ne dit pas comment c'est verifie\",\"texte\":\"C'est corrigé.\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"python3 app.py\"}]]}"
-cas $V PASSE "{\"nom\":\"site vise par un script de test ecrit avant\",\"demande\":\"exemple.tld/tout deborde\",\"texte\":\"$OK\",\"outils\":[[\"Bash\",{\"command\":\"cat > /tmp/t.py <<EOF\\npage.goto('https://exemple.tld/tout')\\nEOF\"}],$EDIT,[\"Bash\",{\"command\":\"python3 /tmp/t.py\"}]]}"
-cas $V PASSE "{\"nom\":\"resume de compaction plein d'adresses\",\"demande\":\"This session is being continued. exemple.tld\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"python3 app.py\"}]]}"
-cas $V PASSE "{\"nom\":\"lien YouTube partage par USER\",\"demande\":\"regarde https://youtu.be/abc et corrige\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"python3 app.py\"}]]}"
+cas $V PASSE "{\"nom\":\"site vise par un script de test ecrit avant\",\"demande\":\"exemple.tld/tout deborde\",\"texte\":\"$OK\",\"outils\":[[\"Bash\",{\"command\":\"cat > /tmp/t.py <<EOF\\npage.goto('https://exemple.tld/tout')\\nEOF\"}],$EDIT,[\"Bash\",{\"command\":\"python3 /tmp/t.py\"}],$CONTRE]}"
+cas $V PASSE "{\"nom\":\"resume de compaction plein d'adresses\",\"demande\":\"This session is being continued. exemple.tld\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"python3 app.py\"}],$CONTRE]}"
+cas $V PASSE "{\"nom\":\"lien YouTube partage par USER\",\"demande\":\"regarde https://youtu.be/abc et corrige\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"python3 app.py\"}],$CONTRE]}"
 cas $V REFUS "{\"nom\":\"rejeu SILENT : modif par heredoc python, verif en echec, puis lecture sqlite\",\"texte\":\"C'est réglé, testé sur de vrais cas.\",\"outils\":[[\"Bash\",{\"command\":\"python3 - <<'P'\\nf='qg-collecter.py'\\nopen(f,'w').write(s)\\nP\"}],[\"Bash\",{\"command\":\"python3 - <<'P'\\nimport sqlite3\\nP\"},\"Exit code 1\",true],[\"Bash\",{\"command\":\"date +%T; sqlite3 ~/.hermes/qg.db \\\"select id from attente\\\"\"}]]}"
 cas $V REFUS "{\"nom\":\"modif par cat > fichier.py, rien lance\",\"texte\":\"$OK\",\"outils\":[[\"Bash\",{\"command\":\"cat > /srv/app.py <<EOF\\nprint(1)\\nEOF\"}]]}"
-cas $V PASSE "{\"nom\":\"modif par cat > fichier.py puis lance\",\"texte\":\"$OK\",\"outils\":[[\"Bash\",{\"command\":\"cat > /srv/app.py <<EOF\\nprint(1)\\nEOF\"}],[\"Bash\",{\"command\":\"python3 /srv/app.py\"}]]}"
+cas $V PASSE "{\"nom\":\"modif par cat > fichier.py puis lance\",\"texte\":\"$OK\",\"outils\":[[\"Bash\",{\"command\":\"cat > /srv/app.py <<EOF\\nprint(1)\\nEOF\"}],[\"Bash\",{\"command\":\"python3 /srv/app.py\"}],$CONTRE]}"
 cas $V PASSE "{\"nom\":\"2>&1 n'est pas une modification\",\"texte\":\"C'est corrigé depuis hier.\",\"outils\":[[\"Bash\",{\"command\":\"python3 x.py 2>&1 | tail\"}]]}"
 cas $V REFUS "{\"nom\":\"verification lancee en arriere-plan (nohup), non lue\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"nohup bash verif.sh > v.log 2>&1 &\"}]]}"
 cas $V PASSE "{\"nom\":\"script de test ecrit dans /tmp, code livre non touche\",\"texte\":\"C'est en ligne.\",\"outils\":[[\"Bash\",{\"command\":\"cat > /tmp/cap.mjs <<EOF\\nx\\nEOF\\nnode /tmp/cap.mjs\"}]]}"
 cas $V REFUS "{\"nom\":\"texte d'un heredoc vers un .md n'est pas une verification\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"cat >> notes.md <<'E'\\nmake deploy\\nlancer le test\\nE\"}]]}"
+
+# porte du 2e agent (03/12)
+cas $V REFUS "{\"nom\":\"pytest de l'auteur seul\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"pytest -q\"},\"3 passed\"]]}"
+cas $V REFUS "{\"nom\":\"2e agent qui relit seulement\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"pytest -q\"}],[\"Agent\",{\"prompt\":\"relis\",\"essai\":[[\"Read\",{\"file_path\":\"app.py\"}],[\"Bash\",{\"command\":\"cat app.py\"}]]}]]}"
+cas $V PASSE "{\"nom\":\"pytest puis 2e agent qui lance la cible\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"pytest -q\"}],$CONTRE]}"
+J=$(mktemp -d)/cache/scratch; mkdir -p "$J"
+printf "open('/srv/app.py','w').write('x')\n" > "$J/patch.py"
+printf "print(open('/srv/app.py').read())\n" > "$J/sonde.py"
+cas $V REFUS "{\"nom\":\"script de scratch qui ecrit un vrai .py\",\"texte\":\"$OK\",\"outils\":[[\"Bash\",{\"command\":\"python3 $J/patch.py\"}]]}"
+cas $V PASSE "{\"nom\":\"script de scratch qui lit seulement\",\"texte\":\"$OK\",\"outils\":[[\"Bash\",{\"command\":\"python3 $J/sonde.py\"}]]}"
+
+M=message-court.py
+P='"env":{"CLAUDE_TIMEOUT_MS":"1"}'
+LONG=$(python3 -c "print(('Phrase de test assez longue pour depasser. ')*12)")
+cas $M PASSE "{\"nom\":\"message court\",\"texte\":\"Fait. Prochaine étape : rien.\",$P}"
+cas $M REFUS "{\"nom\":\"message de 500 caracteres\",\"texte\":\"$LONG\",$P}"
+cas $M REFUS "{\"nom\":\"7 lignes courtes\",\"texte\":\"a\\nb\\nc\\nd\\ne\\nf\\ng\",$P}"
+cas $M PASSE "{\"nom\":\"rapport demande par USER\",\"demande\":\"fais-moi un rapport complet\",\"texte\":\"$LONG\",$P}"
+cas $M PASSE "{\"nom\":\"USER demande details\",\"demande\":\"détails\",\"texte\":\"$LONG\",$P}"
+cas $M PASSE "{\"nom\":\"bloc de code non compte\",\"texte\":\"Texte :\\n\`\`\`\\n$LONG\\n\`\`\`\\nFin.\",$P}"
+cas $M PASSE "{\"nom\":\"USER demande des listes\",\"demande\":\"donne les listes\",\"texte\":\"$LONG\",$P}"
+cas $M REFUS "{\"nom\":\"retour de hook ne vaut pas demande\",\"demande\":\"Stop hook feedback: liste complete\",\"texte\":\"$LONG\",$P}"
+cas $M PASSE "{\"nom\":\"2e passage du hook\",\"actif\":true,\"texte\":\"$LONG\",$P}"
+cas $M PASSE "{\"nom\":\"hors proxy Telegram\",\"texte\":\"$LONG\",\"env\":{\"CLAUDE_TIMEOUT_MS\":\"\",\"HERMES_TOPIC_DIR\":\"\"}}"
 
 echo "$ECHECS echec(s)"
 [ "$ECHECS" -eq 0 ]

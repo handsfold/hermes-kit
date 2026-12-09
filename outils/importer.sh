@@ -19,7 +19,7 @@ echo "importe : $n entree(s)"
 bash outils/apres-import.sh
 SED=${HK_DESIDENT:-$HOME/Bureau/Projets/contexte/infra/desidentification.sed}
 if [ -f "$SED" ]; then
-  git ls-files -z --others --cached --exclude-standard claude hermes pixelgarde install 2>/dev/null \
+  git ls-files -z --others --cached --exclude-standard claude hermes pixelgarde install contexte 2>/dev/null \
     | xargs -0 grep -IlZ . 2>/dev/null | xargs -0 -r sed -i -f "$SED"
   echo "desidentification appliquee"
 else

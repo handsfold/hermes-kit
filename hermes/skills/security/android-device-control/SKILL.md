@@ -1,6 +1,6 @@
 ---
 name: android-device-control
-description: "Piloter le telephone Android Pixel par ADB, captures, taps, apps, enregistrement d'ecran."
+description: "Pilote le téléphone Android Pixel par ADB (captures, taps, apps, enregistrement d'écran). À utiliser quand une action sur le téléphone est demandée."
 version: 1.0.0
 disable-model-invocation: true
 ---

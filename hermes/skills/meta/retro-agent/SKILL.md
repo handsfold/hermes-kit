@@ -1,7 +1,6 @@
 ---
 name: retro-agent
-description: "Fais la rétro, où tu t'es planté, bilan de l'agent. Rétrospective hebdomadaire de l'agent Hermès sur ses propres sessions, répétitions imposées à"
-when_to_use: "USER dit « fais la rétro », « où tu t'es planté », ou par le cron hebdomadaire. Pas pour analyser le code d'un projet."
+description: "Rétrospective hebdomadaire de l'agent Hermès sur ses propres sessions : repère où USER a dû reprendre la main, qualifie la cause, applique au plus 3 corrections durables et cherche un levier (capacité manquante). À utiliser quand USER dit « fais la rétro », « où tu t'es planté », ou par le cron hebdomadaire."
 version: 2.0.0
 metadata:
   hermes:
@@ -11,19 +10,6 @@ disable-model-invocation: true
 ---
 
 # Rétro agent : apprendre de ses propres sessions
-
-Sommaire :
-- 0. Deux cadences, deux objets
-- 0bis. Le principe
-- 1. Extraire les signaux (déterministe, 0 token)
-- 1bis. Contrôle hebdo des skills corrigées par USER
-- 2. Lire les 2-3 sessions les plus chaudes
-- 3. Qualifier chaque friction
-- 3bis. Le test du levier : la question la plus importante
-- 4. Appliquer les corrections : obligatoire
-- 5. Journaliser
-- 6. Livrer à USER
-- Pièges
 
 L'agent lit ses transcripts de la semaine, trouve **où USER a dû reprendre la main**,
 et transforme chaque friction en correction durable. Un rapport qui ne change rien
@@ -54,7 +40,7 @@ tour de trop. C'est ça qu'on chasse, pas les tracebacks.
 python3 ~/.hermes/scripts/retro-extract.py --jours 7 > /tmp/retro.json
 ```
 
-Ne jamais lire les sessions à la main en premier, le script fait le tri.
+Le script fait le tri avant toute lecture manuelle.
 Il renvoie, par session, un `score_friction` et le détail :
 
 - `frictions` : les messages de USER classés : *repetition, echec, correction,
@@ -67,32 +53,7 @@ Options : `--jours N` (fenêtre), `--min-score N` (seuil de sélection).
 
 ## 1bis. Contrôle hebdo des skills corrigées par USER
 
-Même passe du lundi, 0 token, deux commandes :
-
-```bash
-~/.claude/outils/issue-skills.py 7
-~/.claude/outils/usage-skills.py 7 --rates
-```
-
-Toute skill **corrigée par USER dans plus de 25 % des sessions suivies** (3 sessions
-suivies au moins) se traite comme suit :
-
-1. `~/.claude/outils/issue-skills.py 30 --exemples <skill>` : lire les corrections et
-   **remonter au contexte** (la session est dans `~/.claude/projects/`). Beaucoup de
-   corrections sont du bruit (la skill était chargée, la correction portait sur autre chose) :
-   ne retenir que celles qu'une règle de la skill aurait évitées.
-2. Chercher le motif : règle absente, ambiguë, ou présente mais trop bas dans le fichier.
-3. Trouver la vraie source (`readlink -f`). **Sauvegarder le dossier avant toute modif** :
-   `/tmp/skills-avant-retours/<skill>/`.
-4. Corriger la source, règles courtes et datées, en tête de la section concernée, sans
-   doublon. Un paquet tiers (ex. `opencli-browser`, npm `@jackwener/opencli`) ne se modifie
-   pas, écrire un fichier à nous (ex. `opencli-browser-poste`) et dire où il est appelé.
-5. Vérifier : `~/.claude/outils/audit-skills.py --perso` reste à « 0 avec au moins un
-   ecart ».
-
-Ces corrections comptent dans la limite de 3 du §4.
-`~/.claude/outils/controle-skills.py` (timer systemd, lundi 8 h) dépose déjà l'alerte au
-QG, cette étape est le traitement, pas la détection.
+Même passe du lundi, 0 token : `~/.claude/outils/issue-skills.py 7` puis `~/.claude/outils/usage-skills.py 7 --rates`. Une skill corrigée par USER dans plus de 25 % des sessions suivies (3 minimum) se traite selon [references/controle-skills-corrigees.md](references/controle-skills-corrigees.md) (sauvegarde avant modif, source réelle, paquet tiers jamais modifié). Ces corrections comptent dans la limite de 3 du §4.
 
 ## 2. Lire les 2-3 sessions les plus chaudes
 
@@ -113,8 +74,7 @@ PY
 Pour une friction précise, lire les 2 messages qui la précèdent (`id <= ?`,
 `order by id desc limit 3`) : c'est là que se voit la promesse non tenue.
 
-Se limiter à 3 sessions maximum. Au-delà, le contexte explose et l'analyse
-se dilue, mieux vaut trois causes racines qu'une liste de vingt symptômes.
+3 sessions au plus : mieux vaut trois causes racines que vingt symptômes.
 
 ## 3. Qualifier chaque friction
 
@@ -151,42 +111,7 @@ frictions de la semaine, pas une par une :
 
 Si oui, c'est ça le livrable de la rétro. Les règles de pivot attendront.
 
-**Pourquoi cette règle existe.** À la première rétro (août 2026), l'agent a
-produit trois patchs de skills honnêtes, règle de pivot, mémoire compactée,
-routage signalé. Utile, marginal. Le vrai problème était que l'agent cherchait
-avec un seul moteur, indexé et censuré. Brancher SearXNG, Tor, l'archivage et
-les réseaux sociaux a démultiplié ce qu'il peut trouver, sans toucher une
-seule règle de comportement. **Une capacité nouvelle vaut plus que dix
-optimisations de l'existant.** USER a dû le dire lui-même, c'est cet oubli-là
-que la présente section corrige.
-
-### Comment le chercher
-
-1. **Regrouper les frictions par ce qui manquait**, pas par ce qui a raté.
-   Trois échecs différents qui butent tous sur « je n'ai pas accès à X »
-   forment un seul levier, pas trois correctifs.
-2. **Reformuler chaque friction en manque de capacité.** « L'agent s'acharne
-   à chercher » → « l'agent n'a qu'un canal de recherche ». « L'agent devine
-   l'état d'un service » → « l'agent n'a pas de sonde ». « USER doit rappeler
-   le contexte » → « l'agent n'a pas de mémoire de projet ».
-3. **Chercher l'outil qui existe déjà dehors.** Utiliser la skill `recherche` (guide
-   agent-reach-hermes), ce manque est presque toujours résolu par un CLI, un MCP,
-   une API ou une skill publique. Ne pas concevoir avant d'avoir cherché.
-4. **Estimer la démultiplication.** Un levier valide n'améliore pas une tâche :
-   il ouvre une classe de tâches. Si le gain se chiffre en « un peu mieux »,
-   ce n'est pas un levier, c'est une optimisation, elle repasse en §4.
-5. **Le construire et le tester en vrai**, dans la rétro même. Une capacité
-   annoncée mais non branchée ne compte pas.
-
-### Les axes où chercher, par ordre de rendement observé
-
-- **Perception** : ce que l'agent peut voir : moteurs, index, archives,
-  sources fermées, capteurs, journaux, écrans.
-- **Action** : ce qu'il peut faire : navigateur piloté, machines distantes,
-  appareils, API en écriture.
-- **Mémoire** : ce qu'il retient : fiches contexte, index de sessions, corpus.
-- **Calcul** : ce qu'il peut lancer : GPU, exécution parallèle, sous-agents.
-- **Vérification** : ce qu'il peut prouver : tests, sondes, captures d'écran.
+**Méthode de recherche** (regrouper par manque, reformuler en capacité, chercher l'outil existant avec la skill `recherche`, estimer la démultiplication, construire et tester dans la rétro) et axes (perception, action, mémoire, calcul, vérification) : [references/chasse-au-levier.md](references/chasse-au-levier.md).
 
 ### Garde-fou
 
@@ -196,9 +121,9 @@ non câblée dans une skill n'existe pas, l'agent ne la retrouvera pas.
 Et **maximum un levier par rétro**, deux chantiers d'infra la même semaine,
 aucun des deux n'est fini.
 
-## 4. Appliquer les corrections : obligatoire
+## 4. Appliquer les corrections
 
-Une rétro produit **au moins un changement écrit**. Par ordre de préférence -
+Une rétro produit au moins un changement écrit. Par ordre de préférence -
 et le levier du §3bis passe avant tout le reste :
 
 - **Installer et câbler la capacité manquante** identifiée au §3bis, si elle existe.

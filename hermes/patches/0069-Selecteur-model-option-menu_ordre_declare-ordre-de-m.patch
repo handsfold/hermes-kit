@@ -1,0 +1,79 @@
+From 5fb6c97bbffa39fec23dff3a85cd87bd5ac4bc7f Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Selecteur /model : option menu_ordre_declare (ordre de
+ models:, actif ni remonte ni reinjecte)
+
+---
+ hermes_cli/model_switch_providers.py        | 11 +++++++++-
+ tests/hermes_cli/test_menu_ordre_declare.py | 24 +++++++++++++++++++++
+ 2 files changed, 34 insertions(+), 1 deletion(-)
+ create mode 100644 tests/hermes_cli/test_menu_ordre_declare.py
+
+diff --git a/hermes_cli/model_switch_providers.py b/hermes_cli/model_switch_providers.py
+index 20e29bf90e5..7ab369d1b91 100644
+--- a/hermes_cli/model_switch_providers.py
++++ b/hermes_cli/model_switch_providers.py
+@@ -536,8 +536,13 @@ def _absorb_entry_models(grp: dict, entry: dict, active_model: Any) -> None:
+     ``models:`` is metadata rather than an allowlist (see ``_models_config_is_allowlist``), so only
+     list/string shapes pin the row."""
+     from hermes_cli.model_switch import _declared_model_ids, _entry_models_discovered, _models_config_is_allowlist
+-    _extend_unique(grp["models"], [active_model])
+     models_field = entry.get("models")
++    # ``menu_ordre_declare: true`` : le menu suit l'ordre de ``models:`` (recents d'abord), le
++    # modele actif n'est pas remonte en tete ni reinjecte s'il n'est plus declare.
++    if entry.get("menu_ordre_declare") and _declared_model_ids(models_field):
++        grp["menu_ordre_declare"] = True
++    else:
++        _extend_unique(grp["models"], [active_model])
+     if _models_config_is_allowlist(models_field, _entry_models_discovered(entry)):
+         grp["has_explicit_models"] = True
+     _extend_unique(grp["models"], _declared_model_ids(models_field))
+@@ -1046,6 +1051,8 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
+             models_list = discovered
+ 
+         b.add_endpoint_row(ep_name, display_name, api_url, models_list, is_current, native_catalog_empty)
++        if grp.get("menu_ordre_declare"):
++            b.results[-1]["menu_ordre_declare"] = True
+         b.seen_slugs.update(ep_aliases)
+         # Record every raw member name so section 4 can match per-model custom_providers rows
+         # even though the group label was collapsed.
+@@ -1345,6 +1352,8 @@ def _finalize_picker_rows(results: list, user_providers, current_model: str) ->
+         for row in results:
+             if not row.get("is_current") or row.get("native_catalog_empty"):
+                 continue
++            if row.get("menu_ordre_declare"):
++                break  # le modele courant reste dans l'en-tete, pas dans la liste
+             models = row.get("models") or []
+             if current_model not in models:
+                 from hermes_cli.models import _model_requires_account_discovery
+diff --git a/tests/hermes_cli/test_menu_ordre_declare.py b/tests/hermes_cli/test_menu_ordre_declare.py
+new file mode 100644
+index 00000000000..ea8ae8a379e
+--- /dev/null
++++ b/tests/hermes_cli/test_menu_ordre_declare.py
+@@ -0,0 +1,24 @@
++"""menu_ordre_declare : le menu suit models: sans remonter ni reinjecter le modele actif."""
++from hermes_cli.model_switch_providers import _absorb_entry_models, _finalize_picker_rows
++
++
++def _grp():
++    return {"models": [], "has_explicit_models": False}
++
++
++def test_ordre_declare_ne_remonte_pas_le_defaut():
++    g = _grp()
++    _absorb_entry_models(g, {"menu_ordre_declare": True, "models": {"a-6.2": {}, "b-6": {}}}, "b-6")
++    assert g["models"] == ["a-6.2", "b-6"] and g["menu_ordre_declare"]
++
++
++def test_sans_option_le_defaut_reste_en_tete():
++    g = _grp()
++    _absorb_entry_models(g, {"models": {"a-6.2": {}, "b-6": {}}}, "b-6")
++    assert g["models"] == ["b-6", "a-6.2"]
++
++
++def test_ancien_courant_pas_reinjecte():
++    rows = [{"slug": "x", "is_current": True, "menu_ordre_declare": True, "models": ["a-6.2"], "total_models": 1}]
++    out = _finalize_picker_rows(rows, {}, "a-6.1")
++    assert next(r for r in out if r["slug"] == "x")["models"] == ["a-6.2"]

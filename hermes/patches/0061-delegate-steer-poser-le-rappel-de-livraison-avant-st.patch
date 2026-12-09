@@ -1,0 +1,34 @@
+From 8449761beabfa8a0802252c72790da1c8d663d8a Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] delegate steer : poser le rappel de livraison avant steer()
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Un enfant qui draine aussitôt ne trouvait pas encore le rappel : le steer restait
+queued puis passait à tort en missed (doublon possible avec le texte livré).
+---
+ tools/delegate_tool_registry.py | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/tools/delegate_tool_registry.py b/tools/delegate_tool_registry.py
+index 1d75ab4c407..a2ffef90a25 100644
+--- a/tools/delegate_tool_registry.py
++++ b/tools/delegate_tool_registry.py
+@@ -187,13 +187,14 @@ def _queue_steer(
+         agent = record.get("agent")
+         if agent is None:
+             return None
++        # Set before steer(): the child may drain at once; the registry lock then holds the callback until logged.
++        agent._on_steer_delivered = lambda delivered, _a=agent: _mark_steers_delivered(subagent_id, _a, delivered)
+         try:
+             if not agent.steer(text):
+                 return None
+         except Exception as exc:
+             logger.debug("steer_subagent(%s) failed: %s", subagent_id, exc)
+             return None
+-        agent._on_steer_delivered = lambda delivered, _a=agent: _mark_steers_delivered(subagent_id, _a, delivered)
+         steer_id = uuid.uuid4().hex[:8]
+         record.setdefault("steers", []).append(
+             {"steer_id": steer_id, "text": text.strip(), "state": "queued", "queued_at": time.time()}

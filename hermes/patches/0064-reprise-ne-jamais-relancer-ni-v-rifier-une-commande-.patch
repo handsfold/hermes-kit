@@ -1,0 +1,46 @@
+From d04c2564917fe5ade17596d96bdb17be4806ee21 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] =?UTF-8?q?reprise=20:=20ne=20jamais=20relancer=20ni=20v?=
+ =?UTF-8?q?=C3=A9rifier=20une=20commande=20de=20red=C3=A9marrage=20ou=20d'?=
+ =?UTF-8?q?arr=C3=AAt=20;=20docstring=20align=C3=A9e=20sur=20l'annonce=20e?=
+ =?UTF-8?q?n=20une=20ligne=20puis=20la=20poursuite?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ gateway/run.py             | 4 ++--
+ gateway/run_turn_runner.py | 4 ++--
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/gateway/run.py b/gateway/run.py
+index 782e61cc77e..ba4e3525fe3 100644
+--- a/gateway/run.py
++++ b/gateway/run.py
+@@ -1043,8 +1043,8 @@ def build_resume_recovery_note(
+     continue_tail = (
+         "Do NOT re-run tool calls whose results already appear in the history — resume from the first step "
+         "that has no recorded result. If a tool call has no recorded result, its side effect (message sent, "
+-        "file written, external action, restart) may already have happened: verify the current state before "
+-        "repeating it.")
++        "file written, external action) may already have happened: verify the current state before repeating "
++        "it — except restart/shutdown commands, which must never be re-run or verified.")
+     if message:
+         resume_guidance = (
+             "Address the user's NEW message below FIRST and focus on what the user is asking now.")
+diff --git a/gateway/run_turn_runner.py b/gateway/run_turn_runner.py
+index 4d532ed727e..39036dcd831 100644
+--- a/gateway/run_turn_runner.py
++++ b/gateway/run_turn_runner.py
+@@ -1610,8 +1610,8 @@ class TurnRunner:
+             ctx.message = note + "\n\n" + ctx.message
+ 
+     def _resume_note_interactive(self) -> bool:
+-        """Interactive platforms report the restore and ask what next; event platforms (webhook,
+-        API server) continue the work — nobody is present to answer."""
++        """Interactive platforms announce the resume in one line then continue the work; event platforms
++        (webhook, API server) continue it silently — nobody is present to answer."""
+         return bool(getattr(self._runner._delivery_adapter_for(self._ctx.source), "interactive_resume", True))
+ 
+     def _prepare_turn_message(self, agent_history):

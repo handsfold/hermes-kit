@@ -9,8 +9,8 @@ Une zone est un fichier ou dossier ; deux zones se chevauchent si l'une contient
 Le worktree est automatique (branche neuve, isolement git) sauf --sans-worktree.
 La porte vient du champ « Portes » de la fiche du projet : sans porte, le chantier
 n'est pas lance, sauf --sans-porte assume.
---sujet <cle> : meme depot + meme sujet = meme worktree repris. Zone prise par un autre
-sujet : demande mise en file (en_file), `chantier tick` la lance quand c'est libre.
+--sujet <cle> : meme depot + meme sujet = worktree repris si son agent est mort. Zone prise (meme
+sujet compris) : demande mise en file (en_file), `chantier tick` la lance quand c'est libre.
 Plafond : 12 chantiers actifs par depot, 8 au total (CHANTIER_MAX_DEPOT / _TOTAL),
 --force pour depasser sciemment."""
 import sys, os, re, json, unicodedata, fcntl, subprocess, time, argparse, shutil, pwd
@@ -149,13 +149,14 @@ def slug(t):
 
 
 def reutilisable(reg, projet, sujet):
-    """Dernier chantier du meme depot et du meme sujet dont le worktree vaut encore :
-    actif, ou pret / echec_porte sans fusion faite."""
+    """Dernier chantier du meme depot et du meme sujet dont l'agent est mort (interrompu,
+    echec_porte) sans fusion faite. Jamais un worktree actif ou pret : un second agent y
+    ecrirait pendant qu'un autre travaille ou qu'integrer fusionne (perte 194/191, 05/12)."""
     for c in reversed(reg):
         if c.get("projet") != projet or c.get("sujet") != sujet or not c.get("worktree"):
             continue
         if not os.path.isdir(c["worktree"]): continue
-        if actif(c) or (statut(c["agent"]) in ("pret", "echec_porte") and c.get("fusion") != "fusionne"):
+        if statut(c["agent"]) in ("interrompu", "echec_porte") and c.get("fusion") != "fusionne":
             return c
     return None
 
@@ -225,8 +226,9 @@ def retenue(c):
     return s == "pret" and c.get("fusion") != "fusionne" and bool(c.get("worktree")) and os.path.isdir(c["worktree"])
 
 def conflits_sujet(zones, projet, sujet):
-    """Zones tenues par un AUTRE sujet (un meme sujet reprend son worktree)."""
-    return [(c, z, y) for c in lire_reg() if retenue(c) and not (c.get("projet") == projet and c.get("sujet") == sujet)
+    """Zones tenues par un chantier vivant ou pret, meme sujet compris : il attend en file
+    au lieu de partager le worktree (un worktree = un seul agent a la fois)."""
+    return [(c, z, y) for c in lire_reg() if retenue(c)
             for z in zones for y in c["zones"] if chevauche(z, y)]
 
 
@@ -303,6 +305,12 @@ def tick(a):
     print(f"tick : {lances} lance(s)")
 
 
+def etat(c):
+    """Le registre sait la fusion faite ; agents-fond reste a 'pret' : afficher fusionne sans toucher la fiche."""
+    s = c.get("statut") or statut(c["agent"])
+    return "fusionne" if s == "pret" and c.get("fusion") == "fusionne" else s
+
+
 def liste(a):
     r = lire_reg()
     if not r: print("aucun chantier"); return
@@ -312,12 +320,12 @@ def liste(a):
             if c.get("sujet") and (c.get("statut") == "en_file" or retenue(c)):
                 ouverts.setdefault((os.path.basename(c.get("projet", "")), c["sujet"]), []).append(c)
         for (p, s), cs in sorted(ouverts.items()):
-            st = ",".join(c.get("statut") or statut(c["agent"]) for c in cs)
+            st = ",".join(etat(c) for c in cs)
             wt = next((c["worktree"] for c in reversed(cs) if c.get("worktree")), "-")
             print(f"{s}  {p}  {len(cs)} chantier(s) [{st}]  {wt}")
         if not ouverts: print("aucun sujet ouvert")
         return
-    for c in r: print(f"{c.get('statut') or statut(c['agent']):10} {c['agent']}  {c['nom']}  | {', '.join(c['zones'])}")
+    for c in r: print(f"{etat(c):10} {c['agent']}  {c['nom']}  | {', '.join(c.get('zones') or [c.get('worktree', '')])}")
 
 def inbox(a):
     """Vue centrale locale : aucune notification ni action implicite."""

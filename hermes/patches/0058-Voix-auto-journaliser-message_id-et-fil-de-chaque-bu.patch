@@ -1,0 +1,29 @@
+From a35d7012b9a7e93cb6f83faeb7fe119c1b591efe Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] =?UTF-8?q?Voix=20auto=20:=20journaliser=20message=5Fid=20?=
+ =?UTF-8?q?et=20fil=20de=20chaque=20bulle=20livr=C3=A9e?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ gateway/run_voice.py | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/gateway/run_voice.py b/gateway/run_voice.py
+index 81e223c9378..bea7b8226ef 100644
+--- a/gateway/run_voice.py
++++ b/gateway/run_voice.py
+@@ -487,5 +487,9 @@ class GatewayVoiceMixin:
+             # Pas de reply_to : citer le message de USER le fait mentionner sur
+             # CHAQUE bulle vocale. L'audio arrive juste apres son message, la
+             # citation n'ajoute que du bruit.
+-            await send_voice(chat_id=event.source.chat_id, audio_path=path,
+-                             metadata=thread_meta)
++            res = await send_voice(chat_id=event.source.chat_id, audio_path=path,
++                                   metadata=thread_meta)
++            # Trace de livraison : sans elle, une voix arrivee ne laisse aucune ligne (USER, 04/12).
++            logger.info("Auto voice reply delivered=%s message_id=%s chat=%s thread=%s",
++                        getattr(res, "success", None), getattr(res, "message_id", None),
++                        event.source.chat_id, thread_meta.get("thread_id"))

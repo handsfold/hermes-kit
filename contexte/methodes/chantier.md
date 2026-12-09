@@ -152,3 +152,11 @@ Echec : champ `fusion` du registre = `conflit` (rebase, ou `depot_principal_sale
 si le depot principal a des modifications sur les memes fichiers) ou `porte_rouge`,
 avec date et detail, plus un rapport `question` dans la file QG. `--essai` liste
 les candidats sans rien ecrire. Timer : `integrer.timer` (10 min), a activer par USER.
+
+Integration ciblee (2026-12-05, accord de USER pour FOTA) : `integrer --projet <depot>`
+ne traite que les chantiers de ce depot puis lance sa file d'attente (`tick` limite
+au projet). Unite `integrer-fota.timer` (10 min, Persistent) active ;
+`integrer.timer` global reste desactive (il fusionnerait tous les projets).
+Un echec (conflit, porte rouge) garde `fusion_cle` = sha branche:sha base : une
+seule alerte QG, nouvel essai des que la branche ou la base bouge. Pas de push,
+pas de deploiement. Nouveau projet : copier l'unite en changeant `--projet`.

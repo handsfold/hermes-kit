@@ -1,0 +1,479 @@
+From e12770ebf189dcd7efaa96f81d83eb067d0821fd Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] delegate steer : objectif cible, steer_id et suivi
+ queued/delivered/missed
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+La réponse steer renvoie target_goal, steer_id et delivery=queued_not_delivered ;
+l'état passe à delivered à l'injection, ou missed si l'enfant finit avant.
+Cible inconnue ou fermée : erreur qui dit de lancer une nouvelle délégation.
+Schéma d'outil : steer seulement pour le même objectif.
+---
+ agent/agent_runtime_helpers.py              |   8 +
+ agent/turn_iteration_prep.py                |   2 +
+ tests/tools/test_steer_delivery_tracking.py | 168 ++++++++++++++++++++
+ tools/delegate_tool.py                      |   6 +-
+ tools/delegate_tool_child_run.py            |  19 ++-
+ tools/delegate_tool_registry.py             |  87 ++++++++--
+ 6 files changed, 271 insertions(+), 19 deletions(-)
+ create mode 100644 tests/tools/test_steer_delivery_tracking.py
+
+diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
+index 25234f44371..bd862968076 100644
+--- a/agent/agent_runtime_helpers.py
++++ b/agent/agent_runtime_helpers.py
+@@ -3808,12 +3808,20 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
+         _requeue_pending_steer(agent, steer_text)
+         return
+     messages.append(steer_user_row(steer_text))
++    _notify_steer_delivered(agent, steer_text)
+     _ra().logger.info(
+         "Delivered /steer to agent after tool batch (%d chars) as new user message: %s", len(steer_text),
+         steer_text[:120] + ("..." if len(steer_text) > 120 else ""),
+     )
+ 
+ 
++def _notify_steer_delivered(agent, steer_text: str) -> None:
++    """Tell a delegate-registry observer the child just received this steer text (delivery tracking)."""
++    callback = getattr(agent, "_on_steer_delivered", None)
++    if callable(callback):
++        callback(steer_text)
++
++
+ def _shutdown_socket(sock: Any) -> None:
+     """``shutdown(SHUT_RDWR)`` WITHOUT closing the FD. ``close()`` from a non-owner thread is
+     unsafe: the SSL BIO caches the raw FD, the kernel recycles it, and a flushed TLS record lands
+diff --git a/agent/turn_iteration_prep.py b/agent/turn_iteration_prep.py
+index e4a9df850cc..40f4eab7a5d 100644
+--- a/agent/turn_iteration_prep.py
++++ b/agent/turn_iteration_prep.py
+@@ -289,6 +289,8 @@ def _inject_steer_after_newest_tool_result(agent: Any, messages: Any, steer_text
+         if isinstance(_sm, dict) and _sm.get("role") == "tool":
+             from agent.prompt_builder import steer_user_row
+             messages.insert(_si + 1, steer_user_row(steer_text))
++            from agent.agent_runtime_helpers import _notify_steer_delivered
++            _notify_steer_delivered(agent, steer_text)
+             logger.debug("Pre-API-call steer drain: appended user row after tool msg at index %d", _si)
+             return
+     from agent.agent_runtime_helpers import _requeue_pending_steer
+diff --git a/tests/tools/test_steer_delivery_tracking.py b/tests/tools/test_steer_delivery_tracking.py
+new file mode 100644
+index 00000000000..0b2a25637fc
+--- /dev/null
++++ b/tests/tools/test_steer_delivery_tracking.py
+@@ -0,0 +1,168 @@
++"""delegate_task(action='steer') delivery tracking.
++
++Incident: a steer aimed at a child working on ANOTHER subject returned a bare
++``{status: queued}``; the parent took "queued" for "handled" and the messages
++were lost for 22 minutes. Contracts: the success response names the target's
++goal and a ``steer_id``; the id moves queued -> delivered exactly once when the
++child receives the text, or -> missed (text kept) when the child ends first;
++an unknown/closed target tells the parent to launch a new delegation.
++"""
++
++import json
++import threading
++from unittest.mock import MagicMock
++
++from agent.agent_runtime_helpers import apply_pending_steer_to_tool_results
++from agent.interrupt_control import InterruptControlMixin
++from agent.turn_iteration_prep import _inject_steer_after_newest_tool_result
++from tools.delegate_tool_registry import (
++    _close_subagent_steering,
++    _handle_control_action,
++    _register_subagent,
++    _unregister_subagent,
++)
++
++
++class _Child(InterruptControlMixin):
++    """Real steer/drain slot from AIAgent's mixin, without building a full agent."""
++
++    def __init__(self) -> None:
++        self._pending_steer = None
++        self._pending_steer_lock = threading.Lock()
++
++
++def _parent(session_id: str = "parent-sess"):
++    parent = MagicMock()
++    parent.session_id = session_id
++    parent._session_db = None
++    return parent
++
++
++def _register(sid: str, goal: str, child, owner: str = "parent-sess") -> None:
++    _register_subagent({
++        "subagent_id": sid, "parent_id": None, "depth": 1, "goal": goal, "status": "running",
++        "agent": child, "owner_agent_session_id": owner,
++    })
++
++
++def _steers(parent, sid: str) -> list[dict]:
++    listing = json.loads(_handle_control_action("list", None, None, parent))
++    return next(e["steers"] for e in listing["subagents"] if e["subagent_id"] == sid)
++
++
++def _tool_turn() -> list[dict]:
++    return [
++        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function",
++                                                              "function": {"name": "x", "arguments": "{}"}}]},
++        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
++    ]
++
++
++def test_wrong_target_is_identifiable_from_the_steer_response():
++    parent = _parent()
++    _register("sid-pricing", "Audit Amazon pricing", _Child())
++    _register("sid-webhook", "Fix webhook voice delivery", _Child())
++    try:
++        out = json.loads(_handle_control_action("steer", "sid-webhook", "use the EUR price list", parent))
++        assert out["status"] == "queued"  # existing contract kept
++        assert out["subagent_id"] == "sid-webhook"
++        assert out["target_goal"] == "Fix webhook voice delivery"
++        assert out["delivery"] == "queued_not_delivered"
++        assert isinstance(out["steer_id"], str) and out["steer_id"]
++        assert "target_goal" in out["delivery_note"]
++    finally:
++        _unregister_subagent("sid-pricing")
++        _unregister_subagent("sid-webhook")
++
++
++def test_queued_then_delivered_exactly_once():
++    parent = _parent()
++    child = _Child()
++    _register("sid-deliver", "goal", child)
++    try:
++        first = json.loads(_handle_control_action("steer", "sid-deliver", "first correction", parent))["steer_id"]
++        assert _steers(parent, "sid-deliver") == [{"steer_id": first, "state": "queued"}]
++
++        messages = _tool_turn()
++        apply_pending_steer_to_tool_results(child, messages, 1)
++        assert messages[-1]["role"] == "user" and "first correction" in str(messages[-1]["content"])
++        assert _steers(parent, "sid-deliver") == [{"steer_id": first, "state": "delivered"}]
++
++        # A later steer via the pre-API injection path: only that id moves; the first stays delivered once.
++        second = json.loads(_handle_control_action("steer", "sid-deliver", "second correction", parent))["steer_id"]
++        messages = _tool_turn()
++        _inject_steer_after_newest_tool_result(child, messages, child._drain_pending_steer())
++        apply_pending_steer_to_tool_results(child, messages, 1)  # nothing pending: no re-delivery
++        assert _steers(parent, "sid-deliver") == [
++            {"steer_id": first, "state": "delivered"},
++            {"steer_id": second, "state": "delivered"},
++        ]
++        # Nothing left for the close drain: no missed text.
++        assert _close_subagent_steering("sid-deliver", child) is None
++        assert [s["state"] for s in _steers(parent, "sid-deliver")] == ["delivered", "delivered"]
++    finally:
++        _unregister_subagent("sid-deliver")
++
++
++def test_child_finishing_before_delivery_reports_missed_with_steer_id():
++    from tools.delegate_tool import _run_single_child
++
++    parent = _parent()
++    child = _Child()
++    child._subagent_id = "sid-missed"
++    child._delegate_depth = 1
++    child.model = "test-model"
++    child.tool_progress_callback = None
++    box: dict = {}
++
++    def run_conversation(*_a, **_k):
++        # The parent steers mid-run; the child returns without another tool boundary.
++        box["resp"] = json.loads(_handle_control_action("steer", "sid-missed", "keep this exact text", parent))
++        return {"final_response": "done", "completed": True, "interrupted": False, "api_calls": 1, "messages": []}
++
++    child.run_conversation = run_conversation
++    for name in ("close", "get_activity_summary"):
++        setattr(child, name, MagicMock(return_value={}))
++
++    entry = _run_single_child(0, "goal", child=child, parent_agent=parent)
++
++    steer_id = box["resp"]["steer_id"]
++    assert entry["missed_steer"] == "keep this exact text"
++    assert entry["missed_steers"] == [{"steer_id": steer_id, "text": "keep this exact text"}]
++
++
++def test_unknown_or_closed_target_gives_actionable_error():
++    parent = _parent()
++    out = json.loads(_handle_control_action("steer", "sid-does-not-exist", "hello", parent))
++    assert "error" in out
++    assert "new delegation" in out["error"].lower()
++
++    child = _Child()
++    _register("sid-closing", "goal", child)
++    try:
++        _close_subagent_steering("sid-closing", child)
++        out = json.loads(_handle_control_action("steer", "sid-closing", "hello", parent))
++        assert "error" in out and "new delegation" in out["error"].lower()
++        assert "status" not in out
++    finally:
++        _unregister_subagent("sid-closing")
++
++
++def test_wiped_steer_is_not_marked_delivered_by_a_longer_later_text():
++    parent = _parent()
++    child = _Child()
++    _register("sid-prefix", "goal", child)
++    try:
++        lost = json.loads(_handle_control_action("steer", "sid-prefix", "ok", parent))["steer_id"]
++        child._pending_steer = None  # hard stop wipes the slot before delivery
++        kept = json.loads(_handle_control_action("steer", "sid-prefix", "okay go faster", parent))["steer_id"]
++        _inject_steer_after_newest_tool_result(child, _tool_turn(), child._drain_pending_steer())
++        assert _steers(parent, "sid-prefix") == [
++            {"steer_id": lost, "state": "queued"},
++            {"steer_id": kept, "state": "delivered"},
++        ]
++        _close_subagent_steering("sid-prefix", child)
++        from tools.delegate_tool_registry import _missed_steers
++        assert _missed_steers("sid-prefix", child) == [{"steer_id": lost, "text": "ok"}]
++    finally:
++        _unregister_subagent("sid-prefix")
+diff --git a/tools/delegate_tool.py b/tools/delegate_tool.py
+index dc3b7af1446..3ce25e76e7b 100644
+--- a/tools/delegate_tool.py
++++ b/tools/delegate_tool.py
+@@ -749,7 +749,11 @@ DELEGATE_TASK_SCHEMA = {
+                 "Default 'spawn'. Live control of running children: "
+                 "'list' = ids/goals/status/transcripts; 'steer' = queue "
+                 "course-correction text into one child (subagent_id + "
+-                "message) without stopping it; 'stop' = end one child "
++                "message) without stopping it — ONLY for the same goal: a new "
++                "user request on another subject = new spawn, never steer; "
++                "check the child's goal (list) first; 'queued' is not "
++                "'handled' — track delivery (delivered/missed) via list; "
++                "'stop' = end one child "
+                 "early (subagent_id; partial result still returns). "
+                 "Control actions return immediately; goal/tasks are ignored unless spawning.",
+                 enum=["spawn", "list", "steer", "stop"],
+diff --git a/tools/delegate_tool_child_run.py b/tools/delegate_tool_child_run.py
+index d676408333a..48de3bfc4a5 100644
+--- a/tools/delegate_tool_child_run.py
++++ b/tools/delegate_tool_child_run.py
+@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
+ from tools import file_state
+ from tools.delegate_tool_progress import _quiet, _safe_progress
+ from tools.delegate_tool_registry import (
+-    _capture_gateway_steer_authority, _close_subagent_steering, _register_subagent, _unregister_subagent,
++    _capture_gateway_steer_authority, _close_subagent_steering, _missed_steers, _register_subagent, _unregister_subagent,
+ )
+ from tools.delegate_tool_results import (
+     _extract_output_tail, _looks_like_error_output, _stringify_tool_content, _summarize_tool_arguments,
+@@ -39,8 +39,11 @@ def _fabricated_entry(idx: int, status: str, error: str, child: Any, duration: f
+         "duration_seconds": duration, "_child_role": getattr(child, "_delegate_role", None),
+     }
+ 
+-def _append_missed_steer(entry: dict[str, Any], late_steer: Optional[str]) -> None:
+-    """Record steer text that won the race with the child's failure/timeout."""
++def _append_missed_steer(entry: dict[str, Any], late_steer: Optional[str], missed: Optional[list] = None) -> None:
++    """Record steer text that won the race with the child's failure/timeout (``missed``: tracked ``[{steer_id, text}]``)."""
++    if missed:
++        entry["missed_steers"] = missed
++        late_steer = late_steer or "\n".join(m["text"] for m in missed)
+     if late_steer:
+         entry["missed_steer"] = late_steer
+         entry["error"] += (" [steer did not land before the subagent stopped: " f"{late_steer}]")
+@@ -463,6 +466,12 @@ def _merge_late_steer(result: dict[str, Any], subagent_id: Optional[str], child:
+     the registry lock either rejects a concurrent caller or drains every accepted exact text into the result before
+     callbacks/result assembly run."""
+     late = _close_subagent_steering(subagent_id, child) if subagent_id else None
++    missed = _missed_steers(subagent_id, child)
++    if missed:
++        result["missed_steers"] = missed
++        # A hard stop can wipe the pending slot; the tracked log still holds the exact text.
++        if not (result.get("pending_steer") or late):
++            late = "\n".join(m["text"] for m in missed)
+     if late:
+         existing = result.get("pending_steer")
+         result["pending_steer"] = f"{existing}\n{late}" if isinstance(existing, str) and existing else late
+@@ -644,6 +653,8 @@ def _build_result_entry(
+     _missed_steer = result.get("pending_steer")
+     if isinstance(_missed_steer, str) and _missed_steer.strip():
+         entry["missed_steer"] = _missed_steer
++        if result.get("missed_steers"):
++            entry["missed_steers"] = result["missed_steers"]
+         _miss_note = ("[steer did not land — the subagent finished before it could " f"be delivered: {_missed_steer}]")
+         entry["summary"] = f"{summary}\n\n{_miss_note}" if summary else _miss_note
+     return entry
+@@ -779,7 +790,7 @@ class _ChildRun:
+             self.child_progress_cb, "subagent.complete", preview=preview, status=status or entry["status"],
+             duration_seconds=entry["duration_seconds"], summary=summary,
+         )
+-        _append_missed_steer(entry, late_steer)
++        _append_missed_steer(entry, late_steer, _missed_steers(self.subagent_id, self.child))
+         return self.attach_worktree(entry)
+ 
+     def close_steering(self) -> Optional[str]:
+diff --git a/tools/delegate_tool_registry.py b/tools/delegate_tool_registry.py
+index 6146e468603..1d75ab4c407 100644
+--- a/tools/delegate_tool_registry.py
++++ b/tools/delegate_tool_registry.py
+@@ -6,6 +6,7 @@ import logging
+ import json
+ import threading
+ import time
++import uuid
+ from typing import Any, Dict, List, Optional
+ from agent.interrupt_compat import request_hard_interrupt
+ from tools.registry import tool_error
+@@ -79,6 +80,10 @@ def _close_subagent_steering(subagent_id: str, agent: Any) -> Optional[str]:
+         if record is None or record.get("agent") is not agent:
+             return None
+         record["accepting_steer"] = False
++        # Anything still queued now has no delivery boundary left: it is missed (text kept in the log).
++        for steer in record.get("steers", ()):
++            if steer["state"] == "queued":
++                steer["state"] = "missed"
+         drain = getattr(agent, "_drain_pending_steer", None)
+         if not callable(drain):
+             return None
+@@ -89,6 +94,27 @@ def _close_subagent_steering(subagent_id: str, agent: Any) -> Optional[str]:
+             return None
+         return pending if isinstance(pending, str) and pending.strip() else None
+ 
++def _missed_steers(subagent_id: Optional[str], agent: Any) -> list[dict[str, str]]:
++    """``[{steer_id, text}]`` for registry steers closed as missed (call after ``_close_subagent_steering``)."""
++    with _active_subagents_lock:
++        record = _active_subagents.get(subagent_id or "")
++        if record is None or record.get("agent") is not agent:
++            return []
++        return [{"steer_id": s["steer_id"], "text": s["text"]} for s in record.get("steers", ()) if s["state"] == "missed"]
++
++def _mark_steers_delivered(subagent_id: str, agent: Any, delivered_text: str) -> None:
++    """Injection callback: queued steers whose text the child just received become delivered (once)."""
++    with _active_subagents_lock:
++        record = _active_subagents.get(subagent_id)
++        if record is None or record.get("agent") is not agent:
++            return
++        # Steers are newline-joined in the slot: match whole lines so "ok" never matches inside "okay go".
++        framed = f"\n{delivered_text}\n"
++        for steer in record.get("steers", ()):
++            if steer["state"] == "queued" and f"\n{steer['text']}\n" in framed:
++                steer["state"] = "delivered"
++                steer["delivered_at"] = time.time()
++
+ def interrupt_subagent(subagent_id: str) -> bool:
+     """Request that one running subagent stop at its next iteration boundary
+     (cooperative: the flag propagates to in-flight tools and recurses into
+@@ -133,12 +159,23 @@ def steer_subagent(
+     gateway callers must pass exact authority. Acceptance and completion are linearized by the registry lock: if
+     acceptance wins but no delivery boundary remains, the text lands in the entry as ``missed_steer``.
+     """
++    return _queue_steer(
++        subagent_id, text, owner_session_id=owner_session_id, owner_transport=owner_transport,
++        owner_session_record=owner_session_record,
++    ) is not None
++
++def _queue_steer(
++    subagent_id: str, text: str, *, owner_session_id: Optional[str] = None, owner_transport: Any = None,
++    owner_session_record: Any = None,
++) -> Optional[str]:
++    """``steer_subagent`` returning the tracked ``steer_id`` (None when refused). The id's state in the record's
++    ``steers`` log moves queued -> delivered (child received it) or queued -> missed (child finished first)."""
+     if not text or not text.strip():
+-        return False
++        return None
+     with _active_subagents_lock:
+         record = _active_subagents.get(subagent_id)
+         if not record or not record.get("accepting_steer", False):
+-            return False
++            return None
+         if owner_session_id is not None and (
+             record.get("owner_session_id") != owner_session_id
+             or owner_transport is None
+@@ -146,15 +183,22 @@ def steer_subagent(
+             or owner_session_record is None
+             or record.get("owner_session_record") is not owner_session_record
+         ):
+-            return False
++            return None
+         agent = record.get("agent")
+         if agent is None:
+-            return False
++            return None
+         try:
+-            return bool(agent.steer(text))
++            if not agent.steer(text):
++                return None
+         except Exception as exc:
+             logger.debug("steer_subagent(%s) failed: %s", subagent_id, exc)
+-            return False
++            return None
++        agent._on_steer_delivered = lambda delivered, _a=agent: _mark_steers_delivered(subagent_id, _a, delivered)
++        steer_id = uuid.uuid4().hex[:8]
++        record.setdefault("steers", []).append(
++            {"steer_id": steer_id, "text": text.strip(), "state": "queued", "queued_at": time.time()}
++        )
++        return steer_id
+ 
+ def _capture_gateway_steer_authority(owner_session_id: Optional[str]) -> tuple[Any, Any]:
+     """Exact request transport + live session generation, if any — an in-process
+@@ -168,7 +212,7 @@ def _capture_gateway_steer_authority(owner_session_id: Optional[str]) -> tuple[A
+         return None, None
+ 
+ # Registry record fields never exposed to the TUI/RPC snapshot.
+-_PRIVATE_RECORD_KEYS = frozenset({"agent", "owner_session_id", "owner_transport", "owner_session_record", "accepting_steer"})
++_PRIVATE_RECORD_KEYS = frozenset({"agent", "owner_session_id", "owner_transport", "owner_session_record", "accepting_steer", "steers"})
+ 
+ def list_active_subagents() -> list[dict[str, Any]]:
+     """Copy of the running subagent tree ({subagent_id, parent_id, depth, goal, model,
+@@ -250,6 +294,7 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
+             "status": r.get("status"),
+             "running_seconds": round(time.time() - started, 1) if isinstance(started, (int, float)) else None,
+             "accepting_steer": bool(r.get("accepting_steer", False)),
++            "steers": [{"steer_id": x["steer_id"], "state": x["state"]} for x in r.get("steers", ())],
+             "live_transcript": getattr(r.get("agent"), "_live_transcript_path", None),
+         })
+     payload: dict[str, Any] = {"action": "list", "count": len(entries), "subagents": entries}
+@@ -277,7 +322,9 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
+         return tool_error(
+             f"No live subagent '{sid}' in this conversation's spawn tree. It "
+             "may have already finished (its result arrives as a normal "
+-            "completion message). Use action='list' to see live children."
++            "completion message). Nothing was queued: to act on this request, "
++            "launch a NEW delegation (delegate_task with a goal). Use "
++            "action='list' to see live children."
+         )
+     if action == "steer" and not (message or "").strip():
+         return tool_error("action='steer' requires a non-empty 'message' describing the course correction.")
+@@ -285,10 +332,22 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
+     if outcome is None:
+         return tool_error(f"Unknown action '{action}'. Use spawn, list, steer, or stop.")
+     status, note, failure = outcome
+-    ok = interrupt_subagent(sid) if action == "stop" else steer_subagent(sid, message.strip())
+-    if ok:
+-        return json.dumps({"action": action, "subagent_id": sid, "status": status, "note": note}, ensure_ascii=False)
+-    return tool_error(failure.format(sid=sid))
++    if action == "stop":
++        if interrupt_subagent(sid):
++            return json.dumps({"action": action, "subagent_id": sid, "status": status, "note": note}, ensure_ascii=False)
++        return tool_error(failure.format(sid=sid))
++    steer_id = _queue_steer(sid, message.strip())
++    if steer_id is None:
++        return tool_error(failure.format(sid=sid))
++    # queued is not handled: surface the target's goal so a wrong-subject target is visible at once.
++    return json.dumps({
++        "action": action, "subagent_id": sid, "status": status, "note": note,
++        "target_goal": record.get("goal"), "steer_id": steer_id, "delivery": "queued_not_delivered",
++        "delivery_note": (
++            "queued != pris en charge; vérifier target_goal = même sujet. Track steer_id via action='list' "
++            "(queued -> delivered, or missed in the completion entry's missed_steers)."
++        ),
++    }, ensure_ascii=False)
+ 
+ # action -> (success status, success note, failure error template)
+ _CONTROL_OUTCOMES = {
+@@ -304,7 +363,7 @@ _CONTROL_OUTCOMES = {
+         "Steering text queued. The subagent sees it appended to its next tool result — the current tool call is "
+         "never cut. If the child finishes before a delivery boundary remains, the text is reported back as "
+         "missed_steer in its completion entry.", "Subagent '{sid}' is no longer accepting steering (finishing or "
+-        "already finished). Its result arrives as a normal completion "
+-        "message; re-delegate a follow-up task if more work is needed.",
++        "already finished). Nothing was queued; its result arrives as a normal completion "
++        "message. To act on this request, launch a NEW delegation (delegate_task with a goal).",
+     ),
+ }

@@ -1,0 +1,196 @@
+From 9c8f286c60c1a0f5990130421a474018ee606219 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] =?UTF-8?q?webhook=20:=20relayer=20les=20m=C3=A9dias=20ver?=
+ =?UTF-8?q?s=20l'adaptateur=20de=20la=20plateforme=20cible?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Une route deliver=telegram relayait le texte via _deliver_cross_platform mais
+send_image_file et consorts tombaient dans _send_media_fallback_notice, qui
+envoyait « Couldn't deliver the image attachment » au lieu de l'image (05/12,
+topic 635). La résolution de la cible (chat_id ou home channel, thread) est
+extraite dans _target_chat ; les six méthodes média appellent la même méthode
+de l'adaptateur cible sous le scope du profil, sinon le repli de base.
+---
+ gateway/platforms/webhook.py              | 86 ++++++++++++++++++++---
+ tests/gateway/test_webhook_media_cible.py | 61 ++++++++++++++++
+ 2 files changed, 139 insertions(+), 8 deletions(-)
+ create mode 100644 tests/gateway/test_webhook_media_cible.py
+
+diff --git a/gateway/platforms/webhook.py b/gateway/platforms/webhook.py
+index 262334cbb3c..4a783ce5649 100644
+--- a/gateway/platforms/webhook.py
++++ b/gateway/platforms/webhook.py
+@@ -1116,18 +1116,14 @@ class WebhookAdapter(BasePlatformAdapter):
+         profile = delivery.get("profile")
+         if not (adapter := self._find_adapter(target_platform, profile)):
+             return SendResult(success=False, error=f"Platform {platform_name} not connected")
+-        extra = delivery.get("deliver_extra", {})
+-        chat_id = extra.get("chat_id", "")
+         # Whole leg under the routed profile's scope: the home channel comes from THAT profile's config
+         # (``self.gateway_runner.config`` is the default profile's), and the adapter's send reads its
+         # credentials through the profile secret scope.
+         with self._profile_scope(profile):
+-            if not chat_id:
+-                home = self._delivery_config(profile).get_home_channel(target_platform)
+-                if not home:
+-                    return SendResult(success=False, error=f"No chat_id or home channel for {platform_name}")
+-                chat_id = home.chat_id
+-            thread_id = extra.get("message_thread_id") or extra.get("thread_id")  # Telegram forum topics
++            target = self._target_chat(target_platform, platform_name, delivery)
++            if isinstance(target, SendResult):
++                return target
++            chat_id, thread_id = target
+             result = await adapter.send(chat_id, content, metadata={"thread_id": thread_id} if thread_id else None)
+             if result.success:
+                 self._mirror_delivery(platform_name, str(chat_id), content, delivery, thread_id)
+@@ -1135,6 +1131,80 @@ class WebhookAdapter(BasePlatformAdapter):
+                     await self._voice_for_target(target_platform, str(chat_id), thread_id, content)
+             return result
+ 
++    def _target_chat(self, target_platform: Platform, platform_name: str, delivery: dict):
++        """``(chat_id, thread_id)`` cible d'une livraison, ou un ``SendResult`` d'échec. Appeler sous
++        ``_profile_scope`` : le home channel vient de la config du profil routé."""
++        extra = delivery.get("deliver_extra", {})
++        chat_id = extra.get("chat_id", "")
++        if not chat_id:
++            home = self._delivery_config(delivery.get("profile")).get_home_channel(target_platform)
++            if not home:
++                return SendResult(success=False, error=f"No chat_id or home channel for {platform_name}")
++            chat_id = home.chat_id
++        return chat_id, extra.get("message_thread_id") or extra.get("thread_id")  # Telegram forum topics
++
++    async def _relay_media(self, method: str, chat_id: str, media: str, **kwargs) -> Optional[SendResult]:
++        """Relaie un média vers l'adaptateur de la plateforme cible (même méthode, chat cible, fil cible,
++        sans reply_to : l'id de message du webhook n'existe pas côté cible). ``None`` si la livraison
++        n'a pas de cible résolue : l'appelant garde alors le repli de base. Sans ce relais, une route
++        ``deliver=telegram`` envoyait « Couldn't deliver the image attachment » au lieu de l'image (05/12)."""
++        delivery = self._delivery_info.get(chat_id, {})
++        platform_name = delivery.get("deliver", "log")
++        if not (self.gateway_runner and _is_known_platform(platform_name)):
++            return None
++        target_platform = Platform(platform_name)
++        profile = delivery.get("profile")
++        if not (adapter := self._find_adapter(target_platform, profile)):
++            return None
++        with self._profile_scope(profile):
++            target = self._target_chat(target_platform, platform_name, delivery)
++            if isinstance(target, SendResult):
++                return None
++            target_chat, thread_id = target
++            return await getattr(adapter, method)(
++                target_chat, media, metadata={"thread_id": thread_id} if thread_id else None, **kwargs)
++
++    async def send_image_file(self, chat_id: str, image_path: str, caption: Optional[str] = None,
++                              reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None,
++                              **kwargs) -> SendResult:
++        if (r := await self._relay_media("send_image_file", chat_id, image_path, caption=caption, **kwargs)) is not None:
++            return r
++        return await super().send_image_file(chat_id, image_path, caption, reply_to, metadata, **kwargs)
++
++    async def send_image(self, chat_id: str, image_url: str, caption: Optional[str] = None,
++                         reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:
++        if (r := await self._relay_media("send_image", chat_id, image_url, caption=caption)) is not None:
++            return r
++        return await super().send_image(chat_id, image_url, caption, reply_to, metadata)
++
++    async def send_animation(self, chat_id: str, animation_url: str, caption: Optional[str] = None,
++                             reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:
++        if (r := await self._relay_media("send_animation", chat_id, animation_url, caption=caption)) is not None:
++            return r
++        return await super().send_animation(chat_id, animation_url, caption, reply_to, metadata)
++
++    async def send_document(self, chat_id: str, file_path: str, caption: Optional[str] = None,
++                            file_name: Optional[str] = None, reply_to: Optional[str] = None,
++                            metadata: Optional[dict[str, Any]] = None, **kwargs) -> SendResult:
++        if (r := await self._relay_media("send_document", chat_id, file_path, caption=caption,
++                                         file_name=file_name, **kwargs)) is not None:
++            return r
++        return await super().send_document(chat_id, file_path, caption, file_name, reply_to, metadata, **kwargs)
++
++    async def send_video(self, chat_id: str, video_path: str, caption: Optional[str] = None,
++                         reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None,
++                         **kwargs) -> SendResult:
++        if (r := await self._relay_media("send_video", chat_id, video_path, caption=caption, **kwargs)) is not None:
++            return r
++        return await super().send_video(chat_id, video_path, caption, reply_to, metadata, **kwargs)
++
++    async def send_voice(self, chat_id: str, audio_path: str, caption: Optional[str] = None,
++                         reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None,
++                         **kwargs) -> SendResult:
++        if (r := await self._relay_media("send_voice", chat_id, audio_path, caption=caption, **kwargs)) is not None:
++            return r
++        return await super().send_voice(chat_id, audio_path, caption, reply_to, metadata, **kwargs)
++
+     async def _voice_for_target(self, platform, chat_id: str, thread_id, content: str) -> None:
+         """Voix auto du salon CIBLE : la source du tour est ``webhook`` (aucun mode voix), d'où des
+         rapports d'agents de fond livrés dans le topic 635 sans voix (USER, 04/12). Après le texte : une
+diff --git a/tests/gateway/test_webhook_media_cible.py b/tests/gateway/test_webhook_media_cible.py
+new file mode 100644
+index 00000000000..55b81dec80b
+--- /dev/null
++++ b/tests/gateway/test_webhook_media_cible.py
+@@ -0,0 +1,61 @@
++"""Médias d'une route webhook ``deliver=<plateforme>`` relayés vers l'adaptateur cible.
++
++Bug réel du 05/12 (topic 635) : le texte passait par ``_deliver_cross_platform`` mais
++``send_image_file`` tombait dans ``_send_media_fallback_notice`` du webhook, qui envoyait
++« Couldn't deliver the image attachment » au lieu du JPEG.
++"""
++from unittest.mock import AsyncMock, MagicMock
++
++import pytest
++
++from gateway.config import Platform, PlatformConfig
++from gateway.platforms.base import SendResult
++from gateway.platforms.webhook import WebhookAdapter
++
++TG_CHAT = "-1001"
++
++
++def _adapter(deliver="telegram", target_result=None):
++    adapter = WebhookAdapter(PlatformConfig(enabled=True, extra={"host": "0.0.0.0", "port": 0, "routes": {}}))
++    target = MagicMock()
++    target.send_image_file = AsyncMock(return_value=target_result or SendResult(success=True, message_id="m1"))
++    runner = MagicMock()
++    runner._authorization_adapter = lambda platform, profile=None: target if platform == Platform.TELEGRAM else None
++    runner.config.get_home_channel.return_value = None
++    adapter.gateway_runner = runner
++    adapter._delivery_info["webhook:r:1"] = {
++        "deliver": deliver,
++        "deliver_extra": {"chat_id": TG_CHAT, "message_thread_id": "635"},
++    }
++    adapter.send = AsyncMock(return_value=SendResult(success=True))  # tout texte émis par le webhook
++    return adapter, target
++
++
++@pytest.mark.asyncio
++async def test_send_image_file_relaie_vers_cible(tmp_path):
++    img = tmp_path / "photo.jpg"
++    img.write_bytes(b"\xff\xd8\xff\xe0fake")
++    adapter, target = _adapter()
++    result = await adapter.send_image_file("webhook:r:1", str(img), caption="légende", reply_to="42")
++    target.send_image_file.assert_awaited_once_with(
++        TG_CHAT, str(img), caption="légende", metadata={"thread_id": "635"})
++    assert result.success and result.message_id == "m1"
++    for call in adapter.send.await_args_list:
++        assert "Couldn't deliver" not in str(call)
++
++
++@pytest.mark.asyncio
++async def test_echec_cible_renvoye_tel_quel(tmp_path):
++    adapter, target = _adapter(target_result=SendResult(success=False, error="boom"))
++    result = await adapter.send_image_file("webhook:r:1", str(tmp_path / "x.jpg"))
++    assert not result.success and result.error == "boom"
++    target.send_image_file.assert_awaited_once()
++    adapter.send.assert_not_awaited()
++
++
++@pytest.mark.asyncio
++async def test_deliver_log_garde_le_fallback_base(tmp_path):
++    adapter, target = _adapter(deliver="log")
++    await adapter.send_image_file("webhook:r:1", str(tmp_path / "x.jpg"))
++    target.send_image_file.assert_not_awaited()
++    assert "Couldn't deliver" in str(adapter.send.await_args)

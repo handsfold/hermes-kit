@@ -3,17 +3,19 @@
 # hermes-verif.sh compare, hermes-maj-sure.sh reapplique apres chaque migration.
 # Copie ce fichier en ~/.hermes/maj/reglages-proteges.yaml, puis ajoute TES reglages
 # (modele, personnalite...). L'installateur le fait une fois, sans jamais l'ecraser ensuite.
-agent.max_turns: 90
-agent.restart_drain_timeout: 60
+agent.max_turns: 500
+agent.restart_drain_timeout: 20
 agent.gateway_notify_interval: 300
 agent.gateway_timeout: 1800
 compression:
-  enabled: true
+  cold_after_seconds: 3600
+  cold_threshold: 0.125
   context_timeout_seconds: 420
   context_total_ceiling_seconds: 1800
-  threshold: 0.2
-  target_ratio: 0.2
+  enabled: true
   protect_last_n: 10
+  target_ratio: 0.2
+  threshold: 0.45
 plugins:
   enabled:
   - telegram-menus

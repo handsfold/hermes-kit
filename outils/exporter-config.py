@@ -255,7 +255,12 @@ def elaguer(lignes, ancre):
             i += 1
             continue
         j = i + 1
-        while j < len(lignes) and (not lignes[j].strip() or indent(lignes[j]) > indent(ancre)):
+        # YAML compact : les "- " d'une liste peuvent etre au niveau de l'ancre
+        while j < len(lignes) and (
+            not lignes[j].strip()
+            or indent(lignes[j]) > indent(ancre)
+            or (indent(lignes[j]) == indent(ancre) and lignes[j].lstrip().startswith("- "))
+        ):
             j += 1
         corps = lignes[i + 1 : j]
         if not corps:
@@ -352,8 +357,10 @@ def neutraliser_modeles(lignes):
             sortie[i] = None
             for k in voisins:
                 sortie[k] = None
-        elif haut == "auxiliary":
-            sortie[i] = f"{m.group(1)}provider: auto"
+        elif haut in ("auxiliary", "delegation"):
+            # delegation : vide = herite du parent ; auxiliary : auto
+            vide = "''" if haut == "delegation" else "auto"
+            sortie[i] = f"{m.group(1)}provider: {vide}"
             for k in voisins:
                 sortie[k] = f"{m.group(1)}model: ''"
     return [x for x in sortie if x is not None]

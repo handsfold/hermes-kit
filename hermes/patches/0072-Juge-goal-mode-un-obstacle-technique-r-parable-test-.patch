@@ -1,0 +1,32 @@
+From e523d323df84a53348fd4c929a35106308eac115 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] =?UTF-8?q?Juge=20goal-mode=20:=20un=20obstacle=20techniqu?=
+ =?UTF-8?q?e=20r=C3=A9parable=20(test=20rouge,=20build,=20conflit)=20est?=
+ =?UTF-8?q?=20CONTINUE,=20pas=20BLOCKED?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Le 2026-12-08, une carte Kanban s'est arrêtée parce que l'agent demandait une décision sur un test rouge qu'il pouvait corriger seul.
+---
+ hermes_cli/goals.py | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/hermes_cli/goals.py b/hermes_cli/goals.py
+index c00618e36bf..4bc9fbd3375 100644
+--- a/hermes_cli/goals.py
++++ b/hermes_cli/goals.py
+@@ -127,6 +127,12 @@ JUDGE_SYSTEM_PROMPT = (
+     "fabricate a deliverable that cannot exist, OR\n"
+     "- The response explains progress is blocked and the next step needs "
+     "user input to proceed.\n"
++    "A technical obstacle the agent can fix itself (a failing test, build or "
++    "lint error, a conflict with another agent's change, a choice inside the "
++    "goal's scope) is CONTINUE, not BLOCKED, even when the agent asks for a "
++    "decision: tell it to fix the obstacle. Reserve user-input BLOCKED for "
++    "gestures only the user can make (money, credentials, account security, "
++    "external messages, scope change).\n"
+     "Return BLOCKED with the reason describing what is blocking. BLOCKED is "
+     "a refusal, not a completion — never return BLOCKED for a goal that "
+     "was achieved.\n"

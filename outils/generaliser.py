@@ -50,7 +50,8 @@ def texte(racine: Path) -> None:
         if not dossier.is_dir():
             continue
         for f in dossier.rglob("*"):
-            if not f.is_file() or f.suffix not in SUFFIXES:
+            # scripts sans extension (pixel-garde, integrer...) traites aussi
+            if not f.is_file() or (f.suffix and f.suffix not in SUFFIXES):
                 continue
             try:
                 s = f.read_text()

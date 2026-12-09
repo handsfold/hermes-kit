@@ -142,7 +142,16 @@ if [ -n "$CIBLE_ID" ]; then
   TXT="$("$FILE" voix "$CIBLE_ID")"
   [ -n "$TXT" ] || TXT="$("$FILE" texte "$CIBLE_ID")"
   N=1
-  SUJETS="$("$FILE" menu 2>/dev/null | awk -F'\t' -v i="$CIBLE_ID" '$1==i{print $2}')"
+  SUJETS="$("$FILE" sujet "$CIBLE_ID" 2>/dev/null || true)"
+  # Origine non prouvee : le rapport reste en file, ni poste ni lu, en attente
+  # de rattachement. Jamais « origine inconnue » envoye a USER (USER, 04/12/2026).
+  if [ -z "$SUJETS" ]; then
+    # Statut a_rattacher : hors de la lecture auto (sinon ce plus ancien bloque la file).
+    sqlite3 "$QG_DB" "update attente set statut='a_rattacher', statut_maj=cast(strftime('%s','now') as real) where id=$CIBLE_ID and statut='nouveau'" 2>/dev/null || true
+    "$LECTURE" poser LIBRE >/dev/null 2>&1 || true
+    echo "rapport $CIBLE_ID : origine non prouvee, garde en file (a_rattacher)" >&2
+    exit 0
+  fi
 else
   # Sans id : toute la file en une synthese. Ne reste que pour un appel manuel.
   TXT="$("$FILE" digest)"
@@ -333,7 +342,7 @@ fi
     if [ "$N" -gt 1 ]; then
       printf 'Rapports groupes (%s)%s' "$N" "${SUJETS:+ : $SUJETS}"
     else
-      printf 'Rapport%s' "${SUJETS:+ $SUJETS}"
+      printf 'Rapport · %s' "$SUJETS"
     fi )
 $TXT" | dire sendMessage || TEXTE_OK=0; }
 if [ "$DEJA_POSTE" = 0 ] && [ "$TEXTE_OK" = 1 ]; then

@@ -21,6 +21,7 @@ import time
 import urllib.parse
 import urllib.request
 from qg_adresse import adresse
+import qg_longueur
 
 DB = os.path.expanduser("~/.hermes/qg.db")
 ENV = os.path.expanduser("~/.hermes/.env")
@@ -143,6 +144,9 @@ def main():
     la voix : quand elle lit un rapport deja poste, rapport.sh saute le texte.
     Si la bulle l'a lu avant nous, statut passe a « lu » et rien ne part ici.
     """
+    if qg_longueur.rapports_coupes():
+        print("CR: rapports coupes (/rapports), rien porte", flush=True)
+        return 0
     c = cx()
     lignes = c.execute(
         "SELECT id, cible FROM attente"
@@ -156,8 +160,20 @@ def main():
         return 0
     portes = 0
     sans_texte = 0
+    a_rattacher = 0
     echec_envoi = False
     for r in lignes:
+        # Toujours « Rapport · <topic> » : nom resolu par qg-attente (cible, session
+        # parente, session enfant, rapport jumeau). Sans preuve, le rapport reste en
+        # file, non notifie, en attente de rattachement : jamais « origine inconnue ».
+        nom = qg("sujet", str(r["id"])) or sujet_de(r["cible"])
+        if not nom:
+            # statut a_rattacher : garde en base, hors lecture auto et sans resume LLM inutile.
+            c.execute("UPDATE attente SET statut = 'a_rattacher', statut_maj = ? WHERE id = ?"
+                      " AND statut = 'nouveau'", (time.time(), r["id"]))
+            c.commit()
+            a_rattacher += 1
+            continue
         texte = qg("voix", str(r["id"])) or qg("texte", str(r["id"]))
         if not texte:
             sans_texte += 1
@@ -167,8 +183,7 @@ def main():
                          (r["id"],)).fetchone()
         if not deja or deja["statut"] != "nouveau" or deja["notifie"]:
             continue
-        nom = sujet_de(r["cible"])
-        if not envoyer("Rapport{}\n{}".format(" " + nom if nom else "", texte)[:4000],
+        if not envoyer(qg_longueur.couper("Rapport · {}\n{}".format(nom, texte), r["id"]),
                        thread_de(r["cible"])):
             echec_envoi = True
             break
@@ -191,6 +206,7 @@ def main():
     if (echec_envoi or sans_texte) and not portes:
         print("CR: etat warn", flush=True)
     print("CR: donnee portes={}".format(portes), flush=True)
+    print("CR: donnee a_rattacher={}".format(a_rattacher), flush=True)
     print("CR: donnee en_attente={}".format(len(lignes)), flush=True)
     return 0
 

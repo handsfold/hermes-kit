@@ -46,3 +46,6 @@ logs/
 
 # Worktrees de travail du proxy : locaux, jamais versionnés
 proxy-worktrees/
+
+# Rangement 2026-12-10
+*.avant-*

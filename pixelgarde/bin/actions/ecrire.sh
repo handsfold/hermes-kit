@@ -218,6 +218,7 @@ MUET=""
 grep -q '^muet: oui' "$FICHE" && MUET=1
 
 case "$MODE" in
+  ouverture) DIT="Écris un premier message à partir du profil affiché${Q:+ (consigne : $Q)}" ;;
   repondre) DIT="Écris ma réponse au message affiché${Q:+ : $Q}" ;;
   seduire)  DIT="Écris le message qui la fait basculer${Q:+ (consigne : $Q)}" ;;
   resumer)  DIT="Résume l'écran${Q:+ (consigne : $Q)}" ;;

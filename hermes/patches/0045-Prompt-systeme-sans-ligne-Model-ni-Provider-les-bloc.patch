@@ -1,0 +1,205 @@
+From ccf778089a9fea5e5a2c3a79d5bbaf72df7ef4e9 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Prompt systeme : sans ligne Model ni Provider, les blocs
+ propres a un modele detectent un prompt perime ; liste de skills masquee
+ seulement sur Telegram et api_server
+
+Un tour de repli garde les consignes du modele principal. Un prompt d'avant la v5 est reconstruit. Retire aussi billing_url, assigne mais jamais lu (lint F841).
+---
+ agent/conversation_loop.py                    | 11 ++++--
+ agent/prompt_builder.py                       |  7 ++--
+ agent/system_prompt.py                        | 35 ++++++++++++++++---
+ tests/agent/test_guidance_model_drift.py      | 31 ++++++++++++++++
+ .../agent/test_skills_index_hidden_router.py  | 29 +++++++++++++++
+ 5 files changed, 104 insertions(+), 9 deletions(-)
+ create mode 100644 tests/agent/test_guidance_model_drift.py
+ create mode 100644 tests/agent/test_skills_index_hidden_router.py
+
+diff --git a/agent/conversation_loop.py b/agent/conversation_loop.py
+index dcadc8249ad..1b05c994825 100644
+--- a/agent/conversation_loop.py
++++ b/agent/conversation_loop.py
+@@ -570,9 +570,8 @@ def _billing_or_entitlement_message(
+         from agent.billing_links import build_billing_block
+         _link = build_billing_block(provider=provider, base_url=base_url, model=model)
+         provider_label = _link.provider_label or provider_label
+-        billing_url = _link.billing_url
+     except Exception:
+-        billing_url = None
++        pass
+     return f"Crédit épuisé chez {provider_label}. Je passe sur la clé de secours : renvoie ton message."
+ 
+ 
+@@ -884,11 +883,19 @@ def _stored_prompt_matches_runtime(agent, prompt: str) -> bool:
+     # The builder omits an empty trailer line, so stored-but-now-empty is a route change too;
+     # the rebuilt prompt then carries no line and matches from the next turn on.  Stored-empty
+     # (pre-trailer prompts) keeps reusing.
++    # Retouche USER : un prompt d'avant la v5 (marqueur "Hermes runtime") est fige, on le reconstruit.
++    if prompt.endswith("<!-- End Hermes runtime environment -->"):
++        return False
+     for label, attr in (("Model", "model"), ("Provider", "provider")):
+         stored = identity_line_value(prompt, label)
+         current = str(getattr(agent, attr, "") or "").strip()
+         if stored and stored != current:
+             return False
++    # Retouche USER : la fin du prompt n'a plus de ligne Model ; un bloc propre a un autre modele
++    # (consignes Google, Tool-use) suffit a dire que le prompt a ete construit pour lui.
++    from agent.system_prompt import model_guidance_expected
++    if any((heading in prompt) != want for heading, want in model_guidance_expected(agent).items()):
++        return False
+     # A prompt stamped for another session (a /branch child copies its parent's bytes) must not
+     # tell the model a foreign Session ID.  Checked only when the trailer is on: with it off, a
+     # "Session ID:" line in project text would read as a mismatch and rebuild every turn.
+diff --git a/agent/prompt_builder.py b/agent/prompt_builder.py
+index 3b7b72f875d..3ae4a7feff2 100644
+--- a/agent/prompt_builder.py
++++ b/agent/prompt_builder.py
+@@ -1458,8 +1458,11 @@ def _render_skills_index(
+             + "\n<available_skills>\n" + "\n".join(index_lines) + "\n</available_skills>"
+             + hidden_note
+         )
+-    if _skills_cfg_get("index_hidden"):  # Retouche : le routeur de skills choisit, la liste est inutile
+-        return ("## Skills\nA skill router adds the right skill to each message. To load another skill, call skill_view(name).")
++    # Retouche : le routeur de skills choisit, la liste est inutile. Seulement sur les plateformes
++    # de l'aiguilleur (plugins/aiguilleur "plateformes") : ailleurs (cron, webhook) rien ne choisit.
++    if _skills_cfg_get("index_hidden") and _current_session_platform_hint() in ("telegram", "api_server"):
++        return ("## Skills\nA skill router adds the right skill to each message. To load another skill, call skill_view(name), "
++                "or Read ~/.hermes/skills/<category>/<name>/SKILL.md when skill_view is absent.")
+     return (
+         "## Skills\n"
+         "Before replying, scan the skills below. If a skill matches or is even partially relevant to your "
+diff --git a/agent/system_prompt.py b/agent/system_prompt.py
+index 3c2cc552b37..9151163302f 100644
+--- a/agent/system_prompt.py
++++ b/agent/system_prompt.py
+@@ -508,8 +508,8 @@ def _timestamp_line(agent: Any) -> str:
+                            "— trust this over the start date for what day it is now; query tools for exact time.")
+     if getattr(agent, "_bot_chat_timeless_prompt", False):
+         timestamp_line = f"Timezone: {', '.join(_bits)}" if _bits else ""
+-    trailer = (("Session ID", agent.session_id if agent.pass_session_id else None), ("Model", agent.model),
+-               ("Provider", agent.provider), ("Platform", agent.platform))
++    # Retouche USER : ni Model ni Provider, ils perimaient a chaque bascule de route.
++    trailer = (("Session ID", agent.session_id if agent.pass_session_id else None), ("Platform", agent.platform))
+     return timestamp_line + "".join(f"\n{label}: {value}" for label, value in trailer if value)
+ 
+ 
+@@ -550,6 +550,30 @@ def _identity_parts(agent: Any, ctx_len: Optional[int]) -> tuple[list[str], bool
+     return ([_soul_content], True) if _soul_content else ([DEFAULT_AGENT_IDENTITY], False)
+ 
+ 
++def _guidance_model(agent: Any) -> Optional[str]:
++    """Model that gates the model-specific blocks: the primary during a fallback turn (Retouche USER),
++    so a stored prompt neither carries the fallback's directives nor rebuilds on every fallback turn."""
++    if getattr(agent, "_fallback_activated", False):
++        primary = (getattr(agent, "_primary_runtime", None) or {}).get("model")
++        if primary:
++            return primary
++    return agent.model
++
++
++# Heading of each model-gated block -> is it expected for this agent?  Read by the stored-prompt
++# check: with no Model line in the trailer, these blocks are what betrays a prompt built for another model.
++def model_guidance_expected(agent: Any) -> dict[str, bool]:
++    model = _guidance_model(agent)
++    tools = bool(getattr(agent, "valid_tool_names", None))
++    enforce = tools and _model_gate(getattr(agent, "_tool_use_enforcement", "auto"), model, TOOL_USE_ENFORCEMENT_MODELS)
++    return {
++        "# Tool-use enforcement\n": enforce,
++        "# Google model operational directives\n": enforce and any(g in (model or "").lower() for g in ("gemini", "gemma")),
++        "# Execution discipline\n": tools and _model_gate(getattr(agent, "_execution_guidance", "auto"), model,
++                                                          EXECUTION_GUIDANCE_MODELS),
++    }
++
++
+ def _guidance_parts(agent: Any) -> list[str]:
+     """Universal + tool-aware + model-gated guidance blocks, each gated by its config.yaml key."""
+     parts: list[str] = []
+@@ -569,11 +593,12 @@ def _guidance_parts(agent: Any) -> list[str]:
+     # matches the hardcoded model lists; true/false force; a list gives custom
+     # model-name substrings.  Execution guidance is an independent gate so
+     # DeepSeek/Kimi/Qwen-class models get it even with enforcement off.
+-    if _model_gate(agent._tool_use_enforcement, agent.model, TOOL_USE_ENFORCEMENT_MODELS):
++    expected = model_guidance_expected(agent)
++    if expected["# Tool-use enforcement\n"]:
+         parts.append(TOOL_USE_ENFORCEMENT_GUIDANCE)
+-        if any(g in (agent.model or "").lower() for g in ("gemini", "gemma")):
++        if expected["# Google model operational directives\n"]:
+             parts.append(GOOGLE_MODEL_OPERATIONAL_GUIDANCE)
+-    if _model_gate(getattr(agent, "_execution_guidance", "auto"), agent.model, EXECUTION_GUIDANCE_MODELS):
++    if expected["# Execution discipline\n"]:
+         from agent.prompt_builder import execution_guidance_text
+         parts.append(execution_guidance_text(agent.valid_tool_names))
+     # delegate_task background delivery is intentionally between turns. Put this after the generic persistence
+diff --git a/tests/agent/test_guidance_model_drift.py b/tests/agent/test_guidance_model_drift.py
+new file mode 100644
+index 00000000000..6254f58a6ef
+--- /dev/null
++++ b/tests/agent/test_guidance_model_drift.py
+@@ -0,0 +1,31 @@
++"""Retouche USER : sans ligne Model, les blocs propres a un modele trahissent un prompt perime."""
++import types
++
++from agent.conversation_loop import _stored_prompt_matches_runtime
++from agent.prompt_builder import GOOGLE_MODEL_OPERATIONAL_GUIDANCE, TOOL_USE_ENFORCEMENT_GUIDANCE
++from agent.system_prompt import _guidance_model
++
++
++def _agent(model, primary=None):
++    return types.SimpleNamespace(model=model, provider="p", session_id="s", pass_session_id=False,
++                                 valid_tool_names={"terminal"}, _tool_use_enforcement="auto",
++                                 _fallback_activated=primary is not None,
++                                 _primary_runtime={"model": primary} if primary else None)
++
++
++GEMINI = "Identity\n\n" + TOOL_USE_ENFORCEMENT_GUIDANCE + "\n\n" + GOOGLE_MODEL_OPERATIONAL_GUIDANCE + "\n\nPlatform: telegram"
++CLAUDE = "Identity\n\nPlatform: telegram"
++
++
++def test_gemini_blocks_are_stale_for_claude():
++    assert not _stored_prompt_matches_runtime(_agent("claude-opus-5-5@ami"), GEMINI)
++
++
++def test_clean_prompt_is_kept_for_claude():
++    assert _stored_prompt_matches_runtime(_agent("claude-opus-5-5@ami"), CLAUDE)
++
++
++def test_fallback_turn_keeps_the_primary_prompt():
++    agent = _agent("gpt-6-luna", primary="claude-opus-5-5@ami")
++    assert _guidance_model(agent) == "claude-opus-5-5@ami"
++    assert _stored_prompt_matches_runtime(agent, CLAUDE)
+diff --git a/tests/agent/test_skills_index_hidden_router.py b/tests/agent/test_skills_index_hidden_router.py
+new file mode 100644
+index 00000000000..298f3b9a85c
+--- /dev/null
++++ b/tests/agent/test_skills_index_hidden_router.py
+@@ -0,0 +1,29 @@
++"""Retouche USER : la liste de skills n'est masquee que la ou l'aiguilleur choisit la skill."""
++import pytest
++
++from agent import prompt_builder as pb
++
++INDEX = {"outils": [("veille-mail", "Lire la boite mail")]}
++
++
++@pytest.fixture(autouse=True)
++def _cfg(monkeypatch):
++    monkeypatch.setattr(pb, "_skills_cfg_get", lambda k: k in ("index_hidden", "index_names_only"))
++    monkeypatch.delenv("HERMES_PLATFORM", raising=False)
++    monkeypatch.delenv("HERMES_SESSION_PLATFORM", raising=False)
++
++
++@pytest.mark.parametrize("platform", ["telegram", "api_server"])
++def test_router_platform_hides_the_list(monkeypatch, platform):
++    monkeypatch.setenv("HERMES_PLATFORM", platform)
++    out = pb._render_skills_index(INDEX, {}, None, None)
++    assert "veille-mail" not in out and "skill router" in out
++    assert "SKILL.md" in out  # sans outil Skill (proxy Claude), Read reste la voie
++
++
++@pytest.mark.parametrize("platform", ["cron", "webhook", ""])
++def test_platform_without_router_keeps_the_names(monkeypatch, platform):
++    if platform:
++        monkeypatch.setenv("HERMES_PLATFORM", platform)
++    out = pb._render_skills_index(INDEX, {}, None, None)
++    assert "veille-mail" in out

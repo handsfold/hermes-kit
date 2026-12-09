@@ -1,0 +1,66 @@
+From e9b6c4d446e91c206d571b482c3d74daa740c5f2 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] =?UTF-8?q?reprise=20:=20en=20interactif,=20le=20tour=20co?=
+ =?UTF-8?q?up=C3=A9=20par=20un=20red=C3=A9marrage=20poursuit=20la=20t?=
+ =?UTF-8?q?=C3=A2che=20au=20lieu=20de=20demander=20quoi=20faire?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ gateway/run.py | 21 ++++++++++++---------
+ 1 file changed, 12 insertions(+), 9 deletions(-)
+
+diff --git a/gateway/run.py b/gateway/run.py
+index 983b2d4e3e0..782e61cc77e 100644
+--- a/gateway/run.py
++++ b/gateway/run.py
+@@ -1030,7 +1030,8 @@ def build_resume_recovery_note(
+     reason: Optional[str], message: str = "", *, interactive: bool = True) -> str:
+     """Build the resume-pending recovery system note for an interrupted turn (empty ``message`` = auto-resume).
+ 
+-    Interactive platforms report the restore and ask what next; non-interactive ones finish the work.
++    Interactive platforms announce the resume in one line then finish the work; non-interactive ones finish it
++    silently.
+ 
+     On non-interactive event platforms (webhook, API server — adapters with ``interactive_resume = False``)
+     nobody can answer; the resumed turn must instead complete the interrupted work, or the task is silently
+@@ -1039,6 +1040,11 @@ def build_resume_recovery_note(
+     reason_phrase = (
+         "a gateway restart" if reason == "restart_timeout"
+         else "a gateway shutdown" if reason == "shutdown_timeout" else "a gateway interruption")
++    continue_tail = (
++        "Do NOT re-run tool calls whose results already appear in the history — resume from the first step "
++        "that has no recorded result. If a tool call has no recorded result, its side effect (message sent, "
++        "file written, external action, restart) may already have happened: verify the current state before "
++        "repeating it.")
+     if message:
+         resume_guidance = (
+             "Address the user's NEW message below FIRST and focus on what the user is asking now.")
+@@ -1047,20 +1053,17 @@ def build_resume_recovery_note(
+         )
+     elif interactive:
+         resume_guidance = (
+-            "Report to the user that the session was restored "
+-            "successfully and ask what they would like to do next.")
+-        tail_guidance = (
+-            "Do NOT re-execute old tool calls — skip any unfinished work from the conversation history."
+-        )
++            "Tell the user in ONE short line that the turn was cut by the restart and you are resuming, "
++            "then CONTINUE the interrupted task to completion and deliver its final result here. "
++            "Do not ask what to do next.")
++        tail_guidance = continue_tail
+     else:
+         resume_guidance = (
+             "No user is present on this non-interactive platform, "
+             "so do NOT emit a 'session restored' acknowledgement "
+             "or ask questions. Review the conversation history and "
+             "CONTINUE the interrupted task to completion.")
+-        tail_guidance = (
+-            "Do NOT re-run tool calls whose results already "
+-            "appear in the history — resume from the first step that has no recorded result.")
++        tail_guidance = continue_tail
+     return (
+         f"[System note: The previous turn was interrupted by "
+         f"{reason_phrase}; the gateway is now back online. "

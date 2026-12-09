@@ -34,6 +34,7 @@ if _modeles_spec is None or _modeles_spec.loader is None:
     raise ImportError("modeles_central.py introuvable")
 _modeles_central = importlib.util.module_from_spec(_modeles_spec)
 _modeles_spec.loader.exec_module(_modeles_central)
+sys.modules["modeles_central"] = _modeles_central  # qg.py l'importe par nom : sans ca, route None et aucun resume (27/11)
 codex_prompt = _modeles_central.codex_prompt
 modele_central = _modeles_central.modele
 
@@ -59,7 +60,7 @@ CREATE TABLE IF NOT EXISTS attente (
     cible      TEXT,           -- plateforme:chat:thread, si connue
     titre      TEXT NOT NULL,  -- une ligne, celle qui s'affiche sur la pastille
     resume     TEXT,           -- le texte complet, lu a la demande
-    statut     TEXT NOT NULL DEFAULT 'nouveau',  -- nouveau | lu | rejete
+    statut     TEXT NOT NULL DEFAULT 'nouveau',  -- nouveau | lu | rejete | a_rattacher (origine non prouvee)
     statut_maj REAL
 );
 CREATE INDEX IF NOT EXISTS idx_attente_statut ON attente(statut, cree DESC);
@@ -285,11 +286,149 @@ def nom_topic(cible):
     return d.get("{}:{}".format(p[1], p[2])) or d.get(p[2]) or ""
 
 
+STATE_DB = os.environ.get("QG_STATE_DB", os.path.expanduser("~/.hermes/state.db"))
+
+
+def _nom_du_fil(c, chat, thread):
+    """Nom d'un fil telegram : qg-noms.json, puis table noms, puis topics.nom_infere."""
+    n = nom_topic("telegram:{}:{}".format(chat or "", thread))
+    for req, args in (
+        ("select nom from noms where thread_id = ?", (str(thread),)),
+        ("select nom_infere from topics where thread_id = ? and nom_infere != ''"
+         " order by (chat_id = ?) desc, derniere_activite desc", (str(thread), str(chat or ""))),
+    ):
+        if n:
+            break
+        try:
+            r = c.execute(req, args).fetchone()
+            n = (r[0] or "") if r else ""
+        except sqlite3.Error:
+            pass
+    return n
+
+
+def _nom_cible_ou_origine(c, row):
+    """Etapes a et b de nom_du_rapport : cible, puis la session d'origine et ses parents."""
+    n = nom_topic(row["cible"] or "")
+    if n or not row["origine"]:
+        return n
+    sid = row["origine"]
+    try:
+        st = sqlite3.connect("file:{}?mode=ro".format(STATE_DB), uri=True, timeout=5.0)
+    except sqlite3.Error:
+        st = None
+    try:
+        for _ in range(6):
+            if not sid:
+                break
+            chat = thread = parent = None
+            if st is not None:
+                try:
+                    r = st.execute("select chat_id, thread_id, parent_session_id from sessions"
+                                   " where id = ?", (sid,)).fetchone()
+                    if r:
+                        chat, thread, parent = r
+                except sqlite3.Error:
+                    pass
+            if not thread:
+                try:
+                    r = c.execute("select chat_id, thread_id from topics where session_id = ?",
+                                  (sid,)).fetchone()
+                    if r and r[1]:
+                        chat, thread = r
+                except sqlite3.Error:
+                    pass
+            if thread:
+                n = _nom_du_fil(c, chat, thread)
+                if n:
+                    return n
+            sid = parent
+    finally:
+        if st is not None:
+            st.close()
+    return ""
+
+
+def session_enfant(row):
+    """La session sous-agent qui a produit ce rapport, ou None si elle n'est pas unique.
+
+    Cas du 2026-12-04 (lignes 14058, 14082) : une ligne leaf n'a ni origine ni
+    cible, et son resume est tronque autrement que celui de la ligne soeur. On
+    cherche les sous-agents finis entre cree-30 s et cree+5 s dont la derniere
+    reponse commence par les 500 premiers caracteres du resume. Deux candidates
+    ou plus : on ne devine pas.
+    """
+    debut = (row["resume"] or "").strip()[:500]
+    if not debut:
+        return None
+    try:
+        st = sqlite3.connect("file:{}?mode=ro".format(STATE_DB), uri=True, timeout=5.0)
+    except sqlite3.Error:
+        return None
+    try:
+        trouvees = []
+        for sid, parent in st.execute(
+                "select id, parent_session_id from sessions where source = 'subagent'"
+                " and ended_at between ? and ?", (row["cree"] - 30, row["cree"] + 5)):
+            m = st.execute("select content from messages where session_id = ? and role = 'assistant'"
+                           " order by timestamp desc, id desc limit 1", (sid,)).fetchone()
+            if m and (m[0] or "").strip().startswith(debut):
+                trouvees.append((sid, parent))
+        return trouvees[0] if len(trouvees) == 1 else None
+    except sqlite3.Error:
+        return None
+    finally:
+        st.close()
+
+
+def nom_du_rapport(row):
+    """Le nom du sujet d'un rapport, ou "" si rien ne le prouve.
+
+    Cas du 2026-12-04 : la ligne 14022 (source leaf, sans origine ni cible),
+    doublon de 14021 cree 2 s avant, partait titree « Rapport ». On essaie la
+    cible, puis la session d'origine et ses parents dans state.db, puis la
+    session sous-agent qui a ecrit ce resume (session_enfant), puis une ligne
+    soeur au meme resume. Rien de prouve : "" (l'appelant dit « a rattacher »).
+    """
+    try:
+        c = cx()
+    except (sqlite3.Error, OSError):
+        return nom_topic(row["cible"] or "")
+    try:
+        try:
+            n = _nom_cible_ou_origine(c, row)
+        except (sqlite3.Error, OSError):
+            n = ""
+        if not n:
+            enfant = session_enfant(row)
+            if enfant and enfant[1]:
+                try:
+                    n = _nom_cible_ou_origine(c, {"cible": "", "origine": enfant[1]})
+                except (sqlite3.Error, OSError):
+                    n = ""
+        if not n and (row["resume"] or "").strip():
+            try:
+                soeurs = c.execute(
+                    "select * from attente where resume = ? and id != ? and abs(cree - ?) <= 120"
+                    " and (coalesce(origine, '') != '' or coalesce(cible, '') != '')"
+                    " order by abs(cree - ?)",
+                    (row["resume"], row["id"], row["cree"], row["cree"])).fetchall()
+                for s in soeurs:
+                    n = _nom_cible_ou_origine(c, s)
+                    if n:
+                        break
+            except (sqlite3.Error, OSError):
+                n = ""
+    finally:
+        c.close()
+    return n
+
+
 def sujets(rows):
     """Les sujets du lot, sans doublon, dans l'ordre d'arrivee."""
     vus = []
     for r in rows:
-        n = nom_topic(r["cible"])
+        n = nom_du_rapport(r)
         if n and n not in vus:
             vus.append(n)
     return vus
@@ -409,7 +548,7 @@ def _claude_p(modele, prompt):
 
 def _codex(prompt):
     return codex_prompt(prompt, caller="qg:attente-digest",
-                        role="quotidien_hermes", timeout=90)
+                        role="auxiliaire_leger", timeout=90)  # quotidien_hermes passe a Claude : le repli Codex levait une erreur (27/11)
 
 
 REFUS_SORTIE = re.compile(
@@ -428,7 +567,7 @@ def generer(quoi, prompt, cible=None):
     if ov:
         nom = ov["model"]
         try:
-            if nom.startswith("claude-"):
+            if nom.startswith("claude-") and not ov.get("base_url"):  # claude -p : abonnement refuse depuis le 27/11, le routeur repond
                 if "haiku" in nom:
                     raise ValueError("haiku exclu")
                 txt = _claude_p(nom.split("@")[0], prompt)
@@ -443,10 +582,10 @@ def generer(quoi, prompt, cible=None):
                 _trace_modele(quoi, nom, "refus detecte")
         except Exception:
             pass
-    defaut = modele_du_topic(None) or {}
+    defaut = modele_du_topic("telegram:__QG_CHAT__:2923") or {}  # route du QG ; None ici ne donnait jamais de defaut
     if defaut.get("model") and defaut.get("provider") != "openai-codex":
         try:
-            if defaut["model"].startswith("claude-"):
+            if defaut["model"].startswith("claude-") and not defaut.get("base_url"):
                 txt = _claude_p(defaut["model"].split("@")[0], prompt)
             else:
                 txt = _appel_direct(defaut, prompt)
@@ -458,7 +597,7 @@ def generer(quoi, prompt, cible=None):
     try:
         txt = _codex(prompt)
         if txt and not REFUS_SORTIE.search(txt):
-            _trace_modele(quoi, modele_central("quotidien_hermes"), "repli Codex central")
+            _trace_modele(quoi, modele_central("auxiliaire_leger"), "repli Codex central")
             return txt
     except Exception:
         pass
@@ -750,7 +889,7 @@ def cmd_menu():
     c.close()
     for r in rows:
         titre = " ".join((r["titre"] or "").split())
-        print("{}\t{}\t{}".format(r["id"], nom_topic(r["cible"] or ""), titre))
+        print("{}\t{}\t{}".format(r["id"], nom_du_rapport(r) or "a rattacher", titre))
     return 0
 
 
@@ -918,10 +1057,12 @@ def cmd_sujet(ident):
     est dit sous son nouveau nom.
     """
     c = cx()
-    r = c.execute("select cible from attente where id = ?", (ident,)).fetchone()
+    r = c.execute("select * from attente where id = ?", (ident,)).fetchone()
     c.close()
-    print(nom_topic(r["cible"] or "") if r else "")
-    return 0
+    n = nom_du_rapport(r) if r else ""
+    if n:
+        print(n)
+    return 0 if n else 3
 
 
 def cmd_ecoute(ident):
@@ -970,7 +1111,7 @@ def cmd_statut(ident, statut):
 def cmd_purge():
     c = cx()
     n = c.execute(
-        "DELETE FROM attente WHERE statut<>'nouveau' AND statut_maj < ?",
+        "DELETE FROM attente WHERE statut NOT IN ('nouveau', 'a_rattacher') AND statut_maj < ?",
         (time.time() - 7 * 86400,),
     ).rowcount
     c.commit()

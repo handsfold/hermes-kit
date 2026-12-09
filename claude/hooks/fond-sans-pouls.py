@@ -5,6 +5,12 @@ n'a aucun point d'etape automatique et meurt avec le tour. On ne bloque pas
 Ne se declenche pas si la commande passe deja par agent-fond.
 Ne repond que sous le proxy (HERMES_TOPIC_DIR / CLAUDE_TIMEOUT_MS)."""
 import json, os, sys
+# 2026-12-03 : garde levee. Claude Code 2.1.332 garde les taches de fond (Bash et Agent)
+# apres la fermeture de stdin par le proxy et reveille le modele a leur fin (rejeu
+# ~/.hermes/cache/scratch/test_pilote.py : resultat 2 a 48,9 s). Le proxy attend la fin du
+# process (30 min d'inactivite max). Cette garde forcait 1 490 min d'attente / 7 j.
+# Retour arriere : copie fond-sans-pouls.py.avant-fond-natif-20261203.
+sys.exit(0)
 if not (os.environ.get("HERMES_TOPIC_DIR") or os.environ.get("CLAUDE_TIMEOUT_MS")):
     sys.exit(0)
 try:

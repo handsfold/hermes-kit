@@ -1,0 +1,345 @@
+From 36fe0161fcede9fcfe2f6d054f3fbbd0f999b3a0 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] =?UTF-8?q?/model=20pendant=20un=20tour=20:=20choix=20acce?=
+ =?UTF-8?q?pt=C3=A9,=20appliqu=C3=A9=20au=20tour=20suivant?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Le menu et la commande tapée répondent pendant un tour actif. Le choix est
+enregistré dans l'override de session (persisté, donc tenu après un
+redémarrage) sans switch en place ni éviction de l'agent qui tourne ; la
+signature d'agent du tour suivant change et le reconstruit sur le nouveau
+modèle. --once et --reasoning restent refusés pendant un tour. Le balayage
+« Tous les topics » n'évince plus un topic en plein tour.
+---
+ gateway/run_busy.py                           |   7 +-
+ gateway/slash_commands_model.py               |  25 ++-
+ tests/gateway/test_model_switch_busy_defer.py | 163 ++++++++++++++++++
+ .../test_model_switch_busy_telegram_chain.py  |  66 +++++++
+ 4 files changed, 254 insertions(+), 7 deletions(-)
+ create mode 100644 tests/gateway/test_model_switch_busy_defer.py
+ create mode 100644 tests/gateway/test_model_switch_busy_telegram_chain.py
+
+diff --git a/gateway/run_busy.py b/gateway/run_busy.py
+index e4e1b5d2f7d..5d6a1f29a53 100644
+--- a/gateway/run_busy.py
++++ b/gateway/run_busy.py
+@@ -950,7 +950,7 @@ class GatewayBusySessionMixin:
+ 
+     # busy_handler key (hermes_cli/commands.py CommandDef) → mid-run variant ``_busy_<key>_command``.
+     _BUSY_SPECIAL_HANDLERS: dict[str, str] = {
+-        k: f"_busy_{k}_command" for k in ("start", "stop", "new", "queue", "steer", "egress", "goal", "loop")
++        k: f"_busy_{k}_command" for k in ("start", "stop", "new", "queue", "steer", "egress", "goal", "loop", "model")
+     }
+ 
+     async def _dispatch_busy_slash_command(self, event: MessageEvent, cmd_def, quick_key: str, source):
+@@ -1006,6 +1006,11 @@ class GatewayBusySessionMixin:
+         suffix = t("gateway.pause.reason_suffix", reason=args) if args else ""
+         return t("gateway.pause.paused", suffix=suffix)
+ 
++    async def _busy_model_command(self, event: MessageEvent, quick_key: str, source):
++        # /model pendant un tour : menu et choix acceptes, application differee au tour suivant.
++        async with self._async_profile_scope_for_source(source):
++            return await self._handle_model_command(event)
++
+     async def _busy_start_command(self, event: MessageEvent, quick_key: str, source):
+         # Telegram's /start is a platform ping (bot launch/deep-link), not a user command.
+         logger.info("Ignoring /start platform ping for active session %s", quick_key)
+diff --git a/gateway/slash_commands_model.py b/gateway/slash_commands_model.py
+index 313e18879a7..c770dcdd267 100644
+--- a/gateway/slash_commands_model.py
++++ b/gateway/slash_commands_model.py
+@@ -304,7 +304,9 @@ class GatewayModelCommandsMixin:
+                 self._save_model_overrides()
+             except Exception:  # jamais bloquant
+                 logger.debug("Failed to mirror session model override to disk", exc_info=True)
+-        self._evict_cached_agent(ctx.session_key)  # next turn builds fresh from the override
++        # Jamais pendant un tour : l'eviction libere les clients LLM de l'agent qui tourne.
++        if not self._is_session_running(ctx.session_key):
++            self._evict_cached_agent(ctx.session_key)  # next turn builds fresh from the override
+         return global_error
+ 
+     async def _model_switch_confirmation(
+@@ -418,8 +420,9 @@ class GatewayModelCommandsMixin:
+                 await self.async_session_store.set_model_override(cle, None)
+                 overrides.pop(cle, None)
+                 retires.append(cle)
+-                with contextlib.suppress(Exception):
+-                    self._evict_cached_agent(cle)
++                if not self._is_session_running(cle):  # un tour en cours garde son moteur
++                    with contextlib.suppress(Exception):
++                        self._evict_cached_agent(cle)
+         finally:
+             self._save_model_overrides(removed_session_keys=tuple(retires))
+         return len(retires), epargnes
+@@ -497,14 +500,24 @@ class GatewayModelCommandsMixin:
+ 
+     async def _commit_model_switch_locked(self, result, ctx: _ModelSwitchContext, *, source, picker: bool) -> str:
+         one_turn = False if picker else ctx.one_turn
+-        error = self._switch_cached_agent_model(result, ctx, picker)
+-        if error is not None:
+-            return error
++        # Tour en cours : on ne touche pas au moteur ; l'override enregistre ci-dessous
++        # sera lu par le tour suivant (signature d'agent changee => reconstruction).
++        apres_tour = self._is_session_running(ctx.session_key)
++        if apres_tour and (one_turn or ctx.reasoning_effort):
++            # --once se restaure a la fin du tour courant, et --reasoning evince l'agent et
++            # touche l'effort lu en plein tour : ni l'un ni l'autre ne peut attendre ce tour.
++            return "⏳ --once et --reasoning ne s'appliquent pas pendant un tour : relancez après ce tour."
++        if not apres_tour:
++            error = self._switch_cached_agent_model(result, ctx, picker)
++            if error is not None:
++                return error
+         self._record_switch_metrics(result, ctx, source)
+         global_error = await self._record_model_switch(result, ctx, source=source, one_turn=one_turn, picker=picker)
+         reply = await self._model_switch_confirmation(
+             result, ctx, one_turn=one_turn, picker=picker, global_error=global_error,
+         )
++        if apres_tour:
++            reply += "\n⏳ Appliqué après ce tour : le tour en cours garde son modèle."
+         if ctx.reasoning_effort and not one_turn:
+             # `/model X --reasoning <level>`: same applier as /reasoning, same scope as the pick.
+             # The record step already evicted the cached agent, so the pin lands on the rebuild.
+diff --git a/tests/gateway/test_model_switch_busy_defer.py b/tests/gateway/test_model_switch_busy_defer.py
+new file mode 100644
+index 00000000000..3d406819b09
+--- /dev/null
++++ b/tests/gateway/test_model_switch_busy_defer.py
+@@ -0,0 +1,163 @@
++"""/model while the session's agent is running: the pick is deferred to after the current turn.
++
++Contract: a busy session records the session override (memory + store) and answers « après ce
++tour », without calling ``switch_model`` on the running agent nor evicting it. An idle session
++keeps the immediate switch. ``--once`` while busy keeps the busy-reject text.
++"""
++
++import pytest
++
++from gateway.config import Platform
++from gateway.session import SessionSource
++from tests.gateway.test_model_picker_persist import (
++    _FakePickerAdapter,
++    _drive_picker,
++    _make_event,
++    _make_store_runner,
++    _setup_isolated_home,
++)
++
++DEFERRED = "après ce tour"
++
++
++class _FakeAgent:
++    def __init__(self):
++        self.switch_calls = []
++
++    def switch_model(self, **kw):
++        self.switch_calls.append(kw)
++
++
++def _setup(tmp_path, monkeypatch, *, busy):
++    _setup_isolated_home(tmp_path, monkeypatch, {"default": "old-model", "provider": "openrouter"})
++    runner = _make_store_runner(_FakePickerAdapter(), tmp_path / "sessions", monkeypatch)
++    source = _make_event("x").source
++    session_key = runner._session_key_for_source(source)
++    runner.session_store.get_or_create_session(source)
++    fake = _FakeAgent()
++    evicted = []
++    monkeypatch.setattr(runner, "_cached_agent_for", lambda key, **k: fake, raising=False)
++    monkeypatch.setattr(runner, "_evict_cached_agent", evicted.append, raising=False)
++    monkeypatch.setattr(
++        runner, "_is_session_running", (lambda key: key == session_key) if busy else (lambda key: False),
++        raising=False,
++    )
++    return runner, source, session_key, fake, evicted
++
++
++def _assert_deferred(reply, runner, session_key, fake, evicted, model="gpt-5.5"):
++    assert reply is not None and DEFERRED in reply
++    assert fake.switch_calls == []
++    assert evicted == []
++    assert runner._session_model_override(session_key)["model"] == model
++
++
++@pytest.mark.asyncio
++async def test_busy_typed_model_is_deferred(tmp_path, monkeypatch):
++    runner, _, session_key, fake, evicted = _setup(tmp_path, monkeypatch, busy=True)
++
++    reply = await runner._handle_model_command(_make_event("/model gpt-5.5"))
++
++    _assert_deferred(reply, runner, session_key, fake, evicted)
++
++
++@pytest.mark.asyncio
++async def test_busy_picker_model_is_deferred(tmp_path, monkeypatch):
++    runner, _, session_key, fake, evicted = _setup(tmp_path, monkeypatch, busy=True)
++
++    reply = await _drive_picker(runner, _make_event("/model"))
++
++    _assert_deferred(reply, runner, session_key, fake, evicted)
++
++
++@pytest.mark.asyncio
++async def test_busy_deferred_pick_stays_in_its_topic(tmp_path, monkeypatch):
++    runner, _, session_key, fake, evicted = _setup(tmp_path, monkeypatch, busy=True)
++    other = SessionSource(platform=Platform.TELEGRAM, chat_id="12345", chat_type="group", thread_id="999")
++    other_key = runner._session_key_for_source(other)
++    assert other_key != session_key
++
++    reply = await runner._handle_model_command(_make_event("/model gpt-5.5"))
++
++    _assert_deferred(reply, runner, session_key, fake, evicted)
++    assert runner._session_model_override(other_key) is None
++
++
++@pytest.mark.asyncio
++async def test_idle_model_switches_immediately(tmp_path, monkeypatch):
++    runner, _, session_key, fake, evicted = _setup(tmp_path, monkeypatch, busy=False)
++
++    reply = await runner._handle_model_command(_make_event("/model gpt-5.5"))
++
++    assert len(fake.switch_calls) == 1
++    assert session_key in evicted
++    assert DEFERRED not in (reply or "")
++
++
++@pytest.mark.asyncio
++async def test_busy_successive_picks_last_one_wins(tmp_path, monkeypatch):
++    from hermes_cli.model_switch import ModelSwitchResult
++
++    def _switch(**kw):
++        return ModelSwitchResult(success=True, new_model=kw["raw_input"], target_provider="openrouter",
++                                 provider_changed=False, api_key="sk-test", base_url="https://openrouter.ai/api/v1",
++                                 api_mode="chat_completions", provider_label="OpenRouter",
++                                 is_global=kw.get("is_global", False))
++
++    runner, _, session_key, fake, evicted = _setup(tmp_path, monkeypatch, busy=True)
++    monkeypatch.setattr("hermes_cli.model_switch.switch_model", _switch)
++
++    first = await runner._handle_model_command(_make_event("/model model-A"))
++    second = await runner._handle_model_command(_make_event("/model model-B"))
++
++    assert DEFERRED in (first or "")
++    _assert_deferred(second, runner, session_key, fake, evicted, model="model-B")
++
++
++@pytest.mark.asyncio
++async def test_busy_once_is_rejected(tmp_path, monkeypatch):
++    from agent.i18n import t
++
++    runner, _, session_key, fake, _evicted = _setup(tmp_path, monkeypatch, busy=True)
++
++    reply = await runner._handle_model_command(_make_event("/model gpt-5.5 --once"))
++
++    assert "relancez après ce tour" in reply
++    assert runner._session_model_override(session_key) is None
++    assert fake.switch_calls == []
++
++
++@pytest.mark.asyncio
++async def test_busy_dispatch_defers_model(tmp_path, monkeypatch):
++    from hermes_cli.commands import resolve_command
++
++    runner, source, session_key, _, _ = _setup(tmp_path, monkeypatch, busy=True)
++    cmd_def = resolve_command("model")
++
++    reply = await runner._dispatch_busy_slash_command(_make_event("/model gpt-5.5"), cmd_def, session_key, source)
++
++    assert reply is not None and DEFERRED in reply
++
++
++@pytest.mark.asyncio
++async def test_busy_pick_reaches_the_next_turn_runtime(tmp_path, monkeypatch):
++    """Fin de tour (normale, erreur ou /stop : toutes libèrent le slot) : le tour suivant résout le choix."""
++    runner, source, session_key, fake, _evicted = _setup(tmp_path, monkeypatch, busy=True)
++    await runner._handle_model_command(_make_event("/model gpt-5.5"))
++    monkeypatch.setattr(runner, "_is_session_running", lambda key: False)
++
++    model, runtime = runner._resolve_session_agent_runtime(source=source, session_key=session_key)
++
++    assert model == "gpt-5.5" and runtime.get("provider") == "openrouter"
++    assert fake.switch_calls == []
++
++
++@pytest.mark.asyncio
++async def test_busy_reasoning_flag_is_rejected_without_touching_the_turn(tmp_path, monkeypatch):
++    runner, _, session_key, fake, evicted = _setup(tmp_path, monkeypatch, busy=True)
++
++    reply = await runner._handle_model_command(_make_event("/model gpt-5.5 --reasoning high"))
++
++    assert "relancez après ce tour" in reply
++    assert runner._session_model_override(session_key) is None
++    assert fake.switch_calls == [] and evicted == []
+diff --git a/tests/gateway/test_model_switch_busy_telegram_chain.py b/tests/gateway/test_model_switch_busy_telegram_chain.py
+new file mode 100644
+index 00000000000..b4db715f5dc
+--- /dev/null
++++ b/tests/gateway/test_model_switch_busy_telegram_chain.py
+@@ -0,0 +1,66 @@
++"""Busy session: runner + real TelegramAdapter picker chain defers the pick to after the turn."""
++
++from types import SimpleNamespace
++from unittest.mock import AsyncMock, MagicMock
++
++import pytest
++
++from gateway.config import Platform
++from tests.gateway.test_model_picker_persist import _make_event
++from tests.gateway.test_model_switch_busy_defer import DEFERRED, _setup
++from tests.gateway.test_telegram_model_picker import _make_adapter
++
++CHAT_ID = "12345"
++
++
++async def _open_picker(tmp_path, monkeypatch):
++    runner, _, session_key, fake, evicted = _setup(tmp_path, monkeypatch, busy=True)
++    monkeypatch.setattr(
++        "hermes_cli.model_selection_guards.combined_selection_warning", lambda *a, **k: None
++    )
++    adapter = _make_adapter()
++    adapter._bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=101))
++    runner.adapters[Platform.TELEGRAM] = adapter
++
++    assert await runner._handle_model_command(_make_event("/model")) is None
++    assert adapter._bot.send_message.await_count >= 1
++    assert len(adapter._model_picker_state) == 1
++    return runner, adapter, session_key, fake, evicted
++
++
++def _query():
++    return SimpleNamespace(
++        answer=AsyncMock(),
++        edit_message_text=AsyncMock(),
++        message=SimpleNamespace(chat_id=int(CHAT_ID), message_thread_id=None, message_id=101),
++        from_user=MagicMock(),
++    )
++
++
++def _last_text(mock):
++    call = mock.call_args
++    return call.kwargs.get("text") or (call.args[0] if call.args else "")
++
++
++@pytest.mark.asyncio
++async def test_busy_telegram_picker_tap_is_deferred(tmp_path, monkeypatch):
++    runner, adapter, session_key, fake, evicted = await _open_picker(tmp_path, monkeypatch)
++    query = _query()
++
++    await adapter._handle_model_picker_callback(query, "mp:openrouter", CHAT_ID)
++    await adapter._handle_model_picker_callback(query, "mm:0", CHAT_ID)
++
++    assert DEFERRED in _last_text(query.edit_message_text)
++    assert fake.switch_calls == []
++    assert evicted == []
++    assert runner._session_model_override(session_key)["model"] == "gpt-5.5"
++
++
++@pytest.mark.asyncio
++async def test_busy_telegram_picker_cancel_records_nothing(tmp_path, monkeypatch):
++    runner, adapter, session_key, fake, _ = await _open_picker(tmp_path, monkeypatch)
++
++    await adapter._handle_model_picker_callback(_query(), "mx", CHAT_ID)
++
++    assert runner._session_model_override(session_key) is None
++    assert fake.switch_calls == []

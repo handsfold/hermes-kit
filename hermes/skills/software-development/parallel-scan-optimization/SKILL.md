@@ -1,6 +1,6 @@
 ---
 name: parallel-scan-optimization
-description: Scans paralleles massifs avec large dataset partage.
+description: "Lance des scans parallèles massifs sur un large dataset partagé. À utiliser quand un scan séquentiel est trop lent."
 disable-model-invocation: true
 ---
 

@@ -295,7 +295,7 @@ def rapport_pret():
     (2026-10-03, 11:22). Pret = voix prefabriquee, ou attente depassee :
     c'est la meme limite que la lecture auto, qui part alors sans elle.
     """
-    if not os.path.exists(QG_DB):
+    if not os.path.exists(QG_DB) or os.path.exists(os.path.expanduser("~/.hermes/qg-rapports-off")):
         return False
     try:
         import sqlite3
@@ -323,7 +323,7 @@ def rapports_en_attente():
     Le garde n'appelle PAS qg-attente.py ici : demarrer un Python coute 30 ms,
     et cette fonction est sur le chemin de chaque peinture de la pastille.
     """
-    if not os.path.exists(QG_DB):
+    if not os.path.exists(QG_DB) or os.path.exists(os.path.expanduser("~/.hermes/qg-rapports-off")):
         return 0, ""
     try:
         import sqlite3
@@ -665,7 +665,7 @@ def plus_ancien_en_attente():
     La lecture auto prend celui-la et pas le plus recent : un rapport qui
     patiente depuis une heure passe avant celui qui vient d'arriver.
     """
-    if not os.path.exists(QG_DB):
+    if not os.path.exists(QG_DB) or os.path.exists(os.path.expanduser("~/.hermes/qg-rapports-off")):
         return None
     try:
         import sqlite3
@@ -691,7 +691,7 @@ def rapports_liste(limite=5, decalage=0):
     rapports et n'en a montre que cinq. Les deux plus vieux etaient devenus
     invisibles, et rien ne le disait.
     """
-    if not os.path.exists(QG_DB):
+    if not os.path.exists(QG_DB) or os.path.exists(os.path.expanduser("~/.hermes/qg-rapports-off")):
         return []
     try:
         import sqlite3
@@ -712,7 +712,7 @@ def rapports_lus(limite=3):
     « Reecouter le dernier » pour le reprendre. Trois lus restent donc en bas
     de la liste, grises, et un appui les rejoue. Le 4e pousse le plus ancien.
     """
-    if not os.path.exists(QG_DB):
+    if not os.path.exists(QG_DB) or os.path.exists(os.path.expanduser("~/.hermes/qg-rapports-off")):
         return []
     try:
         import sqlite3
@@ -765,7 +765,7 @@ def menu_historique():
 
 def rapports_total():
     """Combien attendent en tout. Sert a savoir si la fenetre deborde."""
-    if not os.path.exists(QG_DB):
+    if not os.path.exists(QG_DB) or os.path.exists(os.path.expanduser("~/.hermes/qg-rapports-off")):
         return 0
     try:
         import sqlite3
@@ -775,6 +775,41 @@ def rapports_total():
         return int(n)
     except Exception:
         return 0
+
+
+def puce_tout_archiver():
+    """Puce « Tout archiver (N) » des qu'au moins deux rapports attendent."""
+    if not os.path.exists(QG_DB) or os.path.exists(os.path.expanduser("~/.hermes/qg-rapports-off")):
+        return None
+    try:
+        import sqlite3
+        c = sqlite3.connect("file:{}?mode=ro".format(QG_DB), uri=True, timeout=1.0)
+        n, haut = c.execute("SELECT COUNT(*), MAX(id) FROM attente WHERE statut='nouveau'").fetchone()
+        c.close()
+    except Exception:
+        return None
+    if not n or n < 2:
+        return None
+    return "rapporttout{}:Tout archiver ({})".format(haut, n)
+
+
+def archiver_tout(max_id):
+    """Marque lus les rapports en attente d'id <= max_id. Rend leurs ids."""
+    if not os.path.exists(QG_DB) or os.path.exists(os.path.expanduser("~/.hermes/qg-rapports-off")):
+        return []
+    try:
+        import sqlite3
+        c = sqlite3.connect("file:{}?mode=ro".format(QG_DB), uri=True, timeout=1.0)
+        # max_id borne le lot aux rapports affiches : un rapport arrive apres le clic reste en attente.
+        ids = [r[0] for r in c.execute("SELECT id FROM attente WHERE statut='nouveau' AND id<=? ORDER BY id",
+                                       (int(max_id),))]
+        c.close()
+    except Exception:
+        return []
+    for i in ids:
+        subprocess.run([QG_ATTENTE, "lu", str(i)], check=False,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return ids
 
 
 def decalage_lu():
@@ -864,15 +899,16 @@ def puces_qg():
         reste = total - min(decalage + 5, total)
         puces.append("rapportsuite:{}".format(
             "+{} plus anciens".format(reste) if reste else "revenir aux recents"))
+    p = puce_tout_archiver()
+    if p:
+        puces.append(p)
     # L'historique : les 3 derniers lus, toujours presents (USER, 2026-10-21).
     # L'id `rapportlu<N>` ne passe ni par le compteur de la bulle ni par le
     # balayage de l'appli : ce ne sont pas des rapports en attente.
     lus = rapports_lus(4)
     for ident, sujet, titre in lus[:3]:
         puces.append("rapportlu{}:{}".format(ident, libelle_rapport(sujet, titre)))
-    # Un petit lien sous les 3 lus, seulement s'il y en a d'autres a voir.
-    if len(lus) > 3:
-        puces.append("rapporthist:Voir tout l'historique")
+    # Plus de lien « Voir tout l'historique » (USER, 2026-12-04 : inutile).
     return puces
 
 
@@ -928,6 +964,8 @@ def menu_bulle():
         return pour_adb("|".join(menu_vitesse()))
     if vue_courante() == "standard":
         return pour_adb("|".join(menu_standard()))
+    if vue_courante() == "creeper":
+        return pour_adb("|".join(menu_creeper()))
     if vue_courante() == "bleu":
         return pour_adb("|".join(menu_bleu()))
     if vue_courante() == "reglages":
@@ -1011,6 +1049,57 @@ def menu_bulle():
     return pour_adb("|".join(tout + [etat]))
 
 
+CREEPER_CHOIX = (
+    ("tiers", "Tiers", "glm-5.3-flash-abliterated"),
+    ("gemini", "Gemini", "gemini-3.8-live"),
+    ("grok", "Grok", "grok-voice-3.0"),
+    ("openai", "OpenAI", "gpt-realtime-2.1"),
+)
+CREEPER_REGLAGES = os.path.expanduser(
+    "~/Bureau/Projets/business/sites/pixelgarde-bilingue/relais/reglages.json")
+
+
+def creeper_courant():
+    try:
+        with open(CREEPER_REGLAGES, encoding="utf-8") as f:
+            r = json.load(f)
+    except (OSError, ValueError):
+        r = {}
+    fournisseur = r.get("fournisseur", "tiers")
+    modele = r.get("modele") or (r.get("modele_gemini") if fournisseur == "gemini" else "") or dict(
+        (f, m) for f, _n, m in CREEPER_CHOIX).get(fournisseur, "?")
+    return fournisseur, modele
+
+
+def puce_creeper():
+    fournisseur, modele = creeper_courant()
+    nom = dict((f, n) for f, n, _m in CREEPER_CHOIX).get(fournisseur, fournisseur)
+    return "voixcreeper:Creeper~{} / {}".format(nom, modele)
+
+
+def menu_creeper():
+    fournisseur, _modele = creeper_courant()
+    return ["crp{}:{}~{}".format(i, nom, "en cours" if f == fournisseur else modele)
+            for i, (f, nom, modele) in enumerate(CREEPER_CHOIX)] + ["crpfermer:Retour"]
+
+
+def choisir_creeper(indice):
+    fournisseur, _nom, _modele = CREEPER_CHOIX[indice]
+    try:
+        with open(CREEPER_REGLAGES, encoding="utf-8") as f:
+            conf = json.load(f)
+    except (OSError, ValueError):
+        conf = {}
+    conf["fournisseur"] = fournisseur
+    conf["modele"] = ""
+    chemin = CREEPER_REGLAGES + ".tmp"
+    with open(chemin, "w", encoding="utf-8") as f:
+        json.dump(conf, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(chemin, CREEPER_REGLAGES)
+    return fournisseur
+
+
 def menu_reglages():
     """Le sous-menu « Reglages » : ce que USER touche rarement.
 
@@ -1036,7 +1125,7 @@ def menu_reglages():
     mains = "regmains{}:Mains libres~{}".format("on" if ml else "off", "oui" if ml else "non")
     g = gain_bulle()
     vol = "reggain:Volume bulle~" + dict(GAINS_BULLE).get(g, "+{} dB".format(g // 100))
-    return lignes + [mains, vol, verrou, puce_debit_qg(), puce_standard_qg(), puce_bleu_qg(), "regfermer:Retour"]
+    return lignes + [mains, vol, verrou, puce_debit_qg(), puce_standard_qg(), puce_creeper(), puce_bleu_qg(), "regfermer:Retour"]
 
 
 def marquer_vu(ms):
@@ -1216,6 +1305,7 @@ def executer(addr, ident, env_sup=None):
     # vitesses a la place de ses boutons.
     if vue_courante() and not (ident == "voixvitesse" or ident.startswith("vit")
                                or ident == "voixstandard" or ident.startswith("std")
+                               or ident == "voixcreeper" or ident.startswith("crp")
                                or ident.startswith("bleu") or ident.startswith("blu")
                                or ident == "reglages" or ident.startswith("reg")
                                or ident.startswith("rapporthist") or ident == "histfermer"):
@@ -1281,6 +1371,17 @@ def executer(addr, ident, env_sup=None):
     elif ident == "voixstandard":
         vue_ecrire("standard")
         peindre(addr, etat_courant())
+    elif ident == "voixcreeper":
+        vue_ecrire("creeper")
+        peindre(addr, etat_courant())
+    elif ident == "crpfermer":
+        vue_ecrire("reglages")
+        peindre(addr, etat_courant())
+    elif ident.startswith("crp") and ident[3:].isdigit():
+        i = int(ident[3:])
+        if 0 <= i < len(CREEPER_CHOIX):
+            print("cerveau Creeper : " + choisir_creeper(i), flush=True)
+        peindre(addr, etat_courant())
     elif ident == "stdfermer":
         vue_ecrire("reglages")
         peindre(addr, etat_courant())
@@ -1339,6 +1440,11 @@ def executer(addr, ident, env_sup=None):
             peindre(addr, etat_courant())
     elif ident == "histfermer":
         vue_ecrire("")
+        peindre(addr, etat_courant())
+    elif ident.startswith("rapporttout") and ident[11:].isdigit():
+        ids = archiver_tout(int(ident[11:]))
+        decalage_ecrit(0)
+        print("rapports archives en lot : " + ",".join(map(str, ids)), flush=True)
         peindre(addr, etat_courant())
     elif ident.startswith("rapportrej") and ident[10:].isdigit():
         # Appui long sur un rapport puis « Supprimer » (USER, 2026-10-23) : le

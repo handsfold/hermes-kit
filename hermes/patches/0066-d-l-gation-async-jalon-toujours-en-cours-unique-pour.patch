@@ -1,0 +1,460 @@
+From 0da88996c55eb287eb01107cffba4a4af0ed9c86 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] =?UTF-8?q?d=C3=A9l=C3=A9gation=20async=20:=20jalon=20?=
+ =?UTF-8?q?=C2=AB=20toujours=20en=20cours=20=C2=BB=20unique=20pour=20une?=
+ =?UTF-8?q?=20d=C3=A9l=C3=A9gation=20longue?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+check_progress_milestones envoie un seul évènement intérimaire (progress_milestone)
+après milestone_after_s (kwarg, sinon HERMES_ASYNC_MILESTONE_SECONDS, défaut 600,
+<=0 désactive). Dédup durable par la colonne milestone_sent_at de async_delegations :
+un redémarrage ne réannonce pas, une ligne déjà terminée gagne la course. Le moniteur
+tourne aussi sans progress_fn tant qu'un jalon reste à envoyer. Gateway, TUI et
+présentation traitent le jalon comme intérimaire, jamais comme claim du résultat final.
+---
+ agent/notification_presentation.py           |   2 +-
+ gateway/run_notifications.py                 |   8 +-
+ gateway/wake.py                              |   6 +
+ hermes_state_common.py                       |   4 +-
+ tests/tools/test_async_progress_milestone.py | 111 +++++++++++++++++++
+ tools/async_delegation.py                    |  88 +++++++++++++--
+ tools/process_registry_notifications.py      |  18 ++-
+ tui_gateway/session_notifications.py         |   2 +
+ 8 files changed, 225 insertions(+), 14 deletions(-)
+ create mode 100644 tests/tools/test_async_progress_milestone.py
+
+diff --git a/agent/notification_presentation.py b/agent/notification_presentation.py
+index e99fd28e7e5..691dec564df 100644
+--- a/agent/notification_presentation.py
++++ b/agent/notification_presentation.py
+@@ -23,7 +23,7 @@ def event_presentation_muted(event: str, session_id: str) -> bool:
+ 
+ def diagnostic_process_event(event: dict) -> bool:
+     """Early failure/monitor diagnostics, not the explicitly requested final result."""
+-    return bool(event.get("task_failure_notice")) or event.get("type") in {
++    return bool(event.get("task_failure_notice") or event.get("progress_milestone")) or event.get("type") in {
+         "watch_disabled", "watch_overflow_tripped", "watch_overflow_released",
+     }
+ 
+diff --git a/gateway/run_notifications.py b/gateway/run_notifications.py
+index 584520d7c4f..9ca87e180c2 100644
+--- a/gateway/run_notifications.py
++++ b/gateway/run_notifications.py
+@@ -127,7 +127,7 @@ class GatewayNotificationsMixin:
+ 
+     # Coalescing keys: process completions (short-window fan-in) and async delegations (+ parent session).
+     _COMPLETION_BATCH_KEY_FIELDS = ("session_key", "platform", "chat_type", "chat_id", "thread_id", "user_id")
+-    _ASYNC_GROUP_KEY_FIELDS = ("session_key", "parent_session_id", "task_failure_notice", *_COMPLETION_BATCH_KEY_FIELDS[1:])
++    _ASYNC_GROUP_KEY_FIELDS = ("session_key", "parent_session_id", "task_failure_notice", "progress_milestone", *_COMPLETION_BATCH_KEY_FIELDS[1:])
+ 
+     @dataclasses.dataclass
+     class _UpdatePaths:
+@@ -1386,7 +1386,7 @@ class GatewayNotificationsMixin:
+                 # batch's final result as already delivered, nor a sibling's notice.
+                 task_idx = ((evt.get("results") or [{}])[0] or {}).get("task_index", "")
+                 return (evt_type, producer_id, f"task_failure:{task_idx}")
+-            return (evt_type, producer_id, "")
++            return (evt_type, producer_id, "progress_milestone" if evt.get("progress_milestone") else "")
+         if evt_type == "completion":
+             producer_id = str(evt.get("session_id") or "")
+             started_at = evt.get("started_at")
+@@ -1542,9 +1542,9 @@ class GatewayNotificationsMixin:
+         if evt_type == "async_delegation" and not await self._completion_delivery_ready(evt):
+             claim.proceed, claim.early_result = False, False
+             return claim
+-        # An interim per-task notice shares the batch's delegation_id but is not the durable
++        # An interim notice (per-task failure, progress milestone) shares the batch's delegation_id but is not the durable
+         # completion; claiming that row here would acknowledge the FINAL result before it exists.
+-        if evt_type == "async_delegation" and not evt.get("task_failure_notice"):
++        if evt_type == "async_delegation" and not (evt.get("task_failure_notice") or evt.get("progress_milestone")):
+             claim.delegation_id = str(evt.get("delegation_id") or "")
+             if claim.delegation_id:
+                 try:
+diff --git a/gateway/wake.py b/gateway/wake.py
+index a0273ede7f1..cf71f193210 100644
+--- a/gateway/wake.py
++++ b/gateway/wake.py
+@@ -133,6 +133,12 @@ def _delegation_display_metadata(evt: dict) -> dict:
+         from gateway.warning_notifications import warning_notifications_enabled
+         if not warning_notifications_enabled("api_server"):
+             metadata["presentation_suppressed"] = True
++    elif evt.get("progress_milestone"):
++        metadata["delivery_notice"] = "progress_milestone"
++        metadata["notification_category"] = "diagnostic"
++        from gateway.warning_notifications import warning_notifications_enabled
++        if not warning_notifications_enabled("api_server"):
++            metadata["presentation_suppressed"] = True
+     duration = evt.get("total_duration_seconds") or evt.get("duration_seconds")
+     if isinstance(duration, (int, float)):
+         metadata["duration_seconds"] = duration
+diff --git a/hermes_state_common.py b/hermes_state_common.py
+index 5a37d49eba3..ac43e2aae3a 100644
+--- a/hermes_state_common.py
++++ b/hermes_state_common.py
+@@ -606,7 +606,9 @@ CREATE TABLE IF NOT EXISTS async_delegations (
+     -- async_delegations shapes depending on whether the delegation tool had
+     -- ever run, breaking rebuild/replay pipelines that reconstruct state.db
+     -- from the canonical schema (#94691).
+-    origin_session_id TEXT NOT NULL DEFAULT ''
++    origin_session_id TEXT NOT NULL DEFAULT '',
++    -- One-shot "still running" notice already sent (tools/async_delegation.py check_progress_milestones).
++    milestone_sent_at REAL
+ );
+ 
+ CREATE INDEX IF NOT EXISTS idx_sessions_source ON sessions(source);
+diff --git a/tests/tools/test_async_progress_milestone.py b/tests/tools/test_async_progress_milestone.py
+new file mode 100644
+index 00000000000..39c751e54b2
+--- /dev/null
++++ b/tests/tools/test_async_progress_milestone.py
+@@ -0,0 +1,111 @@
++"""A long detached delegation tells the parent ONCE that it is still running.
++
++A single child past ``milestone_after_s`` emits one interim ``async_delegation`` event
++(``progress_milestone=True``). The dedup lives in the ``milestone_sent_at`` column of state.db,
++so a gateway restart (fresh in-memory record) never re-announces the same milestone.
++"""
++import queue
++import sqlite3
++from unittest.mock import patch
++
++import pytest
++
++from tools import async_delegation as ad
++from tools.process_registry_notifications import format_process_notification
++
++
++@pytest.fixture
++def home(tmp_path, monkeypatch):
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    return tmp_path
++
++
++def _record(status="running", started=True, milestone_after_s=600):
++    return {"delegation_id": "deleg_x", "status": status, "_started": started, "is_batch": False,
++            "goal": "long job", "goals": None, "session_key": "sk", "origin_ui_session_id": "ui",
++            "origin_session_id": "", "parent_session_id": "root", "dispatched_at": 1000.0,
++            "milestone_after_s": milestone_after_s, "role": "leaf", "model": "m", "context": None,
++            "toolsets": None, "scope_id": "chan-1", "user_id": "u-1", "user_name": "USER"}
++
++
++def _install(monkeypatch, record, *, persist=True):
++    if persist:
++        ad._persist_dispatch(record)
++    monkeypatch.setattr(ad, "_records", {record["delegation_id"]: record})
++
++
++def _check(now):
++    q = queue.Queue()
++    with patch("tools.process_registry.process_registry") as reg:
++        reg.completion_queue = q
++        notified = ad.check_progress_milestones(now)
++    events = []
++    while not q.empty():
++        events.append(q.get_nowait())
++    return notified, events
++
++
++def _milestone_sent_at(home):
++    with sqlite3.connect(home / "state.db") as conn:
++        return conn.execute("SELECT milestone_sent_at FROM async_delegations WHERE delegation_id='deleg_x'").fetchone()[0]
++
++
++def test_nothing_before_the_threshold_nor_after_completion(home, monkeypatch):
++    _install(monkeypatch, _record())
++    assert _check(1500) == ([], [])
++    _install(monkeypatch, _record(status="completed"), persist=False)
++    assert _check(5000) == ([], [])
++
++
++def test_one_milestone_event_past_the_threshold_then_silence(home, monkeypatch):
++    _install(monkeypatch, _record())
++    notified, events = _check(1700)
++    assert notified == ["deleg_x"]
++    for now in (1800, 1900):
++        assert _check(now) == ([], [])
++    assert len(events) == 1
++    evt = events[0]
++    assert evt["type"] == "async_delegation" and evt["progress_milestone"] is True
++    assert evt["status"] == "running" and evt["elapsed_seconds"] == 700
++    assert (evt["scope_id"], evt["user_id"], evt["user_name"]) == ("chan-1", "u-1", "USER")
++    assert (evt["session_key"], evt["origin_ui_session_id"], evt["parent_session_id"]) == ("sk", "ui", "root")
++    assert _milestone_sent_at(home) is not None
++
++
++def test_restart_does_not_reannounce_the_milestone(home, monkeypatch):
++    _install(monkeypatch, _record())
++    assert len(_check(1700)[1]) == 1
++    # Gateway restart: in-memory state is gone, a fresh identical record comes back.
++    monkeypatch.setattr(ad, "_records", {})
++    _install(monkeypatch, _record(), persist=False)
++    assert _check(1800) == ([], [])
++
++
++def test_row_completed_in_db_wins_the_race(home, monkeypatch):
++    _install(monkeypatch, _record())
++    with sqlite3.connect(home / "state.db") as conn:
++        conn.execute("UPDATE async_delegations SET state='completed' WHERE delegation_id='deleg_x'")
++    assert _check(1700) == ([], [])
++
++
++@pytest.mark.parametrize("kwargs", [{"status": "stalling"}, {"started": False}])
++def test_stalling_or_unstarted_records_are_skipped(home, monkeypatch, kwargs):
++    _install(monkeypatch, _record(**kwargs))
++    assert _check(1700) == ([], [])
++
++
++def test_milestone_is_interim_and_formats_as_still_running(home, monkeypatch):
++    _install(monkeypatch, _record())
++    evt = _check(1700)[1][0]
++    assert ad.is_interim_delegation_event(evt)
++    assert ad.claim_event_delivery(evt, "x") == ""
++    text = format_process_notification(evt)
++    assert text.startswith("[ASYNC DELEGATION STILL RUNNING — deleg_x")
++    assert "final result will still arrive" in text
++
++
++@pytest.mark.parametrize("after", [0, -1])
++def test_non_positive_threshold_never_fires(home, monkeypatch, after):
++    _install(monkeypatch, _record(milestone_after_s=after))
++    for now in (1001, 1700, 100_000):
++        assert _check(now) == ([], [])
+diff --git a/tools/async_delegation.py b/tools/async_delegation.py
+index 31cb5bb4020..34d55bd6918 100644
+--- a/tools/async_delegation.py
++++ b/tools/async_delegation.py
+@@ -76,6 +76,8 @@ _STALE_CHECK_INTERVAL = 30.0
+ _STALE_IDLE_SECONDS = 450.0
+ _STALE_IN_TOOL_SECONDS = 1200.0
+ _STALL_GRACE_SECONDS = 120.0
++# One "still running" notice per long unit; per-record ``milestone_after_s`` (<=0 disables).
++_DEFAULT_MILESTONE_SECONDS = 600.0
+ 
+ _monitor_lock = threading.Lock()
+ _monitor_thread: Optional[threading.Thread] = None
+@@ -558,7 +560,7 @@ def is_interim_delegation_event(evt: dict[str, Any]) -> bool:
+     """An early per-task notice for a batch that is still running. It shares the batch's
+     ``delegation_id`` but is NOT the durable completion: it must never claim, acknowledge or
+     dedup against the final result's row (independent review reproduced exactly that loss)."""
+-    return evt.get("type") == "async_delegation" and bool(evt.get("task_failure_notice"))
++    return evt.get("type") == "async_delegation" and bool(evt.get("task_failure_notice") or evt.get("progress_milestone"))
+ 
+ 
+ def claim_event_delivery(evt: dict[str, Any], consumer: str) -> Optional[str]:
+@@ -832,7 +834,7 @@ def _dispatch_admitted(
+     origin_session_id: str, interrupt_fn: Optional[Callable[[], None]], max_async_children: int,
+     progress_fn: Optional[Callable[[], tuple]], capacity_error: str, slot_key: Optional[str] = None,
+     task_indexes: Optional[list[int]] = None,
+-    task_transcripts: Optional[dict[str, str]] = None,
++    task_transcripts: Optional[dict[str, str]] = None, milestone_after_s: Optional[float] = None,
+ ) -> dict[str, Any]:
+     """Shared dispatch core for single (``goals is None``) and batch units. Capacity check +
+     record insert happen under ONE lock hold so concurrent dispatches can't both pass the check
+@@ -853,7 +855,7 @@ def _dispatch_admitted(
+         **_capture_routing_origin(),
+         "status": "running", "dispatched_at": dispatched_at, "completed_at": None,
+         "interrupt_fn": interrupt_fn, **({"is_batch": True} if is_batch else {}), "progress_fn": progress_fn,
+-        "slot_key": slot_key or delegation_id,
++        "slot_key": slot_key or delegation_id, "milestone_after_s": _milestone_after(milestone_after_s),
+         **({"task_transcripts": dict(task_transcripts)} if task_transcripts else {}),
+         # Which of the call's ``goals`` this unit runs (None = all of them).
+         **({"task_indexes": list(task_indexes)} if task_indexes is not None else {}),
+@@ -905,7 +907,7 @@ def _dispatch_admitted(
+         with _DB_LOCK, _transaction() as conn:
+             conn.execute("DELETE FROM async_delegations WHERE delegation_id=?", (delegation_id,))
+         return {"status": "rejected", "error": f"Failed to schedule async delegation{label}: {exc}"}
+-    if progress_fn is not None:
++    if progress_fn is not None or record["milestone_after_s"] > 0:
+         _ensure_stale_monitor()
+     return {"status": "dispatched", "delegation_id": delegation_id}
+ 
+@@ -915,6 +917,7 @@ def dispatch_async_delegation(
+     session_key: str, parent_session_id: Optional[str] = None, runner: Callable[[], dict[str, Any]],
+     origin_ui_session_id: str = "", origin_session_id: str = "", interrupt_fn: Optional[Callable[[], None]] = None,
+     max_async_children: int = _DEFAULT_MAX_ASYNC_CHILDREN, progress_fn: Optional[Callable[[], tuple]] = None,
++    milestone_after_s: Optional[float] = None,
+ ) -> dict[str, Any]:
+     """Spawn ``runner`` on the daemon executor and return a handle immediately.
+     ``session_key``/``parent_session_id`` are captured on the parent thread (the worker carries
+@@ -928,6 +931,7 @@ def dispatch_async_delegation(
+         parent_session_id=parent_session_id, runner=runner,
+         origin_ui_session_id=origin_ui_session_id, origin_session_id=origin_session_id,
+         interrupt_fn=interrupt_fn, max_async_children=max_async_children, progress_fn=progress_fn,
++        milestone_after_s=milestone_after_s,
+         capacity_error=(
+             f"Async delegation capacity reached ({max_async_children} running). Wait for one to finish "
+             "(its result will re-enter the chat), or run this task synchronously (background=false). "
+@@ -945,7 +949,7 @@ def dispatch_async_delegation_batch(
+     max_async_children: int = _DEFAULT_MAX_ASYNC_CHILDREN, delegation_id: Optional[str] = None,
+     progress_fn: Optional[Callable[[], tuple]] = None, slot_key: Optional[str] = None,
+     task_indexes: Optional[list[int]] = None,
+-    task_transcripts: Optional[dict[str, str]] = None,
++    task_transcripts: Optional[dict[str, str]] = None, milestone_after_s: Optional[float] = None,
+ ) -> dict[str, Any]:
+     """Dispatch a fan-out unit (a whole batch, or one ``group`` of a delegate_task call) as ONE
+     background unit: ``runner`` runs its tasks and returns the combined ``{"results": [...],
+@@ -963,7 +967,7 @@ def dispatch_async_delegation_batch(
+         parent_session_id=parent_session_id, runner=runner,
+         origin_ui_session_id=origin_ui_session_id, origin_session_id=origin_session_id,
+         interrupt_fn=interrupt_fn, max_async_children=max_async_children, progress_fn=progress_fn, slot_key=slot_key,
+-        task_indexes=task_indexes, task_transcripts=task_transcripts,
++        task_indexes=task_indexes, task_transcripts=task_transcripts, milestone_after_s=milestone_after_s,
+         capacity_error=(
+             f"Async delegation capacity reached ({max_async_children} running). Wait for one to finish "
+             "(its result will re-enter the chat), or raise delegation.max_concurrent_children in "
+@@ -1088,11 +1092,75 @@ def push_task_failure_notice(delegation_id: str, entry: dict[str, Any], *, n_tas
+         logger.error("Async delegation batch %s: failed to enqueue task failure notice: %s", delegation_id, exc)
+ 
+ 
++def _milestone_after(value: Optional[float]) -> float:
++    if value is None:
++        try:
++            value = float(os.environ.get("HERMES_ASYNC_MILESTONE_SECONDS", _DEFAULT_MILESTONE_SECONDS))
++        except ValueError:
++            value = _DEFAULT_MILESTONE_SECONDS
++    return float(value)
++
++
++def _milestone_pending(record: dict[str, Any]) -> bool:
++    return (record.get("milestone_after_s") or 0) > 0 and not record.get("_milestone_done")
++
++
++def _claim_milestone(delegation_id: str, now: float) -> bool:
++    with _DB_LOCK, _transaction() as conn:
++        return conn.execute(
++            "UPDATE async_delegations SET milestone_sent_at=? WHERE delegation_id=? "
++            "AND milestone_sent_at IS NULL AND state='running'", (now, delegation_id)).rowcount == 1
++
++
++def _milestone_event(record: dict[str, Any], now: float) -> dict[str, Any]:
++    progress_ts = record.get("_progress_ts")
++    return {
++        "type": "async_delegation", "progress_milestone": True, "is_batch": bool(record.get("is_batch")),
++        "delegation_id": record["delegation_id"],
++        "session_key": record.get("session_key", ""),
++        "origin_ui_session_id": record.get("origin_ui_session_id", ""),
++        "origin_session_id": record.get("origin_session_id", ""),
++        "parent_session_id": record.get("parent_session_id"),
++        "goal": record.get("goal", ""), "goals": record.get("goals"), "context": record.get("context"),
++        "toolsets": record.get("toolsets"), "role": record.get("role"), "model": record.get("model"),
++        "status": "running", "dispatched_at": record.get("dispatched_at") or now, "completed_at": now,
++        "elapsed_seconds": round(now - (record.get("dispatched_at") or now)),
++        "last_progress_age_seconds": round(now - progress_ts) if progress_ts else None,
++        **{k: record[k] for k in _ROUTING_KEYS if record.get(k)}}
++
++
++def check_progress_milestones(now: float) -> list[str]:
++    """Tell the parent ONCE that a long detached unit is still running. The ``milestone_sent_at``
++    column is the dedup (a restarted gateway's fresh record never re-announces) and its
++    ``state='running'`` guard loses the race to a completion already written. The event is interim:
++    it never claims nor acknowledges the unit's final result. Returns the notified ids."""
++    from tools.process_registry import process_registry
++    notified = []
++    with _records_lock:
++        for record in _records.values():
++            if record.get("status") != "running" or not record.get("_started") or not _milestone_pending(record):
++                continue
++            if now - (record.get("dispatched_at") or now) < record["milestone_after_s"]:
++                continue
++            ctx = record.get("_context")
++            try:
++                claimed = ctx.run(_claim_milestone, record["delegation_id"], now) if ctx is not None \
++                    else _claim_milestone(record["delegation_id"], now)
++            except Exception as exc:
++                logger.debug("Async delegation %s: milestone claim failed: %s", record["delegation_id"], exc)
++                continue
++            record["_milestone_done"] = True
++            if claimed:
++                process_registry.completion_queue.put(_milestone_event(record, now))
++                notified.append(record["delegation_id"])
++    return notified
++
++
+ # ── Stale monitor ───────────────────────────────────────────────────────────
+ def _ensure_stale_monitor() -> None:
+     """Start (once) the stale-delegation monitor thread. One daemon thread serves
+     every dispatch; it exits when no monitorable records remain and is restarted
+-    by the next dispatch with a ``progress_fn``."""
++    by the next dispatch with a ``progress_fn`` or an active progress milestone."""
+     global _monitor_thread
+     with _monitor_lock:
+         if _monitor_thread is not None and _monitor_thread.is_alive():
+@@ -1116,6 +1184,8 @@ def _sweep_stale_locked(now: float):
+                 expired.append(record["delegation_id"])
+             continue
+         progress_fn = record.get("progress_fn")
++        if status == "running" and _milestone_pending(record):
++            any_monitorable = True
+         if status != "running" or progress_fn is None:
+             continue
+         any_monitorable = True
+@@ -1162,6 +1232,10 @@ def _stale_monitor_loop() -> None:
+         now = time.time()
+         with _records_lock:
+             stalled, expired, any_monitorable = _sweep_stale_locked(now)
++        try:
++            check_progress_milestones(now)
++        except Exception as exc:
++            logger.warning("Async delegation milestone check failed: %s", exc)
+         for delegation_id, quiet_for, in_tool in stalled:
+             logger.warning("Async delegation %s made no progress for %.0fs "
+                            "(in_tool=%s) — interrupting; grace window %.0fs",
+diff --git a/tools/process_registry_notifications.py b/tools/process_registry_notifications.py
+index 9bc316e70d1..71995cc3733 100644
+--- a/tools/process_registry_notifications.py
++++ b/tools/process_registry_notifications.py
+@@ -175,6 +175,20 @@ def _format_task_failure_notice(evt: dict, deleg_id: str) -> str:
+     return "\n".join(line for line in lines if line)
+ 
+ 
++def _format_progress_milestone(evt: dict, deleg_id: str) -> str:
++    """A long detached unit is still running: say so once, the final result comes later."""
++    minutes = round((evt.get("elapsed_seconds") or 0) / 60)
++    age = evt.get("last_progress_age_seconds")
++    lines = [
++        f"[ASYNC DELEGATION STILL RUNNING — {deleg_id}, {minutes} min elapsed]",
++        "A background subagent you dispatched is still working. Nothing to do now: its "
++        "final result will still arrive in this chat when it finishes.",
++        f"Goal: {evt.get('goal') or ''}",
++        f"Last progress: {_format_age(age)} ago" if isinstance(age, (int, float)) else "",
++    ]
++    return "\n".join(line for line in lines if line)
++
++
+ def _recovery_lines(evt: dict) -> list[str]:
+     """Owner-died recovery diagnostics (``recover_abandoned_delegations``): last persisted
+     status, per-task transcript paths, their verbatim tails and the owner's git state."""
+@@ -268,6 +282,8 @@ def _format_async_delegation(evt: dict) -> str:
+     completed_at = evt.get("completed_at") or time.time()
+     if evt.get("task_failure_notice"):
+         return _format_task_failure_notice(evt, deleg_id)
++    if evt.get("progress_milestone"):
++        return _format_progress_milestone(evt, deleg_id)
+     if evt.get("is_batch") or isinstance(evt.get("results"), list):
+         return _format_batch_delegation(evt, deleg_id, completed_at)
+     status, summary, error = evt.get("status") or "completed", evt.get("summary"), evt.get("error")
+@@ -308,7 +324,7 @@ def async_delegation_display_text(evt: dict) -> str:
+     labels, titles = [], []
+     status_labels = {"failed": "Failed", "error": "Failed", "cancelled": "Cancelled",
+                      "interrupted": "Interrupted", "timeout": "Timed Out", "stalled": "Stalled",
+-                     "unknown": "Unknown", "rejected": "Failed"}
++                     "unknown": "Unknown", "rejected": "Failed", "running": "Still Running"}
+     for result in results:
+         status = result.get("status") or ("failed" if result.get("error") else "completed")
+         label = ("Incomplete" if _is_truncated(result) else "Completed") if status in _DONE else (
+diff --git a/tui_gateway/session_notifications.py b/tui_gateway/session_notifications.py
+index 6fea2d4bcb8..562e68d1b04 100644
+--- a/tui_gateway/session_notifications.py
++++ b/tui_gateway/session_notifications.py
+@@ -127,6 +127,8 @@ def _notification_event_dedup_key(evt: dict) -> tuple:
+         if evt.get("task_failure_notice"):
+             task_idx = ((evt.get("results") or [{}])[0] or {}).get("task_index", "")
+             return (evt.get("delegation_id", ""), evt_type, "task_failure", task_idx)
++        if evt.get("progress_milestone"):
++            return (evt.get("delegation_id", ""), evt_type, "progress_milestone")
+         return (evt.get("delegation_id", ""), evt_type)
+     extra = _DEDUP_EXTRA_FIELDS.get("watch_overflow_" if evt_type.startswith("watch_overflow_") else evt_type, ())
+     return (evt.get("session_id", ""), evt_type, *(evt.get(f, 0 if f == "suppressed" else "") for f in extra))

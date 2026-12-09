@@ -1,0 +1,25 @@
+From a2b31a776e3de0454fddd892fa773ccbe1557a5c Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Test --replace : arreter start_gateway juste apres le
+ remplacement
+
+Sans ce patch, le test construisait un vrai GatewayRunner avec time.sleep neutralise. Apres les fichiers precedents de la suite, il ne rendait jamais la main et montait a 5 Go (tue par le plafond des workers Hermes le 03/12).
+---
+ tests/gateway/test_replace_ownership_guard.py | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/tests/gateway/test_replace_ownership_guard.py b/tests/gateway/test_replace_ownership_guard.py
+index 351fcec6977..384a1e2df65 100644
+--- a/tests/gateway/test_replace_ownership_guard.py
++++ b/tests/gateway/test_replace_ownership_guard.py
+@@ -314,6 +314,9 @@ class TestSignalBoundary:
+             patch.object(gateway_run, "_replace_target_belongs_to_other_profile"),
+             patch("gateway.status.terminate_pid", side_effect=_fake_terminate),
+             patch("gateway.status.write_takeover_marker", side_effect=_fake_marker),
++            # Stop right after the replace step: without this, start_gateway goes on to build a
++            # real GatewayRunner (with time.sleep patched) and, after earlier suite state, never returns.
++            patch.object(gateway_run, "GatewayRunner", side_effect=RuntimeError("stop after replace")),
+         ]
+         import contextlib
+ 

@@ -44,7 +44,7 @@ def cible_du_cron(cible, origine):
             return "telegram:{}:{}".format(o["chat_id"], o["thread_id"])
     return cible
 
-DB = os.path.expanduser("~/.hermes/qg.db")
+DB = os.environ.get("QG_DB", os.path.expanduser("~/.hermes/qg.db"))
 JOURNAL = os.path.expanduser("~/.hermes/qg-file.log")
 QG_THREAD = "2923"
 # Seuil de depot. 0 : USER veut TOUT voir passer, sans arbitrage de duree.
@@ -54,7 +54,7 @@ DUREE_MINI_S = 0.0
 TITRE = 90
 RESUME = 3000
 MARQUEUR = "/tmp/qg-attente-maj"
-STATE = os.path.expanduser("~/.hermes/state.db")
+STATE = os.environ.get("QG_STATE_DB", os.path.expanduser("~/.hermes/state.db"))
 COUPE = 400
 
 
@@ -201,6 +201,8 @@ def deposer(c, sid, plat, chat, thread, dem, rep, duree):
     titre = titre_de(rep)
     src = (dem or "").strip().splitlines()[0][:60] if dem else "topic {}".format(thread)
     cible = cible_du_cron(":".join([plat or "", chat or "", thread or ""]), sid)
+    if not a_un_thread(cible):
+        cible = cible_parente(sid) or cible
     now = time.time()
     r = c.execute(
         "SELECT id FROM attente WHERE origine = ? AND statut = 'nouveau'", (sid,)
@@ -245,12 +247,50 @@ def recoller_cibles(c):
             ch, th, k = cle_session(origine)
         except Exception:
             continue
-        if not (ch and th):
-            continue
-        pl = plateforme_depuis_cle(k) or "telegram"
-        c.execute("UPDATE attente SET cible = ? WHERE id = ?",
-                  ("{}:{}:{}".format(pl, ch, th), ident))
-        trace("cible recollee id={} -> {}:{}:{}".format(ident, pl, ch, th))
+        if ch and th:
+            cible = "{}:{}:{}".format(plateforme_depuis_cle(k) or "telegram", ch, th)
+        else:
+            # Sous-agent : sa ligne porte « subagent:: », le topic est chez un ancetre.
+            cible = cible_parente(origine)
+            if not cible:
+                continue
+        c.execute("UPDATE attente SET cible = ? WHERE id = ?", (cible, ident))
+        trace("cible recollee id={} -> {}".format(ident, cible))
+
+
+def a_un_thread(cible):
+    return (cible or "").startswith("telegram:") and bool(cible.rsplit(":", 1)[-1])
+
+
+def cible_parente(sid):
+    """'telegram:<chat>:<thread>' du premier ancetre telegram avec thread, sinon None.
+
+    Un sous-agent (sessions.source = 'subagent') n'a ni chat ni thread : sa
+    ligne tombait en « subagent:: », irrelayable (2026-12-04, thread 4752).
+    On remonte parent_session_id dans state.db, 6 niveaux au plus.
+    """
+    try:
+        c = sqlite3.connect(f"file:{STATE}?mode=ro", uri=True, timeout=3.0)
+    except Exception:
+        return None
+    try:
+        for _ in range(6):
+            r = c.execute("SELECT parent_session_id FROM sessions WHERE id = ?", (sid,)).fetchone()
+            if not r or not r[0]:
+                return None
+            sid = r[0]
+            ch, th, k = cle_session(sid)
+            if ch and th and plateforme_depuis_cle(k) == "telegram":
+                return "telegram:{}:{}".format(ch, th)
+            r = c.execute("SELECT source, chat_id, thread_id FROM sessions WHERE id = ?",
+                          (sid,)).fetchone()
+            if r and r[0] == "telegram" and r[1] and r[2]:
+                return "telegram:{}:{}".format(r[1], r[2])
+    except Exception as e:
+        trace("cible_parente a echoue sid={} : {!r}".format(sid, e))
+    finally:
+        c.close()
+    return None
 
 
 # NOTE 2026-08-28 : la fonction vj_est_ailleurs() a ete supprimee.

@@ -1,0 +1,354 @@
+From 116a89a7f00537b8e28d8c659912c55ebfef4a12 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] =?UTF-8?q?d=C3=A9l=C3=A9gation=20async=20:=20jalon=20dura?=
+ =?UTF-8?q?ble=20jusqu'=C3=A0=20la=20livraison,=20et=20jalon=20apr=C3=A8s?=
+ =?UTF-8?q?=20relance?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Le jalon « toujours en cours » était réclamé (milestone_sent_at) avant d'atteindre
+l'adaptateur : un processus sorti avant la livraison le perdait à jamais. Nouvelle
+colonne milestone_delivered_at, posée par ack_milestone_delivered quand le watcher
+gateway a la livraison admise. La reprise d'une ligne de relance remet
+milestone_sent_at à NULL si le jalon n'a jamais été livré.
+
+Une délégation reprise depuis les orphelins du proxy n'envoyait aucun jalon.
+milestone_after_s est persisté dans task_json ; _collect_orphans réclame et émet le
+jalon sur une réponse « run » passée l'échéance (preuve que l'enfant vit), et borne
+le long-poll à l'échéance tant que le jalon reste à faire.
+---
+ gateway/run_notifications.py                 |   6 +-
+ hermes_state_common.py                       |   4 +-
+ tests/tools/test_async_progress_milestone.py | 134 +++++++++++++++++++
+ tools/async_delegation.py                    |  74 ++++++++--
+ 4 files changed, 202 insertions(+), 16 deletions(-)
+
+diff --git a/gateway/run_notifications.py b/gateway/run_notifications.py
+index 9ca87e180c2..d28a1fb3df7 100644
+--- a/gateway/run_notifications.py
++++ b/gateway/run_notifications.py
+@@ -1835,8 +1835,9 @@ class GatewayNotificationsMixin:
+         their claims are acked only after adapter acceptance). True after acceptance, False to requeue
+         the group, None when nothing is deliverable here (retry siblings requeued)."""
+         # The group shares one session_key, hence one profile: scope the pre-checks and sibling claims too.
++        from tools.async_delegation import ack_delivered_milestones
+         async with self._completion_event_scope(group[0]):
+-            return await self._deliver_async_delegation_group_scoped(group)
++            return ack_delivered_milestones(group, await self._deliver_async_delegation_group_scoped(group))
+ 
+     async def _deliver_async_delegation_group_scoped(self, group: list[dict]) -> Optional[bool]:
+         from gateway.run import _format_gateway_process_notification
+@@ -1955,8 +1956,7 @@ class GatewayNotificationsMixin:
+                 # Pattern events also need an idle consumer; foreground turns are optional.
+                 await self._drain_watch_notifications(_pr.completion_queue)
+                 # Process completions remain owned by their per-process watchers.
+-                requeue = []
+-                async_events = []
++                requeue, async_events = [], []
+                 while not _pr.completion_queue.empty():
+                     try:
+                         evt = _pr.completion_queue.get_nowait()
+diff --git a/hermes_state_common.py b/hermes_state_common.py
+index ac43e2aae3a..0e6b66d5e7a 100644
+--- a/hermes_state_common.py
++++ b/hermes_state_common.py
+@@ -608,7 +608,9 @@ CREATE TABLE IF NOT EXISTS async_delegations (
+     -- from the canonical schema (#94691).
+     origin_session_id TEXT NOT NULL DEFAULT '',
+     -- One-shot "still running" notice already sent (tools/async_delegation.py check_progress_milestones).
+-    milestone_sent_at REAL
++    milestone_sent_at REAL,
++    -- The adapter admitted that notice; a relance recovery re-claims an unset one (its event died with the process).
++    milestone_delivered_at REAL
+ );
+ 
+ CREATE INDEX IF NOT EXISTS idx_sessions_source ON sessions(source);
+diff --git a/tests/tools/test_async_progress_milestone.py b/tests/tools/test_async_progress_milestone.py
+index 39c751e54b2..13d6b7d94af 100644
+--- a/tests/tools/test_async_progress_milestone.py
++++ b/tests/tools/test_async_progress_milestone.py
+@@ -109,3 +109,137 @@ def test_non_positive_threshold_never_fires(home, monkeypatch, after):
+     _install(monkeypatch, _record(milestone_after_s=after))
+     for now in (1001, 1700, 100_000):
+         assert _check(now) == ([], [])
++
++
++# ── Durable milestone: delivery ack, relance recovery ───────────────────────
++import io
++import json
++import time
++
++
++def _columns(home):
++    with sqlite3.connect(home / "state.db") as conn:
++        return conn.execute("SELECT milestone_sent_at, milestone_delivered_at FROM async_delegations "
++                            "WHERE delegation_id='deleg_x'").fetchone()
++
++
++def _relance_row(home, *, dispatched_at=1000.0, milestone_after_s=600, sent_at=None, delivered_at=None):
++    """Row as a relance leaves it: 'running', flagged ``relance``, owner dead."""
++    ad._persist_dispatch({**_record(milestone_after_s=milestone_after_s), "dispatched_at": dispatched_at})
++    with sqlite3.connect(home / "state.db") as conn:
++        task = json.loads(conn.execute("SELECT task_json FROM async_delegations").fetchone()[0])
++        conn.execute("UPDATE async_delegations SET owner_pid=999999999, owner_started_at=NULL, task_json=?, "
++                     "milestone_sent_at=?, milestone_delivered_at=?",
++                     (json.dumps({**task, "relance": 1.0}), sent_at, delivered_at))
++
++
++def test_ack_milestone_delivered_sets_the_column_once(home):
++    ad._persist_dispatch(_record())
++    assert ad.ack_milestone_delivered("deleg_x") is True
++    first = _columns(home)[1]
++    assert first is not None
++    assert ad.ack_milestone_delivered("deleg_x") is False
++    assert _columns(home)[1] == first
++
++
++@pytest.mark.parametrize("delivered", [True, False, None])
++def test_ack_delivered_milestones_only_after_admission(home, delivered):
++    ad._persist_dispatch(_record())
++    milestone = {"type": "async_delegation", "progress_milestone": True, "delegation_id": "deleg_x"}
++    assert ad.ack_delivered_milestones([milestone], delivered) is delivered
++    assert (_columns(home)[1] is not None) is (delivered is True)
++
++
++def test_gateway_group_delivery_acks_milestone_on_admission(home):
++    import asyncio
++    import contextlib
++    from types import SimpleNamespace
++    from gateway.run_notifications import GatewayNotificationsMixin
++
++    ad._persist_dispatch(_record())
++    milestone = {"type": "async_delegation", "progress_milestone": True, "delegation_id": "deleg_x"}
++
++    def runner(result):
++        async def scoped(group):
++            return result
++        return SimpleNamespace(_completion_event_scope=lambda evt: contextlib.nullcontext(),
++                               _deliver_async_delegation_group_scoped=scoped)
++
++    assert asyncio.run(GatewayNotificationsMixin._deliver_async_delegation_group(runner(False), [milestone])) is False
++    assert _columns(home)[1] is None
++    assert asyncio.run(GatewayNotificationsMixin._deliver_async_delegation_group(runner(True), [milestone])) is True
++    assert _columns(home)[1] is not None
++
++
++@pytest.mark.parametrize("delivered_at, expected_sent", [(None, None), (1720.0, 1700.0)])
++def test_relance_recovery_releases_an_undelivered_milestone(home, monkeypatch, delivered_at, expected_sent):
++    _relance_row(home, sent_at=1700.0, delivered_at=delivered_at)
++    monkeypatch.setattr(ad, "_owner_liveness", lambda: (lambda pid, started: False))
++    monkeypatch.setattr(ad, "_collect_orphans", lambda row: None)
++    ad.recover_abandoned_delegations()
++    assert _columns(home) == (expected_sent, delivered_at)
++
++
++class _FakeProxy:
++    """Stands in for urllib's opener: replays ``answers`` (one JSON body per long-poll), logs ``attendre_ms``."""
++
++    def __init__(self, answers):
++        self.answers, self.waits = list(answers), []
++
++    def open(self, req, timeout=None):
++        self.waits.append(json.loads(req.data)["attendre_ms"])
++        return io.BytesIO(json.dumps(self.answers.pop(0)).encode())
++
++
++def _collect(home, monkeypatch, answers, **row_kwargs):
++    _relance_row(home, **row_kwargs)
++    proxy = _FakeProxy(answers)
++    monkeypatch.setattr("urllib.request.build_opener", lambda *a: proxy)
++    with sqlite3.connect(home / "state.db") as conn:
++        row = conn.execute("""SELECT delegation_id, origin_session, origin_ui_session_id, parent_session_id,
++                   dispatched_at, owner_pid, owner_started_at, task_json, origin_session_id, result_json, state
++                   FROM async_delegations""").fetchone()
++    q = queue.Queue()
++    with patch("tools.process_registry.process_registry") as reg:
++        reg.completion_queue = q
++        ad._collect_orphans(row)
++    events = []
++    while not q.empty():
++        events.append(q.get_nowait())
++    return events, proxy
++
++
++_RUN, _DONE = {"etat": "run"}, {"etat": "fini", "texte": "final answer"}
++
++
++def test_relance_collection_emits_one_milestone_then_the_completion(home, monkeypatch):
++    events, _ = _collect(home, monkeypatch, [_RUN, _RUN, _DONE], dispatched_at=time.time() - 700)
++    assert [bool(e.get("progress_milestone")) for e in events] == [True, False]
++    milestone, completion = events
++    assert milestone["delegation_id"] == "deleg_x" and milestone["status"] == "running"
++    assert (milestone["session_key"], milestone["parent_session_id"], milestone["scope_id"]) == ("sk", "root", "chan-1")
++    assert completion["status"] == "completed"
++    assert _columns(home)[0] is not None
++
++
++def test_relance_collection_wakes_the_long_poll_at_the_milestone_due_time(home, monkeypatch):
++    events, proxy = _collect(home, monkeypatch, [_RUN, _DONE], dispatched_at=time.time() - 595)
++    assert proxy.waits[0] <= 6000  # due in ~5 s, not the 600 s long-poll
++    assert [bool(e.get("progress_milestone")) for e in events] == [False]
++
++
++@pytest.mark.parametrize("kwargs", [
++    {"milestone_after_s": 0, "dispatched_at": 0.0},              # disabled
++    {"dispatched_at": None},                                     # due time never reached before ``fini``
++    {"dispatched_at": 0.0, "sent_at": 5.0, "delivered_at": 6.0},  # already delivered: claim fails
++])
++def test_relance_collection_without_milestone(home, monkeypatch, kwargs):
++    kwargs["dispatched_at"] = time.time() if kwargs["dispatched_at"] is None else time.time() - 10_000
++    events, _ = _collect(home, monkeypatch, [_RUN, _DONE], **kwargs)
++    assert [bool(e.get("progress_milestone")) for e in events] == [False]
++
++
++def test_relance_collection_never_claims_without_a_run_answer(home, monkeypatch):
++    events, _ = _collect(home, monkeypatch, [_DONE], dispatched_at=time.time() - 10_000)
++    assert [bool(e.get("progress_milestone")) for e in events] == [False]
++    assert _columns(home)[0] is None
+diff --git a/tools/async_delegation.py b/tools/async_delegation.py
+index 34d55bd6918..28f568873fc 100644
+--- a/tools/async_delegation.py
++++ b/tools/async_delegation.py
+@@ -161,7 +161,8 @@ def _persist_dispatch(record: dict[str, Any]) -> None:
+         owner_started_at = None
+     task_payload = {
+         key: record.get(key)
+-        for key in ("goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes", "task_transcripts", *_ROUTING_KEYS)
++        for key in ("goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes", "task_transcripts",
++                    "milestone_after_s", *_ROUTING_KEYS)
+         if key in record}
+     try:  # where the children's terminals started; lets recovery add a git-state hint
+         task_payload["owner_cwd"] = os.getcwd()
+@@ -305,12 +306,17 @@ _ORPHAN_POLL_CAP_S = 2 * 3600.0
+ _ORPHAN_404_RETRIES, _ORPHAN_404_PAUSE_S = 12, 5.0
+ 
+ 
+-def _orphan_result(goal: str, deadline: float) -> Optional[str]:
+-    """Final text of the proxy orphan whose request carries ``goal``; None on 404, unreachable proxy or deadline."""
++def _orphan_result(goal: str, deadline: float, on_run: Optional[Callable[[], Optional[float]]] = None,
++                   wake_at: Optional[float] = None) -> Optional[str]:
++    """Final text of the proxy orphan whose request carries ``goal``; None on 404, unreachable proxy or deadline.
++    ``on_run`` runs on each ``run`` answer (the orphan is alive) and returns the next ``wake_at``: the long-poll
++    returns by then (min 1 s) so a due milestone is not held back by a 600 s wait."""
+     import urllib.request
+     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # loopback: ignore http_proxy
+     grace = _ORPHAN_404_RETRIES
+     while (left := deadline - time.time()) > 0:
++        if wake_at is not None:
++            left = min(left, max(1.0, wake_at - time.time()))
+         wait_ms = int(min(600.0, left) * 1000)
+         req = urllib.request.Request(_ORPHAN_PROXY_URL, data=json.dumps({"texte": goal, "attendre_ms": wait_ms}).encode(),
+                                      headers={"Content-Type": "application/json"})
+@@ -325,6 +331,8 @@ def _orphan_result(goal: str, deadline: float) -> Optional[str]:
+             return None
+         if body.get("etat") != "run":
+             return body.get("texte") or "" if body.get("etat") == "fini" else None
++        if on_run is not None:
++            wake_at = on_run()
+     return None
+ 
+ 
+@@ -334,6 +342,30 @@ def _collect_orphans(row: tuple) -> None:
+     delegation_id, session_key, origin_ui, parent_id, dispatched_at, _pid, _started, task_json, origin_sid, result_json, _state = row
+     task = json.loads(task_json or "{}")
+     deadline, found = time.time() + _ORPHAN_POLL_CAP_S, 0
++    base = {"delegation_id": delegation_id, "session_key": session_key, "origin_ui_session_id": origin_ui,
++            "origin_session_id": origin_sid or "", "parent_session_id": parent_id, "dispatched_at": dispatched_at,
++            **{k: task.get(k) for k in ("goal", "goals", "context", "toolsets", "role", "model")},
++            "is_batch": bool(task.get("is_batch")), **{k: task[k] for k in _ROUTING_KEYS if task.get(k)}}
++    after = _milestone_after(task.get("milestone_after_s"))
++    due = dispatched_at + after if after > 0 else None
++
++    def on_run() -> Optional[float]:
++        """A ``run`` answer proves the orphan child alive: the only ground for a "still running" milestone."""
++        nonlocal due
++        if due is None or (now := time.time()) < due:
++            return due
++        due = None  # one attempt: a failed claim means another process already sent it
++        try:
++            claimed = _claim_milestone(delegation_id, now)
++        except Exception as exc:
++            logger.debug("Async delegation %s: milestone claim failed: %s", delegation_id, exc, exc_info=True)
++            claimed = False
++        if claimed:
++            from tools.process_registry import process_registry
++            # restored: it belongs to a previous process's session, like the completion replayed below
++            process_registry.completion_queue.put({**_milestone_event(base, now), "restored": True})
++        return None
++
+     try:
+         error = "Delegation owner exited before recording a terminal result; outcome unknown."
+         if task.get("is_batch"):
+@@ -346,7 +378,7 @@ def _collect_orphans(row: tuple) -> None:
+                     {"task_index": i, "status": "unknown", "summary": None, "error": error} for i in indexes]:
+                 i = entry["task_index"]
+                 if entry.get("status") == "unknown" and i < len(goals):
+-                    if (text := _orphan_result(goals[i], deadline)) is not None:
++                    if (text := _orphan_result(goals[i], deadline, on_run, due)) is not None:
+                         entry, found = {"task_index": i, "status": "completed", "summary": text, "error": None,
+                                         "api_calls": 0, "exit_reason": "completed"}, found + 1
+                     elif tail := tails.get(str(i)):
+@@ -355,7 +387,7 @@ def _collect_orphans(row: tuple) -> None:
+             result = {"results": results, "error": None, "total_duration_seconds": round(time.time() - dispatched_at, 2)}
+             status = _batch_status(result)
+         else:
+-            text = _orphan_result(task.get("goal") or "", deadline)
++            text = _orphan_result(task.get("goal") or "", deadline, on_run, due)
+             found = int(text is not None)
+             result, status = {"summary": text, "error": None, "api_calls": 0, "exit_reason": "completed"}, "completed"
+     except Exception:
+@@ -363,11 +395,7 @@ def _collect_orphans(row: tuple) -> None:
+         found = 0
+     now = time.time()
+     if found:
+-        record = {"delegation_id": delegation_id, "session_key": session_key, "origin_ui_session_id": origin_ui,
+-                  "origin_session_id": origin_sid or "", "parent_session_id": parent_id, "dispatched_at": dispatched_at,
+-                  "completed_at": now, **{k: task.get(k) for k in ("goal", "goals", "context", "toolsets", "role", "model")},
+-                  "is_batch": bool(task.get("is_batch")), **{k: task[k] for k in _ROUTING_KEYS if task.get(k)}}
+-        event = _completion_event(record, result, status)
++        event = _completion_event({**base, "completed_at": now}, result, status)
+     else:
+         event, result = _unknown_completion(row, task, now)
+     _persist_completion(event, result)
+@@ -397,8 +425,10 @@ def recover_abandoned_delegations() -> int:
+             if task.get("relance") and row[10] == "running":
+                 # Left running by a relance: its children may still run as proxy orphans. Claim the row (a live
+                 # owner keeps every later recovery pass off it) and collect the results off-lock.
+-                conn.execute("UPDATE async_delegations SET owner_pid=?, owner_started_at=?, updated_at=? WHERE delegation_id=?",
+-                             (os.getpid(), _own_start_time(), now, delegation_id))
++                # A milestone claimed but never admitted died with the old process: let the new owner re-claim it.
++                conn.execute("""UPDATE async_delegations SET owner_pid=?, owner_started_at=?, updated_at=?,
++                       milestone_sent_at=CASE WHEN milestone_delivered_at IS NULL THEN NULL ELSE milestone_sent_at END
++                       WHERE delegation_id=?""", (os.getpid(), _own_start_time(), now, delegation_id))
+                 claimed.append(row)
+                 continue
+             event, result = _unknown_completion(row, task, now)
+@@ -1112,6 +1142,26 @@ def _claim_milestone(delegation_id: str, now: float) -> bool:
+             "AND milestone_sent_at IS NULL AND state='running'", (now, delegation_id)).rowcount == 1
+ 
+ 
++def ack_milestone_delivered(delegation_id: str) -> bool:
++    """The adapter admitted the milestone: a relance recovery must not re-send it."""
++    with _DB_LOCK, _transaction() as conn:
++        return conn.execute(
++            "UPDATE async_delegations SET milestone_delivered_at=? WHERE delegation_id=? "
++            "AND milestone_delivered_at IS NULL", (time.time(), delegation_id)).rowcount == 1
++
++
++def ack_delivered_milestones(group: list[dict[str, Any]], delivered: Optional[bool]) -> Optional[bool]:
++    """Best-effort ack of a group's milestones once ``delivered`` is True (adapter admission); returns ``delivered``.
++    Not admitted: the in-memory queue re-offers them, nothing to record."""
++    for evt in group if delivered is True else ():
++        if evt.get("progress_milestone"):
++            try:
++                ack_milestone_delivered(evt["delegation_id"])
++            except Exception as exc:
++                logger.debug("Async delegation %s: milestone ack failed: %s", evt.get("delegation_id"), exc, exc_info=True)
++    return delivered
++
++
+ def _milestone_event(record: dict[str, Any], now: float) -> dict[str, Any]:
+     progress_ts = record.get("_progress_ts")
+     return {

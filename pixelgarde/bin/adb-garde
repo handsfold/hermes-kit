@@ -78,8 +78,29 @@ esac
 # et s'appelle toujours avec `-s <serie>` : sans `-s`, le Pixel reste vise.
 HORS_PIXEL=${ADB_HORS_PIXEL:-$HOME/Bureau/Projets/contexte/bin/pixel/hors-pixel.txt}
 [ "$1" = pair ] && exec "$REEL" "$@"
+# Resolve selectors conservatively: ambiguous/malformed forms remain Pixel.
 cible="${ANDROID_SERIAL:-}"
-[ "$1" = -s ] && cible="$2"
+serial_count=0; serial_value=""; selecteur_invalide=0; emulator_local=1
+args=("$@")
+# Ne lire que les sélecteurs globaux avant le verbe adb : les options
+# après shell (am start -a/-d, monkey -p...) appartiennent à l'application.
+for ((i=0; i<${#args[@]}; i++)); do
+  case "${args[i]}" in
+    shell|exec-out|logcat|install|install-multiple|uninstall|push|pull|forward|reverse|connect|disconnect|devices|start-server|kill-server|wait-for-device|bugreport|sideload|root|unroot|remount|reboot|sync|jdwp|track-devices|ppp|backup|restore|disable-verity|enable-verity|keygen|pair|d|e) break ;;
+    -s)
+      if ((i+1 >= ${#args[@]})); then selecteur_invalide=1; break; fi
+      serial_count=$((serial_count+1)); serial_value="${args[i+1]}"; i=$((i+1)) ;;
+    -d|-e|-t|-H|-P|-L|-s=*) selecteur_invalide=1; emulator_local=0 ;;
+    --*|-*) selecteur_invalide=1; emulator_local=0 ;;
+  esac
+done
+((serial_count > 1)) && selecteur_invalide=1
+if ((serial_count == 1)); then
+  [ -z "${ANDROID_SERIAL:-}" ] || [ "$ANDROID_SERIAL" = "$serial_value" ] || selecteur_invalide=1
+  cible="$serial_value"
+fi
+[[ -n "${ADB_SERVER_SOCKET:-}${ANDROID_ADB_SERVER_ADDRESS:-}${ANDROID_ADB_SERVER_PORT:-}" ]] && emulator_local=0
+((selecteur_invalide)) && cible=""
 
 # ------------------------- 0. le pilotage passe avant les taches de fond
 # POURQUOI (2026-10-05) : la veille LINE (toutes les 5 min) allumait l'ecran
@@ -97,7 +118,11 @@ cible="${ANDROID_SERIAL:-}"
 PRIORITE=${ADB_PRIORITE:-/tmp/adb-priorite}
 BAIL=${ADB_BAIL:-600}
 appareil=pixel
-if [ -n "$cible" ] && [ -r "$HORS_PIXEL" ]; then
+# Seuls les numeros de serie emulator-NNNN sont des appareils virtuels distincts.
+# Toute cible absente ou non reconnue reste protege comme Pixel.
+if [[ "$cible" =~ ^emulator-([0-9]+)$ ]]; then
+  appareil="emulator-${BASH_REMATCH[1]}"
+elif [ -n "$cible" ] && [ -r "$HORS_PIXEL" ]; then
   while read -r ip nom _; do
     case "$ip" in ''|'#'*) continue ;; esac
     case "$cible" in "$ip"|"$ip":*) appareil="${nom:-$ip}"; break ;; esac
@@ -164,6 +189,11 @@ if [ "$role" = pilote ] && [ "$mutante" = 1 ]; then
   [ -r "$ADB_MAIN" ] || ADB_MAIN=$HOME/Bureau/Projets/contexte/bin/pixel/adb-main.sh
   . "$ADB_MAIN"
   main_prendre "$appareil"
+fi
+
+# Emulator calls retain priority/main arbitration, then bypass Pixel-only gates.
+if (( ! selecteur_invalide && emulator_local )) && [[ "$cible" =~ ^emulator-[0-9]+$ ]]; then
+  exec "$REEL" "$@"
 fi
 
 if [ -n "$cible" ] && [ -r "$HORS_PIXEL" ]; then

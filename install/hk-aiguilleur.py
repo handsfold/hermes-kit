@@ -678,6 +678,28 @@ def catalogue(idx, desc_max=None, when_max=None, exclu=None):
 # is allowed for it). opencli-browser is a third-party package, USER's rules sit in
 # opencli-browser-poste; on the bench the pair was split 2 times out of 2.
 COMPAGNES = {"opencli-browser": "opencli-browser-poste"}
+# Design (USER, 2026-12-08): any design skill pulls the interface-pro entry point,
+# which chains the best design skills and the φ/Fibonacci tokens.
+COMPAGNES.update(
+    {
+        s: "interface-pro"
+        for s in (
+            "design",
+            "impeccable",
+            "ui-ux-pro-max",
+            "design-taste-frontend",
+            "no-ai-design-slop",
+            "ux-heuristics",
+            "web-design-guidelines",
+            "design-critique",
+            "popular-web-designs",
+            "claude-design",
+            "design-md",
+            "controle-visuel-ui",
+            "apple",
+        )
+    }
+)
 
 
 def avec_compagnes(choix, connus):

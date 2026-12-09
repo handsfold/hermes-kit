@@ -1,0 +1,27 @@
+From 9a11440c4841067f2a7efc6df435f0000256c58e Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] webhook : la session ponctuelle se ferme meme si la relance
+ leve
+
+---
+ gateway/platforms/webhook.py | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/gateway/platforms/webhook.py b/gateway/platforms/webhook.py
+index 0b840c18b6a..ba19551f69a 100644
+--- a/gateway/platforms/webhook.py
++++ b/gateway/platforms/webhook.py
+@@ -855,8 +855,10 @@ class WebhookAdapter(BasePlatformAdapter):
+         """Close the one-shot per-delivery session: ``prune_sessions`` only reaps rows with ``ended_at`` set, so
+         unclosed webhook sessions leak unbounded. Fires at the true end of the run; ``end_session()`` is
+         first-reason-wins."""
+-        self._settle_delivery(event.source.chat_id, outcome)
+-        await self._end_webhook_session(event, event.source.chat_id)
++        try:
++            self._settle_delivery(event.source.chat_id, outcome)
++        finally:  # a failed relaunch must not leave the one-shot session open
++            await self._end_webhook_session(event, event.source.chat_id)
+ 
+     async def _end_webhook_session(self, event: MessageEvent, session_chat_id: str) -> None:
+         """Mark the per-delivery session ended via ``SessionDB.end_session`` (never a hand-written UPDATE),

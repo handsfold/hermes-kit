@@ -1,0 +1,28 @@
+From c5dc2156e5b26a67b576cb72b51b85865790e2c2 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] =?UTF-8?q?Kanban=20:=20boucle=20relecteur/constructeur=20?=
+ =?UTF-8?q?muette,=20d=C3=A9cision=20humaine=20en=20fran=C3=A7ais=20simple?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ locales/fr.yaml | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/locales/fr.yaml b/locales/fr.yaml
+index d96f9bbb6ac..b1c76c3b606 100644
+--- a/locales/fr.yaml
++++ b/locales/fr.yaml
+@@ -261,8 +261,8 @@ gateway:
+       changes_default_reason: "le retour du relecteur exige des modifications"
+       reviewer_suffix: " — relecteur @{reviewer}"
+       implementer_suffix: " → implémenteur @{implementer}"
+-      changes_requested: "🛑 {board_tag}Kanban {task_id} : la revue a demandé des modifications/BLOCK : {reason}{provenance}"
+-      triage: "🛑 {head} envoyée en TRIAGE — {why}{recurrences}{reason}"
++      changes_requested: ""
++      triage: "🛑 À décider : {head}{reason}"
+       triage_decision: "nécessite une décision humaine"
+       triage_attention: "à l'attention de l'orchestration"
+       triage_recurrences: " (bloquée {value} fois pour la même cause)"

@@ -1,0 +1,36 @@
+From 52561a74b9135f36fb7cf8981092223bc1020375 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] =?UTF-8?q?Kanban=20:=20r=C3=A9sum=C3=A9=20de=20fin=20r?=
+ =?UTF-8?q?=C3=A9dig=C3=A9=20pour=20le=20propri=C3=A9taire,=20d=C3=A9tails?=
+ =?UTF-8?q?=20techniques=20dans=20metadata?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ tools/kanban_tools_schemas.py | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/tools/kanban_tools_schemas.py b/tools/kanban_tools_schemas.py
+index ec5a72610e0..dab5ba05509 100644
+--- a/tools/kanban_tools_schemas.py
++++ b/tools/kanban_tools_schemas.py
+@@ -110,9 +110,14 @@ KANBAN_COMPLETE_SCHEMA = _schema(
+     {
+         "task_id": _prop("string", _DESC_TASK_ID_DEFAULT),
+         "summary": _prop("string", (
+-                "Human-readable handoff, 1-3 sentences. Appears in "
+-                "Run History on the dashboard and in downstream "
+-                "workers' context."
++                "Human-readable handoff, 1-3 short sentences. It is "
++                "sent as-is to the owner's chat, so write it for a "
++                "non-technical reader in their language: what changed "
++                "for them, what is still not checked, what they must "
++                "do. No commit hashes, ids, file names, cookies, "
++                "percentages or tool names; put those in ``metadata``. "
++                "Also shown in Run History and downstream workers' "
++                "context."
+         )),
+         "metadata": _prop("object", (
+                 "Free-form dict of structured facts about this "

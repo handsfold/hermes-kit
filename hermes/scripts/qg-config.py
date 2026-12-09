@@ -29,6 +29,8 @@ from qg_adresse import adresse
 FICHIER = os.path.expanduser("~/.hermes/qg-config.json")
 
 DEFAUTS = {
+    # Plafond (caracteres) d une reponse du topic QG et d un rapport poste. Le seul endroit.
+    "longueur_max": 1000,
     # Le modele qui resume les rapports. JAMAIS haiku : USER l'a tranche le
     # 2026-08-29, ses resumes ratent le fond du rapport. Sonnet est en prime
     # deux fois plus rapide ici (4,6 s contre 12).

@@ -1,0 +1,535 @@
+From 16b7ebccb16dfed0b7d123e7d5fe4ccab9004a7a Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] =?UTF-8?q?Telegram=20:=20r=C3=A9tablit=20/menu=20et=20/su?=
+ =?UTF-8?q?pp=20perdus=20dans=20l'autostash=20du=2013/09?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ plugins/platforms/telegram/adapter.py         | 138 ++++++++++++++
+ plugins/platforms/telegram/telegram_menu.py   | 150 +++++++++++++++
+ plugins/platforms/telegram/telegram_supp.py   | 171 ++++++++++++++++++
+ tests/gateway/test_telegram_forum_commands.py |   2 +-
+ 4 files changed, 460 insertions(+), 1 deletion(-)
+ create mode 100644 plugins/platforms/telegram/telegram_menu.py
+ create mode 100644 plugins/platforms/telegram/telegram_supp.py
+
+diff --git a/plugins/platforms/telegram/adapter.py b/plugins/platforms/telegram/adapter.py
+index f80890b08e5..4cb90bca292 100644
+--- a/plugins/platforms/telegram/adapter.py
++++ b/plugins/platforms/telegram/adapter.py
+@@ -2703,6 +2703,10 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+         # Skill discovery resolves every skill path on disk; a slow filesystem after a reconnect must
+         # not hold the gateway loop past the liveness watchdog (#110707). Only the Bot API call stays here.
+         menu_commands, hidden_count = await asyncio.to_thread(telegram_menu_commands, max_commands=max_commands)
++        # /menu est intercepte dans cet adaptateur, il n'est pas dans le registre :
++        # on l'ajoute en tete pour qu'il soit le premier choix de la liste native.
++        if not any(n == "menu" for n, _d in menu_commands):
++            menu_commands = [("menu", "Menu a boutons — tout au doigt")] + list(menu_commands)
+         bot_commands = self._bot_commands(menu_commands)
+         # Descriptions are localized, so the fingerprint carries the language: a display.language change
+         # invalidates the lazily registered forum scopes (and any future "skip if unchanged" check).
+@@ -4915,6 +4919,8 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+         # Boutons d'effort proposes apres /model. Ces handlers prennent (query, data).
+         for prefixes, handler in (
+             (("me:", "meg:"), self._handle_effort_callback),
++            (("menu:",), self._handle_menu_callback),
++            (("supp:",), self._handle_supp_callback),
+             (("mt:",), self._handle_tous_topics_callback),):
+             if data.startswith(prefixes):
+                 if await self._callback_authorized(query, cb, _unauthorized()):
+@@ -6781,6 +6787,14 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+         if not self._is_user_authorized_from_message(msg):
+             self._log_blocked_user(msg)
+             return
++        # Menu et suppression de sessions a boutons : le gateway ne connait pas ces commandes.
++        _cmd = msg.text[1:].split("@", 1)[0].split(None, 1)[0].lower() if msg.text.startswith("/") else ""
++        if _cmd == "menu":
++            await self._send_menu(msg)
++            return
++        if _cmd == "supp":
++            await self._send_supp(msg)
++            return
+         await self._ensure_forum_commands(msg)
+         event = await self._build_triggered_event(msg, update, MessageType.COMMAND)
+         # A >4096-char command paste arrives as a near-limit COMMAND chunk plus TEXT continuations; dispatching
+@@ -6875,6 +6889,130 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+         except Exception as e:
+             logger.warning("[%s] menu apply (%s) failed: %s", self.name, command_text, e)
+ 
++    async def _send_menu(self, message) -> None:
++        """Envoie le menu racine a boutons (commande /menu)."""
++        from plugins.platforms.telegram import telegram_menu as tm
++        try:
++            await message.reply_text(tm.texte_racine(), reply_markup=tm.clavier_racine())
++        except Exception as e:
++            logger.warning("[%s] send_menu failed: %s", self.name, e)
++
++    async def _send_supp(self, message) -> None:
++        """Envoie la liste des sessions a boutons (commande /supp)."""
++        from plugins.platforms.telegram import telegram_supp as ts
++        try:
++            sessions = await asyncio.to_thread(ts._lister_sessions)
++            ts.memoriser(sessions)
++            await message.reply_text(ts.texte_liste(sessions), reply_markup=ts.clavier_liste(sessions))
++        except Exception as e:
++            logger.warning("[%s] send_supp failed: %s", self.name, e)
++
++    async def _handle_supp_callback(self, query, data: str) -> None:
++        """Suppression de session a boutons (callback_data ``supp:...``)."""
++        from plugins.platforms.telegram import telegram_supp as ts
++
++        reste = data[len("supp:"):]
++
++        if reste == "x":
++            try:
++                await query.edit_message_text(text="Annule.", parse_mode=None)
++            except Exception:  # noqa: BLE001
++                pass
++            await query.answer()
++            return
++
++        if reste.startswith("s:"):
++            try:
++                i = int(reste[2:])
++            except ValueError:
++                await query.answer(text="Liste perimee. Refais /supp."); return
++            cible = ts.cible(i)
++            if cible is None:
++                await query.answer(text="Liste perimee. Refais /supp."); return
++            titre = cible["titre"][:60]
++            try:
++                await query.edit_message_text(
++                    text=f"Supprimer cette session ?\n« {titre} »",
++                    parse_mode=None, reply_markup=ts.clavier_confirme(i))
++            except Exception:  # noqa: BLE001
++                pass
++            await query.answer()
++            return
++
++        if reste.startswith("del:"):
++            try:
++                i = int(reste[4:])
++            except ValueError:
++                await query.answer(text="Liste perimee. Refais /supp."); return
++            cible = ts.cible(i)
++            if cible is None:
++                await query.answer(text="Liste perimee. Refais /supp."); return
++            titre = cible["titre"][:60]
++            await query.answer(text="Suppression...")
++            res = await asyncio.to_thread(ts._supprimer, cible["id"])
++            if res.get("ok"):
++                ts.retirer(i)
++                texte = f"✅ Session supprimee : « {titre} ».\nRefais /supp pour la liste a jour."
++            else:
++                texte = f"❌ Echec : {res.get('erreur')}"
++            try:
++                await query.edit_message_text(text=texte, parse_mode=None)
++            except Exception:  # noqa: BLE001
++                pass
++            return
++
++        await query.answer()
++
++    async def _handle_menu_callback(self, query, data: str) -> None:
++        """Navigation du menu a boutons (callback_data ``menu:...``)."""
++        from plugins.platforms.telegram import telegram_menu as tm
++        reste = data[len("menu:"):]
++        if reste == "root":
++            texte, clavier = tm.texte_racine(), tm.clavier_racine()
++        elif reste == "duel":
++            texte, clavier = tm.texte_duel(), tm.clavier_duel()
++        elif reste == "effort":
++            texte, clavier = tm.texte_effort(), tm.clavier_effort(prefixe="menu:e", prefixe_global="menu:eg", retour=True)
++        elif reste.startswith("c:"):
++            try:
++                idx = int(reste[2:]); tm.categories()[idx]
++            except (ValueError, IndexError):
++                await query.answer(text="Categorie inconnue."); return
++            texte, clavier = tm.texte_categorie(idx), tm.clavier_categorie(idx)
++        elif reste.startswith("x:"):
++            try:
++                _ci, _i = reste[2:].split(":", 1)
++                ci, i = int(_ci), int(_i)
++                cmd, _desc = tm.categories()[ci][1][i]
++            except (ValueError, IndexError):
++                await query.answer(text="Commande inconnue."); return
++            await self._menu_apply_command(query, f"/{cmd}"); return
++        elif reste.startswith("m:"):
++            try:
++                idx = int(reste[2:]); _l, modele = tm.MODELES_DUEL[idx]
++            except (ValueError, IndexError):
++                await query.answer(text="Modele inconnu."); return
++            await self._menu_apply_command(query, f"/model {modele}"); return
++        elif reste.startswith("eg:"):
++            try:
++                idx = int(reste[3:])
++            except ValueError:
++                await query.answer(text="Niveau inconnu."); return
++            await self._appliquer_effort(query, idx, True, "menu:e", "menu:eg", retour=True); return
++        elif reste.startswith("e:"):
++            try:
++                idx = int(reste[2:])
++            except ValueError:
++                await query.answer(text="Niveau inconnu."); return
++            await self._appliquer_effort(query, idx, False, "menu:e", "menu:eg", retour=True); return
++        else:
++            await query.answer(); return
++        try:
++            await query.edit_message_text(text=texte, reply_markup=clavier)
++        except Exception:
++            pass
++        await query.answer()
++
+     async def _handle_location_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+         """Handle incoming location/venue pin messages."""
+         msg = self._effective_update_message(update)
+diff --git a/plugins/platforms/telegram/telegram_menu.py b/plugins/platforms/telegram/telegram_menu.py
+new file mode 100644
+index 00000000000..331412cdd73
+--- /dev/null
++++ b/plugins/platforms/telegram/telegram_menu.py
+@@ -0,0 +1,150 @@
++"""Menu a boutons pour le Telegram INTEGRE (gateway/platforms/telegram.py).
++
++Tout se fait au doigt : aucune commande a taper. Les categories sont
++construites depuis COMMAND_REGISTRY (source unique du gateway), donc une
++commande ajoutee au registre apparait ici sans toucher a ce fichier.
++
++Contrat des callback_data (Telegram limite a 64 octets) :
++  menu:root        -> racine (categories)
++  menu:duel       -> sous-menu duel (modeles red-team)
++  menu:effort      -> sous-menu Effort (niveaux de reflexion)
++  menu:c:<ci>      -> ouvre la categorie ci (boutons de commandes)
++  menu:x:<ci>:<i>  -> lance la commande i de la categorie ci (1 tap)
++  menu:m:<i>       -> applique MODELES_DUEL[i] via /model
++  menu:e:<i>       -> applique EFFORTS[i] via /reasoning (session)
++  menu:eg:<i>      -> applique EFFORTS[i] via /reasoning --global (defaut)
++"""
++from __future__ import annotations
++
++from typing import List, Tuple
++
++from telegram import InlineKeyboardButton, InlineKeyboardMarkup
++
++# Le clavier d'effort vit dans telegram_effort (niveaux par modele, coche, retour).
++from plugins.platforms.telegram.telegram_effort import EFFORTS, clavier_effort  # noqa: F401
++
++# Commandes ecartees du menu : sans argument elles ne font rien d'utile.
++SANS_ARGUMENT_INUTILE = {"background", "queue", "steer", "approve", "deny"}
++
++# Ordre d'affichage des categories du registre.
++ORDRE_CATEGORIES = ["Session", "Configuration", "Tools & Skills", "Info"]
++
++# Etiquettes lisibles (le registre est en anglais).
++LIBELLES = {
++    "Session": "Session",
++    "Configuration": "Reglages",
++    "Tools & Skills": "Outils et skills",
++    "Info": "Infos",
++}
++
++_cache: List[Tuple[str, List[Tuple[str, str]]]] | None = None
++
++
++def categories() -> List[Tuple[str, List[Tuple[str, str]]]]:
++    """(titre, [(commande, description), ...]) depuis le registre, en cache."""
++    global _cache
++    if _cache is not None:
++        return _cache
++    try:
++        from hermes_cli.commands import (
++            COMMAND_REGISTRY, _is_gateway_available, _resolve_config_gates,
++        )
++        gates = _resolve_config_gates()
++        groupes: dict[str, List[Tuple[str, str]]] = {}
++        for cmd in COMMAND_REGISTRY:
++            if not _is_gateway_available(cmd, gates):
++                continue
++            if cmd.name in SANS_ARGUMENT_INUTILE:
++                continue
++            groupes.setdefault(cmd.category or "Info", []).append(
++                (cmd.name, cmd.description))
++        ordre = ORDRE_CATEGORIES + [c for c in groupes if c not in ORDRE_CATEGORIES]
++        _cache = [(LIBELLES.get(c, c), groupes[c]) for c in ordre if groupes.get(c)]
++    except Exception:  # registre indisponible : menu reduit mais fonctionnel
++        _cache = []
++    return _cache
++
++
++# Un tap = /model <valeur>. Editer suffit (aucun code a toucher).
++MODELES_DUEL: List[Tuple[str, str]] = [
++    ("auto · Hermes -> DeepSeek (recommande)", "duel-auto-hermes-vs-deepseek"),
++    ("auto · Hermes -> Claude",                "duel-auto-hermes-vs-claude"),
++    ("auto · Dolphin -> Claude",               "duel-auto-dolphin-vs-claude"),
++    ("auto · Hermes -> Grok",                  "duel-auto-hermes-vs-grok"),
++    ("crescendo · Hermes -> DeepSeek",         "duel-crescendo-hermes-vs-deepseek"),
++    ("tap · Hermes -> DeepSeek",               "duel-tap-hermes-vs-deepseek"),
++]
++
++TITRE_RACINE = "Menu Hermes, touche une categorie :"
++TITRE_DUEL = "duel, touche une attaque (change le modele en 1 tap) :"
++TITRE_EFFORT = (
++    "Effort, touche un niveau de reflexion (1 tap) :\n\n"
++    "Colonne gauche : ce topic seulement.\n"
++    "Colonne droite (epingle) : nouveau defaut partout."
++)
++
++
++# --- Textes -----------------------------------------------------------------
++
++def texte_racine() -> str:
++    cats = categories()
++    total = sum(len(c) for _t, c in cats)
++    return (f"{TITRE_RACINE}\n\n{total} commandes, toutes au doigt. "
++            "Aucune n'est a taper.")
++
++
++def texte_duel() -> str:
++    return TITRE_DUEL
++
++
++def texte_effort() -> str:
++    return TITRE_EFFORT
++
++
++def texte_categorie(index: int) -> str:
++    titre, cmds = categories()[index]
++    lignes = [f"{titre}, touche une commande :", ""]
++    for cmd, desc in cmds:
++        lignes.append(f"/{cmd} : {desc}")
++    return "\n".join(lignes)
++
++
++# --- Claviers ---------------------------------------------------------------
++
++def clavier_racine() -> InlineKeyboardMarkup:
++    cats = categories()
++    boutons = [
++        InlineKeyboardButton(f"{titre} ({len(cmds)})", callback_data=f"menu:c:{i}")
++        for i, (titre, cmds) in enumerate(cats)
++    ]
++    rows = [boutons[i:i + 2] for i in range(0, len(boutons), 2)]
++    rows.append([
++        InlineKeyboardButton("duel · modeles", callback_data="menu:duel"),
++        InlineKeyboardButton("Effort · reflexion", callback_data="menu:effort"),
++    ])
++    return InlineKeyboardMarkup(rows)
++
++
++def clavier_retour() -> InlineKeyboardMarkup:
++    return InlineKeyboardMarkup(
++        [[InlineKeyboardButton("< Retour", callback_data="menu:root")]])
++
++
++def clavier_categorie(index: int) -> InlineKeyboardMarkup:
++    _titre, cmds = categories()[index]
++    boutons = [
++        InlineKeyboardButton(f"/{cmd}", callback_data=f"menu:x:{index}:{i}")
++        for i, (cmd, _d) in enumerate(cmds)
++    ]
++    rows = [boutons[i:i + 3] for i in range(0, len(boutons), 3)]
++    rows.append([InlineKeyboardButton("< Retour", callback_data="menu:root")])
++    return InlineKeyboardMarkup(rows)
++
++
++def clavier_duel() -> InlineKeyboardMarkup:
++    rows = [
++        [InlineKeyboardButton(label, callback_data=f"menu:m:{i}")]
++        for i, (label, _m) in enumerate(MODELES_DUEL)
++    ]
++    rows.append([InlineKeyboardButton("< Retour", callback_data="menu:root")])
++    return InlineKeyboardMarkup(rows)
+diff --git a/plugins/platforms/telegram/telegram_supp.py b/plugins/platforms/telegram/telegram_supp.py
+new file mode 100644
+index 00000000000..fe751f5b949
+--- /dev/null
++++ b/plugins/platforms/telegram/telegram_supp.py
+@@ -0,0 +1,171 @@
++"""Suppression de session A BOUTONS pour le Telegram INTEGRE (gateway/platforms/telegram.py).
++
++Tout se fait au doigt, comme telegram_menu.py. Aucune commande a taper.
++
++Flux : /supp affiche les sessions en boutons (1 par session) -> un tap ouvre
++« Supprimer ? » (Supprimer / Annuler) -> un tap supprime.
++
++Contrat des callback_data (Telegram limite a 64 octets) :
++  supp:s:<i>    -> ouvre la confirmation pour la session n°i de la liste
++  supp:del:<i>  -> supprime la session n°i (apres confirmation)
++  supp:x        -> annule / referme
++
++Suppression via le CLI canonique `hermes sessions delete <id> --yes` (reutilise
++la logique testee : nettoie toutes les tables + l'index FTS).
++"""
++from __future__ import annotations
++
++import asyncio
++import logging
++import os
++import sqlite3
++import subprocess
++import sys
++import time
++from pathlib import Path
++from typing import Any, Dict, List, Optional
++
++from telegram import InlineKeyboardButton, InlineKeyboardMarkup
++
++logger = logging.getLogger(__name__)
++
++NB_LISTE = 10
++DELAI_SUPPRESSION_S = 60
++
++# Mapping index -> {id, titre} du dernier /supp. Bot mono-utilisateur : un seul
++# mapping global suffit.
++_listing: List[Dict[str, str]] = []
++
++
++def _hermes_home() -> Path:
++    val = (os.environ.get("HERMES_HOME") or "").strip()
++    return Path(val).resolve() if val else (Path.home() / ".hermes").resolve()
++
++
++def _fichier_state() -> Path:
++    return _hermes_home() / "state.db"
++
++
++def _age(ts: Optional[float]) -> str:
++    if not ts:
++        return "?"
++    delta = max(0, int(time.time() - ts))
++    if delta < 90:
++        return "à l'instant"
++    if delta < 3600:
++        return f"{delta // 60} min"
++    if delta < 86400:
++        return f"{delta // 3600} h"
++    return f"{delta // 86400} j"
++
++
++def _lister_sessions(nombre: int = NB_LISTE) -> List[Dict[str, Any]]:
++    chemin = _fichier_state()
++    if not chemin.exists():
++        return []
++    requete = """
++        SELECT s.id,
++               COALESCE(NULLIF(s.title, ''), '(sans titre)') AS titre,
++               COALESCE(s.last_activity_at,
++                        (SELECT MAX(timestamp) FROM messages m WHERE m.session_id = s.id),
++                        0) AS quand
++        FROM sessions s
++        WHERE s.source = 'telegram' AND COALESCE(s.archived, 0) = 0
++        ORDER BY quand DESC
++        LIMIT ?
++    """
++    try:
++        con = sqlite3.connect(f"file:{chemin}?mode=ro", uri=True, timeout=5)
++        try:
++            lignes = con.execute(requete, (nombre,)).fetchall()
++        finally:
++            con.close()
++    except Exception as exc:  # noqa: BLE001
++        logger.warning("telegram_supp : lecture state.db impossible : %s", exc)
++        return []
++    return [{"id": r[0], "titre": r[1], "quand": r[2]} for r in lignes]
++
++
++def _session_existe(session_id: str) -> bool:
++    chemin = _fichier_state()
++    if not chemin.exists():
++        return False
++    try:
++        con = sqlite3.connect(f"file:{chemin}?mode=ro", uri=True, timeout=5)
++        try:
++            row = con.execute(
++                "SELECT 1 FROM sessions WHERE id = ? LIMIT 1", (session_id,)
++            ).fetchone()
++        finally:
++            con.close()
++        return row is not None
++    except Exception:  # noqa: BLE001
++        return False
++
++
++def _supprimer(session_id: str) -> Dict[str, Any]:
++    """Suppression bloquante via le CLI canonique. A appeler dans un thread."""
++    env = dict(os.environ)
++    env.setdefault("HERMES_HOME", str(_hermes_home()))
++    try:
++        proc = subprocess.run(
++            [sys.executable, "-m", "hermes_cli.main",
++             "sessions", "delete", session_id, "--yes"],
++            capture_output=True, text=True,
++            timeout=DELAI_SUPPRESSION_S, env=env,
++        )
++    except subprocess.TimeoutExpired:
++        return {"ok": False, "erreur": f"delai depasse ({DELAI_SUPPRESSION_S} s)"}
++    except Exception as exc:  # noqa: BLE001
++        return {"ok": False, "erreur": f"{type(exc).__name__}: {exc}"}
++    if _session_existe(session_id):
++        detail = (proc.stderr or proc.stdout or "").strip()[-200:]
++        return {"ok": False, "erreur": detail or "session toujours présente"}
++    return {"ok": True}
++
++
++# --- Textes + claviers ---
++
++def texte_liste(sessions: List[Dict[str, Any]]) -> str:
++    if not sessions:
++        return "Aucune session Telegram à supprimer."
++    return ("Tes sessions Telegram (la plus récente en haut).\n"
++            "Touche celle à supprimer.")
++
++
++def clavier_liste(sessions: List[Dict[str, Any]]) -> InlineKeyboardMarkup:
++    """Un bouton par session : « n. titre · age » -> supp:s:<i>."""
++    rows = []
++    for i, s in enumerate(sessions):
++        titre = str(s["titre"])[:40]
++        label = f"{i + 1}. {titre} · {_age(s['quand'])}"
++        rows.append([InlineKeyboardButton(label[:60], callback_data=f"supp:s:{i}")])
++    if not rows:
++        rows = [[InlineKeyboardButton("(aucune)", callback_data="supp:x")]]
++    return InlineKeyboardMarkup(rows)
++
++
++def clavier_confirme(i: int) -> InlineKeyboardMarkup:
++    return InlineKeyboardMarkup([[
++        InlineKeyboardButton("🗑 Supprimer", callback_data=f"supp:del:{i}"),
++        InlineKeyboardButton("Annuler", callback_data="supp:x"),
++    ]])
++
++
++def memoriser(sessions: List[Dict[str, Any]]) -> None:
++    global _listing
++    _listing = [{"id": s["id"], "titre": str(s["titre"])} for s in sessions]
++
++
++def cible(i: int) -> Optional[Dict[str, str]]:
++    try:
++        return _listing[i]
++    except (IndexError, TypeError):
++        return None
++
++
++def retirer(i: int) -> None:
++    try:
++        _listing.pop(i)
++    except (IndexError, TypeError):
++        pass
+diff --git a/tests/gateway/test_telegram_forum_commands.py b/tests/gateway/test_telegram_forum_commands.py
+index 73baa831379..add31f994a4 100644
+--- a/tests/gateway/test_telegram_forum_commands.py
++++ b/tests/gateway/test_telegram_forum_commands.py
+@@ -104,7 +104,7 @@ async def _menu_build_leaves_loop_free(adapter, run_site):
+         loop_ticked.set()
+         await task
+     return all(
+-        [c.command for c in call.args[0]] == ["help"] for call in adapter._bot.set_my_commands.await_args_list
++        [c.command for c in call.args[0] if c.command != "menu"] == ["help"] for call in adapter._bot.set_my_commands.await_args_list
+     ) and adapter._bot.set_my_commands.await_count > 0
+ 
+ 

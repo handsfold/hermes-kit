@@ -1,0 +1,193 @@
+From 612c1df3e7bca941e547a47f7c18fd6335d8b53f Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] Concision du final : les profils sans bloc final_brevity
+ heritent de la config racine
+
+---
+ agent/final_brevity.py            | 65 ++++++++++++++++++++++++++-----
+ tests/agent/test_final_brevity.py | 65 +++++++++++++++++++++++++++++++
+ 2 files changed, 121 insertions(+), 9 deletions(-)
+
+diff --git a/agent/final_brevity.py b/agent/final_brevity.py
+index 374c1017ccd..ebf0eac2f35 100644
+--- a/agent/final_brevity.py
++++ b/agent/final_brevity.py
+@@ -23,11 +23,19 @@ import re
+ from typing import Any, Optional
+ 
+ DEFAULT_MAX_LINES, DEFAULT_MAX_CHARS, MAX_REWRITES = 5, 400, 1
+-# Same exemption vocabulary as the Claude Code Stop hook (~/.claude/hooks/message-court.py).
++# Only an explicit request for a long answer exempts it ("détails", "en détail", "fais un
++# rapport", "version longue", "in detail"...). A word like "rapport" or "liste" inside an
++# ordinary question does not, and a negated request ("pas de détails", "sans rapport") never does.
+ _DEFAULT_EXEMPT = (
+-    r"\b(?:rapports?|d[ée]tail\w*|details?|topos?|bilans?|expliqu\w*|explain\w*|listes?|compar\w*"
+-    r"|version longue|en entier|compl[eè]te?s?|propositions?|tout me dire|report)\b"
++    r"^\W*(?:plus\s+de\s+|more\s+)?d[ée]tails?\W*$"
++    r"|\b(?:en\s+d[ée]tails?|d[ée]taill(?:e|es|ez|er)\b|in\s+detail|version\s+(?:longue|compl[eè]te)"
++    r"|en\s+entier|full\s+(?:report|version|details))"
++    r"|\b(?:donne|fai[st]|envoie|[ée]cri[st]|r[ée]dige|montre|veux|voudrais|besoin|give|write|send|want)\w*"
++    r"(?:-moi)?\s+(?:moi\s+|me\s+)?(?:un\s+|le\s+|les\s+|des\s+|de\s+|d'|tous\s+les\s+|plus\s+de\s+|a\s+|the\s+|more\s+)?"
++    r"(?:rapport|d[ée]tails?|bilan\s+d[ée]taill\w*|report|details)\b"
+ )
++_NEGATION = re.compile(r"\b(?:pas|sans|ni|jamais|no|not|without|never)\b[^.!?\n]{0,15}$", re.IGNORECASE)
++_NEG_AFTER = re.compile(r"^\W*pas\b", re.IGNORECASE)
+ NUDGE = (
+     "[System: your final answer is too long for this chat: {lines} lines, {chars} characters "
+     "(max {max_lines} lines, {max_chars} characters outside code blocks). Rewrite it in at most "
+@@ -37,13 +45,50 @@ NUDGE = (
+ )
+ 
+ 
+-# Quoted text is not the user's own request: a reply quote or "> " lines saying "détails"
+-# must not exempt the answer.
+-_QUOTED = re.compile(r'\[Replying to[^\]:]*: "(?s:.*?)"\]|^[ \t]*>.*$', re.MULTILINE)
++# Only the user's own words count: reply quotes, "> " lines, system/memory notes and
++# compaction summaries injected into the message are not a request from the user.
++_QUOTED = re.compile(
++    r'\[Replying to[^\]:]*: "(?s:.*?)"\]|^[ \t]*>.*$|<memory-context>(?s:.*?)</memory-context>'
++    r"|^\[(?:System|SYSTEM|CONTEXT|Note)\b(?s:.*?)\][ \t]*$",
++    re.MULTILINE,
++)
++_SUMMARY_END = "--- END OF CONTEXT SUMMARY"
+ 
+ 
+ def own_request(user_message: Any) -> str:
+-    return _QUOTED.sub("", user_message) if isinstance(user_message, str) else ""
++    if not isinstance(user_message, str):
++        return ""
++    if _SUMMARY_END in user_message:
++        user_message = user_message.split(_SUMMARY_END, 1)[1].split("\n", 1)[-1]
++    elif "[CONTEXT COMPACTION" in user_message:
++        return ""
++    return _QUOTED.sub("", user_message)
++
++
++def asks_for_details(pattern: re.Pattern[str], user_message: Any) -> bool:
++    """True when the user's own words explicitly ask for a long answer (not negated)."""
++    text = own_request(user_message)
++    for m in pattern.finditer(text):
++        if not (_NEGATION.search(text[:m.start()]) or _NEG_AFTER.search(text[m.end():])):
++            return True
++    return False
++
++
++def _root_brevity_block() -> Optional[dict]:
++    """Profiles without their own ``final_brevity`` block inherit the root config's one,
++    so one setting covers every profile, group and topic; a profile block (even
++    ``enabled: false``) still overrides it."""
++    try:
++        import yaml
++        from hermes_constants import get_default_hermes_root, get_hermes_home
++        root = get_default_hermes_root()
++        if root.resolve() == get_hermes_home().resolve():
++            return None
++        data = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8")) or {}
++        block = (data.get("agent") or {}).get("final_brevity")
++        return block if isinstance(block, dict) else None
++    except Exception:
++        return None
+ 
+ 
+ def brevity_config(platform: Any, config: Optional[dict] = None) -> Optional[dict]:
+@@ -55,6 +100,8 @@ def brevity_config(platform: Any, config: Optional[dict] = None) -> Optional[dic
+         except Exception:
+             return None
+     cfg = ((config or {}).get("agent") or {}).get("final_brevity") if isinstance(config, dict) else None
++    if cfg is None:
++        cfg = _root_brevity_block()
+     if not isinstance(cfg, dict) or cfg.get("enabled") is False:
+         return None
+     plat = getattr(platform, "value", platform)
+@@ -64,7 +111,7 @@ def brevity_config(platform: Any, config: Optional[dict] = None) -> Optional[dic
+     return {
+         "max_lines": int(cfg.get("max_lines") or DEFAULT_MAX_LINES),
+         "max_chars": int(cfg.get("max_chars") or DEFAULT_MAX_CHARS),
+-        "exempt": re.compile(cfg.get("exempt_pattern") or _DEFAULT_EXEMPT, re.IGNORECASE),
++        "exempt": re.compile(cfg.get("exempt_pattern") or _DEFAULT_EXEMPT, re.IGNORECASE | re.MULTILINE),
+     }
+ 
+ 
+@@ -80,7 +127,7 @@ def brevity_nudge(agent: Any, final_response: Any, user_message: Any) -> Optiona
+     if getattr(agent, "_brevity_rewrites", 0) >= MAX_REWRITES or not final_response:
+         return None
+     cfg = brevity_config(getattr(agent, "platform", None))
+-    if cfg is None or cfg["exempt"].search(own_request(user_message)):
++    if cfg is None or asks_for_details(cfg["exempt"], user_message):
+         return None
+     lines, chars = measure(str(final_response))
+     if lines <= cfg["max_lines"] and chars <= cfg["max_chars"]:
+diff --git a/tests/agent/test_final_brevity.py b/tests/agent/test_final_brevity.py
+index c42bc032226..2e4c6afbd0a 100644
+--- a/tests/agent/test_final_brevity.py
++++ b/tests/agent/test_final_brevity.py
+@@ -17,3 +17,68 @@ def test_measure_skips_code_and_media():
+ def test_quotes_are_not_the_users_request():
+     assert own_request('[Replying to Bot: "les détails\nici"]\n\nok') == "\n\nok"
+     assert own_request("> détails\nfais court") == "\nfais court"
++
++
++def _asks(msg):
++    from agent.final_brevity import asks_for_details
++    return asks_for_details(brevity_config("telegram", CFG)["exempt"], msg)
++
++
++def test_explicit_request_for_details_exempts():
++    for m in ("détails", "Détails ?", "explique en détail", "détaille le plan", "fais-moi un rapport",
++              "donne les détails", "je veux la version longue", "give me a full report", "explain in detail"):
++        assert _asks(m), m
++
++
++def test_ordinary_or_negated_messages_do_not_exempt():
++    for m in ("le rapport est prêt ?", "liste les fichiers", "explique pourquoi ça plante", "compare A et B",
++              "complète la config", "des propositions ?", "pas de détails", "sans détails stp",
++              "je ne veux pas de rapport", "ne détaille pas", "pas besoin de détails", "no details please",
++              "tu as lu le rapport de vente ?"):
++        assert not _asks(m), m
++
++
++def test_injected_notes_and_summaries_are_not_the_users_request():
++    note = "[System note: The following is recalled memory: USER veut des détails]\n\nça marche ?"
++    assert not _asks(note)
++    assert not _asks("<memory-context>\nrapport complet en détail\n</memory-context>\nok ?")
++    summary = "[CONTEXT COMPACTION — REFERENCE ONLY] x\nfais-moi un rapport\n--- END OF CONTEXT SUMMARY — respond ---\nstatut ?"
++    assert not _asks(summary)
++    assert _asks(summary.replace("statut ?", "donne les détails"))
++    assert not _asks("[CONTEXT COMPACTION — REFERENCE ONLY] fais-moi un rapport en détail")
++
++
++def _homes(tmp_path, monkeypatch, profile_block):
++    root = tmp_path / "root"
++    prof = root / "profiles" / "ami"
++    prof.mkdir(parents=True)
++    (root / "config.yaml").write_text("agent:\n  final_brevity:\n    platforms: [telegram]\n    max_lines: 5\n    max_chars: 400\n")
++    (prof / "config.yaml").write_text(profile_block)
++    monkeypatch.setenv("HERMES_HOME", str(prof))
++    import hermes_constants
++    monkeypatch.setattr(hermes_constants, "_get_platform_default_hermes_home", lambda: root)
++    monkeypatch.setattr(hermes_constants, "_default_hermes_root_memo", None)
++    import yaml
++    return yaml.safe_load(profile_block) or {}
++
++
++def test_profile_without_block_inherits_root(tmp_path, monkeypatch):
++    cfg = _homes(tmp_path, monkeypatch, "model: x\n")
++    got = brevity_config("telegram", cfg)
++    assert got and got["max_lines"] == 5 and got["max_chars"] == 400
++
++
++def test_profile_block_overrides_root(tmp_path, monkeypatch):
++    cfg = _homes(tmp_path, monkeypatch, "agent:\n  final_brevity:\n    enabled: false\n")
++    assert brevity_config("telegram", cfg) is None
++
++
++def test_gate_ignores_chat_and_thread(tmp_path, monkeypatch):
++    from types import SimpleNamespace
++    from agent import final_brevity as fb
++    _homes(tmp_path, monkeypatch, "model: x\n")
++    monkeypatch.setattr("hermes_cli.config.load_config_readonly", dict)
++    long = "\n".join(f"ligne {i}" for i in range(9))
++    for chat, thread in (("-1001", "59391"), ("-1001", "12"), ("-1002", None), ("42", None)):
++        agent = SimpleNamespace(platform="telegram", chat_id=chat, thread_id=thread, _brevity_rewrites=0)
++        assert fb.brevity_nudge(agent, long, "salut"), (chat, thread)

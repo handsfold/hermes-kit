@@ -1,0 +1,125 @@
+From 1202f2d145803751fcb509c9ef90f180f5a17831 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] =?UTF-8?q?fix(webhook):=20reprendre=20une=20livraison=20c?=
+ =?UTF-8?q?oup=C3=A9e=20par=20un=20crash=20sans=20faux=20SUCCESS?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Les retours anticipés (file de restauration, slot occupé) ne soldent plus
+la livraison ni ne ferment la session ; une livraison pending sans reprise
+de session est relancée une fois avec son prompt stocké, sinon ERROR.
+---
+ gateway/platforms/webhook.py | 70 ++++++++++++++++++++++++++++++------
+ gateway/run_startup.py       |  2 ++
+ 2 files changed, 62 insertions(+), 10 deletions(-)
+
+diff --git a/gateway/platforms/webhook.py b/gateway/platforms/webhook.py
+index ba5e0779d3d..7e735920de0 100644
+--- a/gateway/platforms/webhook.py
++++ b/gateway/platforms/webhook.py
+@@ -461,14 +461,36 @@ class WebhookAdapter(BasePlatformAdapter):
+         self._save_delivery_state(state, path)
+         # A run that FAILED in a live process gets one same-process relaunch from the stored entry: producers such as
+         # the proxy POST once and never retry a 202. CANCELLED (restart) stays with resume_pending / delivery_ledger.
+-        if (outcome == ProcessingOutcome.FAILURE and self.is_connected
+-                and int(entry.get("attempts") or 0) < _DELIVERY_MAX_ATTEMPTS and isinstance(entry.get("delivery"), dict)):
+-            identity = _WebhookDeliveryIdentity.from_parts(
+-                entry.get("profile"), str(entry.get("route", "")), str(entry.get("delivery_id", "")))
+-            self._seen_deliveries[identity] = time.time()
+-            self._spawn_agent_run(entry.get("payload"), str(entry.get("prompt", "")), identity.delivery_id, time.time(),
+-                                  route_config={}, route_name=identity.route, profile=entry.get("profile"),
+-                                  event_type=str(entry.get("event_type", "")), delivery=entry["delivery"])
++        if outcome == ProcessingOutcome.FAILURE and self.is_connected:
++            self._relaunch_stored_delivery(entry)
++
++    def _relaunch_stored_delivery(self, entry: dict) -> bool:
++        """One relaunch of a stored pending delivery with its original prompt and target, capped by ``attempts``."""
++        if int(entry.get("attempts") or 0) >= _DELIVERY_MAX_ATTEMPTS or not isinstance(entry.get("delivery"), dict):
++            return False
++        identity = _WebhookDeliveryIdentity.from_parts(
++            entry.get("profile"), str(entry.get("route", "")), str(entry.get("delivery_id", "")))
++        self._seen_deliveries[identity] = time.time()
++        self._spawn_agent_run(entry.get("payload"), str(entry.get("prompt", "")), identity.delivery_id, time.time(),
++                              route_config={}, route_name=identity.route, profile=entry.get("profile"),
++                              event_type=str(entry.get("event_type", "")), delivery=entry["delivery"])
++        return True
++
++    def _resume_pending_covers(self, session_chat_id: str, entry: dict) -> Optional[bool]:
++        """True when the runner already promoted this delivery's session to resume_pending (it gets the one reprise);
++        None when no runner/session store is wired (no decision possible, so nothing is relaunched)."""
++        runner = self.gateway_runner
++        store = getattr(runner, "session_store", None)
++        key_fn = getattr(runner, "_session_key_for_source", None)
++        if store is None or key_fn is None or not callable(getattr(store, "lookup_by_session_key", None)):
++            return None
++        route = str(entry.get("route", ""))
++        source = self.build_source(chat_id=session_chat_id, chat_name=f"webhook/{route}", chat_type="webhook",
++                                   user_id=f"webhook:{route}", user_name=route)
++        if entry.get("profile") and isinstance(entry.get("profile"), str):
++            source.profile = entry["profile"]
++        session = store.lookup_by_session_key(key_fn(source))
++        return bool(session is not None and getattr(session, "resume_pending", False))
+ 
+     async def _recover_webhook_deliveries(self) -> int:
+         """After (re)connect: reload ``_delivery_info`` for every stored delivery so ``send()`` (and the
+@@ -494,8 +516,29 @@ class WebhookAdapter(BasePlatformAdapter):
+                 self._delivery_info[key] = delivery
+                 self._delivery_info_created[key] = now
+                 self._delivery_info_order.append((now, key))
+-        # No relaunch here: a run cut by the restart is resumed by resume_pending / delivery_ledger (one reprise only).
+-        return 0
++        # A run cut by the restart is resumed by resume_pending (one reprise only). A pending delivery killed before
++        # its turn marker was written has no such reprise: relaunch it once here, unless a run for it is live in
++        # this process (reconnect) or the attempt cap is reached (then the failure stays visible below).
++        relaunched = 0
++        for key, entry in list(state.items()):
++            if entry.get("status") != "pending" or key in self._pending_deliveries:
++                continue
++            try:
++                covered = self._resume_pending_covers(key, entry)
++            except Exception as exc:
++                logger.warning("[webhook] Cannot check resume_pending for delivery %s: %s", entry.get("delivery_id"), exc)
++                covered = None
++            if covered is not False:
++                continue
++            if self._relaunch_stored_delivery(entry):
++                relaunched += 1
++                logger.warning("[webhook] Delivery %s on route %s was cut before its turn started; relaunched once "
++                               "with its stored prompt", entry.get("delivery_id"), entry.get("route"))
++            else:
++                logger.error("[webhook] Delivery %s on route %s was cut before its turn started and reached the "
++                             "attempt cap (attempts=%s); its report was not delivered", entry.get("delivery_id"),
++                             entry.get("route"), entry.get("attempts"))
++        return relaunched
+ 
+     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
+         return {"name": chat_id, "type": "webhook"}
+@@ -873,6 +916,13 @@ class WebhookAdapter(BasePlatformAdapter):
+         """Close the one-shot per-delivery session: ``prune_sessions`` only reaps rows with ``ended_at`` set, so
+         unclosed webhook sessions leak unbounded. Fires at the true end of the run; ``end_session()`` is
+         first-reason-wins."""
++        # Queued during startup restore: the handler returned before any turn ran; the replay settles it.
++        if getattr(event, "_hermes_startup_restore_queued", False) and not getattr(event, "_hermes_startup_restore_replay", False):
++            return
++        # Merged into the busy slot (e.g. behind the auto-resume claim): the drain runs it and settles then.
++        if any(getattr(getattr(p, "source", None), "chat_id", None) == event.source.chat_id
++               for p in list(getattr(self, "_pending_messages", {}).values())):
++            return
+         try:
+             self._settle_delivery(event.source.chat_id, outcome)
+         finally:  # a failed relaunch must not leave the one-shot session open
+diff --git a/gateway/run_startup.py b/gateway/run_startup.py
+index faa801f4775..adc88dc2196 100644
+--- a/gateway/run_startup.py
++++ b/gateway/run_startup.py
+@@ -104,6 +104,8 @@ class GatewayStartupMixin:
+         if queue is None:
+             queue = self._startup_restore_queue = []
+         queue.append(event)
++        with suppress(Exception):  # lets on_processing_complete hooks ignore the handler's early return
++            event._hermes_startup_restore_queued = True
+         with suppress(Exception):
+             source = event.source
+             logger.info(

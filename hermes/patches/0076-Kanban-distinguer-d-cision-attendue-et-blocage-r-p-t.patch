@@ -1,0 +1,31 @@
+From 3a8b183c5b4e21a61c3ebc3e6f655f5f7f89c1b3 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] =?UTF-8?q?Kanban=20:=20distinguer=20d=C3=A9cision=20atten?=
+ =?UTF-8?q?due=20et=20blocage=20r=C3=A9p=C3=A9t=C3=A9=20dans=20les=20alert?=
+ =?UTF-8?q?es=20fran=C3=A7aises?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ locales/fr.yaml | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/locales/fr.yaml b/locales/fr.yaml
+index b1c76c3b606..b445db755b1 100644
+--- a/locales/fr.yaml
++++ b/locales/fr.yaml
+@@ -262,9 +262,9 @@ gateway:
+       reviewer_suffix: " — relecteur @{reviewer}"
+       implementer_suffix: " → implémenteur @{implementer}"
+       changes_requested: ""
+-      triage: "🛑 À décider : {head}{reason}"
+-      triage_decision: "nécessite une décision humaine"
+-      triage_attention: "à l'attention de l'orchestration"
++      triage: "{why} : {head}{reason}"
++      triage_decision: "🛑 À décider"
++      triage_attention: "⛔ Bloqué (même cause plusieurs fois)"
+       triage_recurrences: " (bloquée {value} fois pour la même cause)"
+       reason_suffix: " : {value}"
+       failed_n_times: "elle a échoué {count} fois d'affilée"

@@ -1,0 +1,38 @@
+From 825b052e12953e9ebb930f8444c95d6fe1e56a9b Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] =?UTF-8?q?tests=20jalon=20:=20le=20jalon=20ne=20r=C3=A9cl?=
+ =?UTF-8?q?ame=20ni=20ne=20d=C3=A9doublonne=20la=20ligne=20du=20r=C3=A9sul?=
+ =?UTF-8?q?tat=20final?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ tests/tools/test_async_progress_milestone.py | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/tests/tools/test_async_progress_milestone.py b/tests/tools/test_async_progress_milestone.py
+index 13d6b7d94af..857fcb87cd4 100644
+--- a/tests/tools/test_async_progress_milestone.py
++++ b/tests/tools/test_async_progress_milestone.py
+@@ -243,3 +243,19 @@ def test_relance_collection_never_claims_without_a_run_answer(home, monkeypatch)
+     events, _ = _collect(home, monkeypatch, [_DONE], dispatched_at=time.time() - 10_000)
+     assert [bool(e.get("progress_milestone")) for e in events] == [False]
+     assert _columns(home)[0] is None
++
++
++def test_gateway_milestone_never_claims_nor_dedups_the_final_row():
++    import asyncio
++    from types import SimpleNamespace
++    from gateway.run_notifications import GatewayNotificationsMixin as G
++    milestone = {"type": "async_delegation", "progress_milestone": True, "delegation_id": "deleg_x"}
++    final = {"type": "async_delegation", "delegation_id": "deleg_x"}
++    assert G._completion_delivery_identity(milestone) != G._completion_delivery_identity(final)
++
++    async def ready(evt):
++        return True
++    with patch("tools.async_delegation.claim_completion_delivery", side_effect=AssertionError("final row claimed")):
++        claim = asyncio.run(G._preflight_completion_delivery(SimpleNamespace(
++            _completion_delivery_ready=ready, _CompletionClaim=G._CompletionClaim), milestone))
++    assert claim.proceed and not claim.claim_id

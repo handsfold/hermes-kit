@@ -1,0 +1,189 @@
+From 7d967de18783a383f8a36a3b8aaeaaf048362b33 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] =?UTF-8?q?Voix=20auto=20:=20rapports=20webhook=20livr?=
+ =?UTF-8?q?=C3=A9s=20dans=20un=20salon=20Telegram=20re=C3=A7oivent=20la=20?=
+ =?UTF-8?q?voix=20du=20salon=20cible?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+La route agent-fond-fini livre dans le topic 635, mais la décision voix lisait la
+source webhook (aucun mode) : texte sans voix. Voix après le texte, hors deliver_only.
+Échec send_voice ou adaptateur absent : WARNING explicite.
+---
+ gateway/platforms/webhook.py            |  17 ++++
+ gateway/run_voice.py                    |   9 +-
+ tests/gateway/test_webhook_voix_auto.py | 109 ++++++++++++++++++++++++
+ 3 files changed, 132 insertions(+), 3 deletions(-)
+ create mode 100644 tests/gateway/test_webhook_voix_auto.py
+
+diff --git a/gateway/platforms/webhook.py b/gateway/platforms/webhook.py
+index 7e735920de0..262334cbb3c 100644
+--- a/gateway/platforms/webhook.py
++++ b/gateway/platforms/webhook.py
+@@ -1131,8 +1131,25 @@ class WebhookAdapter(BasePlatformAdapter):
+             result = await adapter.send(chat_id, content, metadata={"thread_id": thread_id} if thread_id else None)
+             if result.success:
+                 self._mirror_delivery(platform_name, str(chat_id), content, delivery, thread_id)
++                if "payload" not in delivery:  # deliver_only = gabarit brut, pas une réponse d'agent
++                    await self._voice_for_target(target_platform, str(chat_id), thread_id, content)
+             return result
+ 
++    async def _voice_for_target(self, platform, chat_id: str, thread_id, content: str) -> None:
++        """Voix auto du salon CIBLE : la source du tour est ``webhook`` (aucun mode voix), d'où des
++        rapports d'agents de fond livrés dans le topic 635 sans voix (USER, 04/12). Après le texte : une
++        panne TTS ne le retarde ni ne l'annule. Jamais d'exception vers la livraison."""
++        runner = self.gateway_runner
++        try:
++            from gateway.session import SessionSource
++            src = SessionSource(platform=platform, chat_id=chat_id, thread_id=str(thread_id) if thread_id else None,
++                                chat_type="group" if chat_id.startswith("-") else "dm")
++            ev = MessageEvent(text="", message_type=MessageType.TEXT, source=src)
++            if runner._should_send_voice_reply(ev, content, [], already_sent=True):
++                await runner._send_voice_reply(ev, content)
++        except Exception as e:
++            logger.warning("[webhook] Voix auto vers %s:%s abandonnee: %s", platform.value, chat_id, e)
++
+     def _delivery_config(self, profile: Optional[str]):
+         """Gateway config of the profile a delivery is bound to (call inside ``_profile_scope``)."""
+         if not profile or not isinstance(profile, str):
+diff --git a/gateway/run_voice.py b/gateway/run_voice.py
+index bea7b8226ef..073aeacc060 100644
+--- a/gateway/run_voice.py
++++ b/gateway/run_voice.py
+@@ -472,6 +472,8 @@ class GatewayVoiceMixin:
+                 await play(guild_id, path)
+             return
+         if not callable(send_voice := getattr(adapter, "send_voice", None)):
++            logger.warning("Auto voice reply dropped: no send_voice adapter for %s:%s",
++                           event.source.platform.value, event.source.chat_id)
+             return
+         reply_anchor = self._reply_anchor_for_event(event)
+         # notify=True mirrors the final-text path in platforms/base.py so notification-gating
+@@ -490,6 +492,7 @@ class GatewayVoiceMixin:
+             res = await send_voice(chat_id=event.source.chat_id, audio_path=path,
+                                    metadata=thread_meta)
+             # Trace de livraison : sans elle, une voix arrivee ne laisse aucune ligne (USER, 04/12).
+-            logger.info("Auto voice reply delivered=%s message_id=%s chat=%s thread=%s",
+-                        getattr(res, "success", None), getattr(res, "message_id", None),
+-                        event.source.chat_id, thread_meta.get("thread_id"))
++            logger.log(logging.INFO if getattr(res, "success", None) else logging.WARNING,
++                       "Auto voice reply delivered=%s message_id=%s chat=%s thread=%s error=%s",
++                       getattr(res, "success", None), getattr(res, "message_id", None),
++                       event.source.chat_id, thread_meta.get("thread_id"), getattr(res, "error", None))
+diff --git a/tests/gateway/test_webhook_voix_auto.py b/tests/gateway/test_webhook_voix_auto.py
+new file mode 100644
+index 00000000000..d3d40cfc704
+--- /dev/null
++++ b/tests/gateway/test_webhook_voix_auto.py
+@@ -0,0 +1,109 @@
++"""Voix automatique des tours webhook livrés dans un salon Telegram (USER, 04/12).
++
++La route ``agent-fond-fini`` livre le rapport d'un agent de fond dans le topic 635 par
++``WebhookAdapter.send``. La décision voix lisait la source ``webhook`` (aucun mode), donc le
++texte arrivait sans voix alors que le salon cible est en mode ``all``. Vrai GatewayRunner,
++vrai fichier de modes voix, TTS simulée : aucun envoi réseau.
++"""
++import json
++import os
++from types import SimpleNamespace
++from unittest.mock import AsyncMock
++
++import pytest
++
++from gateway.config import Platform, PlatformConfig
++from gateway.platforms.base import SendResult
++from gateway.platforms.webhook import WebhookAdapter
++from gateway.run import GatewayRunner
++
++CHAT, THREAD = "__QG_CHAT__", "635"
++
++
++def _tts(monkeypatch, ok=True):
++    def fake(*, text, output_path, **_kw):
++        if not ok:
++            return json.dumps({"success": False, "error": "fournisseur en panne"})
++        os.makedirs(os.path.dirname(output_path), exist_ok=True)
++        with open(output_path, "wb") as fh:
++            fh.write(b"\x00" * 32)
++        return json.dumps({"success": True, "file_path": output_path})
++    monkeypatch.setattr("tools.tts_tool.text_to_speech_tool", fake)
++
++
++def _monter(tmp_path, monkeypatch, mode="all", voice_result=None):
++    (tmp_path / "gateway_voice_mode.json").write_text(json.dumps({f"telegram:{CHAT}": mode}))
++    tg = SimpleNamespace(
++        send=AsyncMock(return_value=SendResult(success=True, message_id="1")),
++        send_voice=AsyncMock(return_value=voice_result or SendResult(success=True, message_id="2")),
++    )
++    runner = object.__new__(GatewayRunner)
++    runner.adapters = {Platform.TELEGRAM: tg}
++    runner._voice_mode = {}
++    runner._VOICE_MODE_PATH = tmp_path / "gateway_voice_mode.json"
++    runner.config = SimpleNamespace()
++    hook = WebhookAdapter(PlatformConfig(enabled=True, extra={"host": "127.0.0.1", "port": 0, "routes": {}}))
++    hook.gateway_runner = runner
++    hook._find_adapter = lambda *_a, **_k: tg
++    return hook, tg
++
++
++def _livraison(**extra):
++    return {"deliver": "telegram", "profile": None, "route": "agent-fond-fini", "mirror": False,
++            "deliver_extra": {"chat_id": CHAT, "message_thread_id": THREAD}, **extra}
++
++
++@pytest.mark.asyncio
++async def test_rapport_agent_de_fond_recoit_sa_voix_dans_le_meme_topic(tmp_path, monkeypatch):
++    _tts(monkeypatch)
++    hook, tg = _monter(tmp_path, monkeypatch)
++    res = await hook._deliver_cross_platform("telegram", "Rapport final.", _livraison())
++    assert res.success
++    tg.send.assert_awaited_once()
++    tg.send_voice.assert_awaited_once()
++    kw = tg.send_voice.await_args.kwargs
++    assert kw["chat_id"] == CHAT and str(kw["metadata"].get("thread_id")) == THREAD
++
++
++@pytest.mark.asyncio
++async def test_pas_de_voix_si_mode_off_ni_pour_deliver_only(tmp_path, monkeypatch):
++    _tts(monkeypatch)
++    hook, tg = _monter(tmp_path, monkeypatch, mode="off")
++    await hook._deliver_cross_platform("telegram", "Rapport.", _livraison())
++    tg.send_voice.assert_not_awaited()
++    hook, tg = _monter(tmp_path, monkeypatch)
++    await hook._deliver_cross_platform("telegram", "Notif brute.", _livraison(payload={}))
++    tg.send_voice.assert_not_awaited()
++
++
++@pytest.mark.asyncio
++async def test_panne_tts_ne_bloque_pas_le_texte(tmp_path, monkeypatch, caplog):
++    _tts(monkeypatch, ok=False)
++    hook, tg = _monter(tmp_path, monkeypatch)
++    res = await hook._deliver_cross_platform("telegram", "Rapport.", _livraison())
++    assert res.success
++    tg.send.assert_awaited_once()
++    tg.send_voice.assert_not_awaited()
++    assert "TTS failed" in caplog.text
++
++
++@pytest.mark.asyncio
++async def test_echec_envoi_voix_journalise_sans_doublon(tmp_path, monkeypatch, caplog):
++    _tts(monkeypatch)
++    hook, tg = _monter(tmp_path, monkeypatch,
++                       voice_result=SendResult(success=False, error="Message thread not found"))
++    res = await hook._deliver_cross_platform("telegram", "Rapport.", _livraison())
++    assert res.success
++    tg.send.assert_awaited_once()
++    tg.send_voice.assert_awaited_once()
++    assert "Message thread not found" in caplog.text
++
++
++@pytest.mark.asyncio
++async def test_texte_refuse_pas_de_voix(tmp_path, monkeypatch):
++    _tts(monkeypatch)
++    hook, tg = _monter(tmp_path, monkeypatch)
++    tg.send.return_value = SendResult(success=False, error="refus")
++    res = await hook._deliver_cross_platform("telegram", "Rapport.", _livraison())
++    assert not res.success
++    tg.send_voice.assert_not_awaited()
