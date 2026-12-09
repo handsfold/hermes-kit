@@ -95,7 +95,9 @@ for wf in audit installation; do
     audit)        case "$jobs" in *audit=success*) ;; *) fin; alerte "CI audit rouge sur $B ($jobs)"; exit 1;; esac;;
     # macOS et Windows : "skipped" quand l'installateur n'a pas change (job changements).
     installation) ok=1
-      case "$jobs" in *ubuntu=success*) ;; *) ok=0;; esac
+      # ubuntu peut etre une matrice ("ubuntu (0)", "ubuntu (1)") : au moins un vert, aucun autre etat
+      echo "$jobs" | grep -qE 'ubuntu( \([0-9]+\))?=success' || ok=0
+      echo "$jobs" | grep -qE 'ubuntu( \([0-9]+\))?=(failure|cancelled|timed_out|action_required|startup_failure)' && ok=0
       case "$jobs" in *macos=success*|*macos=skipped*) ;; *) ok=0;; esac
       case "$jobs" in *windows-wsl=success*|*windows-wsl=skipped*) ;; *) ok=0;; esac
       [ "$ok" = 1 ] || { fin; alerte "CI installation rouge sur $B ($jobs)"; exit 1; };;
