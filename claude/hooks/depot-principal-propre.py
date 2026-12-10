@@ -8,7 +8,7 @@ Pour Bash, la même vérification s'applique aux chemins écrits par la commande
   Si une AUTRE session y a écrit depuis moins de 20 min, l'écriture est refusée :
   (04/12) sauf si son processus `claude` est mort (PID + heure de démarrage) ou si elle a fini
   (SessionEnd, SubagentStop) : la fin libère le dépôt tout de suite.
-  il faut passer par `chantier lancer` (worktree isolé).
+  il faut passer par un worktree isolé.
   Sous claude-proxy (un `claude -p` par tour) : l'entrée porte aussi PROXY_TOUR ; elle n'est morte
   que si le `claude` est mort ET qu'aucun processus ne garde ce tour dans son environnement
   (enfants lancés par le tour, hors navigateurs et démons partagés).
@@ -240,8 +240,7 @@ def verifier(chemin, e):
     if autre:
         racine = os.path.dirname(cd)
         msg = (f"Écriture refusée : une autre session ({autre.split(":")[0][:8]}) écrit dans le dépôt principal "
-               f"{racine} depuis moins de 20 min et vit encore. Lance le travail dans un worktree isolé : "
-               f"`~/Bureau/Projets/contexte/bin/chantier lancer \"<objectif>\" --zone <dossier>`. "
+               f"{racine} depuis moins de 20 min et vit encore. Lance le travail dans un worktree isolé (`git worktree add`). "
                + (f"La petite correction ne couvre pas ce fichier : l'autre session l'a modifié."
                   if libre else
                   f"Petite correction d'un fichier que l'autre session n'a pas touché : `touch {esc}` puis réessaie."))
@@ -249,7 +248,7 @@ def verifier(chemin, e):
                            "permissionDecision": "deny", "permissionDecisionReason": msg}})
     n = len([l for l in git(d, "status", "--porcelain").splitlines() if l.strip()])
     if n > SEUIL:
-        msg = (f"travail long : passer par `chantier lancer` (worktree), "
+        msg = (f"travail long : passer par un worktree (`git worktree add`), "
                f"le dépôt principal a {n} fichiers non commités")
         return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": msg}})
     return None

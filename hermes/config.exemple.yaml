@@ -439,6 +439,9 @@ human_delay:
 image_gen:
   use_gateway: false
   provider: openai
+  openai:
+    provider: teamorouter
+    model: gemini-nano-banana-2.1
 known_builtin_toolsets:
   telegram:
     - browser
@@ -535,7 +538,6 @@ model_catalog:
     - routeur
     - openrouter
     - teamorouter
-    - gemini
 network:
   force_ipv4: false
 onboarding:
@@ -811,18 +813,6 @@ providers:
       doubao-seed-2.1-lite:
         context_length: 1048576
       doubao-seed-2.1-pro:
-        context_length: 1048576
-      gemini-3.1-flash-lite-preview:
-        context_length: 1048576
-      gemini-3.1-pro-preview:
-        context_length: 1048576
-      gemini-3.5-flash:
-        context_length: 1048576
-      gemini-3.5-flash-lite:
-        context_length: 1048576
-      gemini-3.6-flash:
-        context_length: 1048576
-      gemini-3.7-flash:
         context_length: 1048576
       gemini-3.8-flash:
         context_length: 1048576

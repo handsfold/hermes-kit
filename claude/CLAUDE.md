@@ -20,7 +20,6 @@
 
 ## Économie de contexte
 
-- Écriture projet > 10 min : `~/Bureau/Projets/contexte/bin/chantier lancer "<objectif>" --zone <dossier>`, pas `Agent` en fond. Respecter le worktree, la porte et le verrou d’écriture du dépôt principal ; voir `~/Bureau/Projets/contexte/methodes/chantier.md`.
 - Exploration large : `Explore` ; lecture ciblée : outil direct. Grouper les opérations indépendantes ; réutiliser les recherches déléguées.
 - Logs, tokens, coûts : consulter `~/.claude/outils/OUTILS.md`, borner les sorties. Réglages Claude Code : `~/Bureau/Projets/contexte/methodes/claude-code.md`.
 - Caveman (`.caveman-active`, pas `Clair`) : français lisible, conclusion d’abord, seulement l’utile. Final : 5 lignes et 400 caractères max, « Prochaine étape » en une ligne, détails sur demande. Entre outils, une ligne seulement au changement de phase.
@@ -39,6 +38,10 @@ Les règles métier partagées restent dans le contexte, sans copie ici. Ne pas 
 ## Interface
 
 Toute interface suit un design system unique : jetons φ et Fibonacci (modèle `business/sites/projet-b/frontend/src/index.css`), thème sombre par défaut, un élément dominant par écran. Guide, pas carcan. Point d'entrée : skill `interface-pro`. Rendu validé par `controle-visuel` sur la cible ; capture relue par un relecteur indépendant seulement sur écart ou refonte visuelle, pas seulement par les tests.
+
+## Écriture
+
+Tout texte rédigé pour être lu (article, page, mail, post, brouillon, légende) passe par la skill `humanizer` avant livraison : relecture anti-tics IA, voix humaine. Ne change ni les faits ni les chiffres.
 
 ## Livraison complete, tous projets
 

@@ -1,0 +1,49 @@
+From b7d3b2072c78da953c75be92ec5c0f696f5ad0a3 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] =?UTF-8?q?Gateway:=20masquer=20l'indicateur=20=C2=AB=20re?=
+ =?UTF-8?q?called=20N=20memories=20=C2=BB=20dans=20les=20chats?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+L'indicateur de rappel mémoire (Holographic) s'affichait à chaque tour
+dans tous les topics Telegram. Il reste dans les logs.
+
+Retouche: R39
+---
+ gateway/run.py                                    |  2 ++
+ tests/gateway/test_memory_recall_status_hidden.py | 11 +++++++++++
+ 2 files changed, 13 insertions(+)
+ create mode 100644 tests/gateway/test_memory_recall_status_hidden.py
+
+diff --git a/gateway/run.py b/gateway/run.py
+index ba4e3525fe3..ece7f742039 100644
+--- a/gateway/run.py
++++ b/gateway/run.py
+@@ -90,6 +90,8 @@ _TELEGRAM_NOISY_STATUS_RE = re.compile(
+     rf"|{re.escape(COMPACTION_HEARTBEAT_STATUS)}"
+     r"|resumed\s+after\s+\d+s\s+idle\s+[—-]\s+compacting"
+     r"|preflight\s+compression"
++    # Memory recall indicator ("🧠 Holographic — recalled 7 memories"): logs only, never chat.
++    r"|recalled\s+\d+\s+(?:relevant\s+)?memor(?:y|ies)"
+     r"|pre[- ]api\s+compression"
+     # Retry chatter via _emit_status; ", retrying"/"— compressing" anchors exclude manual /compress feedback.
+     r"|context\s+too\s+large\s+\(~[\d,]+\s+tokens\)\s+[—-]+\s+compressing"
+diff --git a/tests/gateway/test_memory_recall_status_hidden.py b/tests/gateway/test_memory_recall_status_hidden.py
+new file mode 100644
+index 00000000000..1f0db0beca7
+--- /dev/null
++++ b/tests/gateway/test_memory_recall_status_hidden.py
+@@ -0,0 +1,11 @@
++"""Memory recall indicator stays in logs, never in Telegram chats (Retouche R39)."""
++from gateway.config import Platform
++from gateway.run import _prepare_gateway_status_message
++
++
++def test_recall_indicator_suppressed_on_telegram():
++    assert _prepare_gateway_status_message(Platform.TELEGRAM, "lifecycle", "🧠 Holographic — recalled 7 memories") is None
++
++
++def test_unrelated_status_still_delivered():
++    assert _prepare_gateway_status_message(Platform.TELEGRAM, "lifecycle", "J'ai recalled le client hier") is not None

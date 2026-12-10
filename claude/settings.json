@@ -712,19 +712,6 @@
         ]
       }
     ],
-    "WorktreeCreate": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "WorktreeCreate",
-            "async": true
-          }
-        ]
-      }
-    ],
     "WorktreeRemove": [
       {
         "hooks": [

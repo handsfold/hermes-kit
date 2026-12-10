@@ -7,10 +7,9 @@ Aucun envoi si tous les compteurs sont sous leur seuil. Lance par travail-oublie
 import json, os, re, subprocess, sys, time
 
 # Seuils d'alerte (compteur > seuil). Choisis ~ le tiers de l'etat du 03/12 : bruit evite, derive visible.
-SEUILS = {"branches": 15, "worktrees": 10, "prets": 5, "echecs": 3, "principaux": 10}
+SEUILS = {"branches": 15, "worktrees": 10, "principaux": 10}
 BIN = os.path.dirname(os.path.abspath(__file__))
 NOMS = {"branches": "branches non fusionnees >3 j", "worktrees": "worktrees a relire",
-        "prets": "chantiers prets non fusionnes", "echecs": "chantiers echec_porte",
         "principaux": "depots principaux modifies >24 h"}
 
 
@@ -42,21 +41,13 @@ def collecte():
         if ms and now - max(ms) > 86400:
             c["principaux"] += 1
             items.append((now - max(ms), "principal modifie " + d))
-    for l in run(BIN + "/chantier", "liste").splitlines():
-        p = l.split("|")[0].split()
-        if len(p) >= 2 and p[0] in ("pret", "echec_porte"):
-            c["prets" if p[0] == "pret" else "echecs"] += 1
-            m = re.match(r"(\d{8}-\d{6})", p[1])
-            if m:
-                items.append((now - time.mktime(time.strptime(m.group(1), "%Y%m%d-%H%M%S")),
-                              "chantier %s %s" % (p[0], p[1])))
     return c, sorted(items, reverse=True)[:5]
 
 
 def message(c, vieux):
     t = "Travail non fusionne : " + ", ".join("%s %d" % (NOMS[k], c[k]) for k in SEUILS) + "."
     t += "\nLes plus anciens :\n" + "\n".join("- %s : %d j" % (e, a // 86400) for a, e in vieux)
-    return t + "\nDetail : inventaire-worktrees ; chantier liste."
+    return t + "\nDetail : inventaire-worktrees."
 
 
 def main():

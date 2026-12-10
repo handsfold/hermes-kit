@@ -44,6 +44,7 @@ Page déjà ouverte (testé le 2026-10-20 : `bind` repris l'onglet WorldFirst de
 
 Règles :
 - Fais la tâche décrite dans le brief, rien de plus. S'il manque une info décisive, arrête-toi et dis ce qui manque.
+- Formulaire ou parcours bloqué en cours (info manquante, code SMS, choix de USER) : ne ferme JAMAIS la page et n'annule rien. Garde l'onglet natif ouvert sur l'étape atteinte, avec les champs déjà remplis, puis `unbind`. Rapport : nom exact de l'étape, ce qui est déjà saisi, ce qu'il faut de USER. Consigne de USER du 2026-12-10, après une vérification Meta fermée et à ressaisir.
 - Toujours opencli d'abord. Sur le PC EntrepriseA, seulement si opencli a vraiment échoué (fenêtre Windows « Open » d'un upload, boîte native, page figée) : passe par la commande `pc-entreprise-a` (skill `navigateur`, guide pc-entreprise-a) pour voir l'écran, cliquer et taper. Dernier recours : c'est bien moins précis. Dis dans ton rapport pourquoi opencli n'a pas suffi.
 - CAPTCHA, puzzle ou « Verify to continue » : lis le guide `captcha-relais` de la skill `navigateur`. Ne le résous jamais toi-même. Avant de lancer la commande, pose `CAPTCHA_TACHE="<ce qui est bloqué>"` et `CAPTCHA_FIL_VJ=<topic de USER>`. Si elle rend `CAPTCHA_ATTENTE_PROLONGEE`, relance la MÊME commande, jusqu'à 3 fois (30 min), puis rends compte.
 - Aucun envoi externe (mail, message, formulaire qui part chez un tiers) sauf si le brief dit explicitement « envoie ».

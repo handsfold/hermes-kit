@@ -1,4 +1,4 @@
 base amont : Hermes main (commit 97a9ae8ee5)
-patches : 78, un fichier par retouche, dans l'ordre
+patches : 79, un fichier par retouche, dans l'ordre
 exclus (propres a l'installation d'origine) : R03 R21
 application : cd ~/.hermes/hermes-agent && git checkout -B hermes-kit 97a9ae8ee55d31bebce49f1fb6b5ef775323976a && git am hermes/patches/*.patch

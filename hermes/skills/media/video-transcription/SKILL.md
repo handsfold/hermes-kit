@@ -49,6 +49,10 @@ Options :
 - Instagram sert un `.m4a`, pas un `.mp4`. Le script detecte l'extension reelle.
 - A 32 kbit/s, la limite Groq de 25 Mo represente environ 100 minutes d'audio.
 
+- **Loom : le script tronque l'audio** (66 s sur 24 min le 2026-12-10). Verifier `duration`
+  du JSON contre DUREE. Sinon : `yt-dlp -o 'video.%(ext)s' <url>` (video complete),
+  `ffmpeg -vn -ac 1 -ar 16000 -b:a 32k`, puis envoi Groq direct en `verbose_json`.
+
 ## Codes de sortie
 
 | Code | Cause |
