@@ -1,71 +1,30 @@
 ---
 name: video-transcription
-description: 'Lien vidéo, transcris, résume-moi ça, lire sans voir. Lit une vidéo en ligne à partir de son lien, sans la regarder, titre, auteur, durée'
+description: 'Lien vidéo, transcris, résume-moi ça, lire sans voir. Lit une vidéo en ligne à partir de son lien, sans la regarder : titre, auteur, durée et transcription'
 when_to_use: "Se déclenche dès qu'un lien vidéo est collé, ou que USER dit « transcris cette vidéo », « c'est quoi cette vidéo », « résume-moi ça », « qu'est-ce qu'il dit ». Pas pour analyser les images ni le montage (voir analyse-video)."
 disable-model-invocation: true
 ---
 
-# Transcrire une video depuis son lien
+# Transcrire une vidéo depuis son lien
 
-Quand USER colle un lien video, meme sans consigne, **lance le script**. Un lien
-seul est une demande implicite, il veut pouvoir poser une question dessus.
-
-## La commande
+Un lien vidéo collé seul est une demande implicite : lancer le script.
 
 ```bash
-~/.hermes/skills/media/video-transcription/transcrire.sh "<url>"
+~/.hermes/skills/media/video-transcription/transcrire.sh "<url>" [--lang fr] [--json] [--garder]
 ```
 
-Options :
+`--lang` force la langue (saute la détection), `--json` sort du `verbose_json` horodaté, `--garder` conserve l'audio dans `/tmp/transcriptions/<id>/`. Codes de sortie : voir `transcrire.sh`.
 
-- `--lang fr` : force la langue et evite la passe de detection (facultatif)
-- `--json` : sortie horodatee (`verbose_json`), utile pour citer un passage
-- `--garder` : conserve l'audio source dans `/tmp/transcriptions/<id>/`
+Le script lit les métadonnées via `yt-dlp --print` (jamais `--print-json` : 37 Ko de bruit), essaie les sous-titres sur YouTube, sinon télécharge l'audio (mono 16 kHz 32 kbit/s) et le passe à Groq `whisper-large-v3-turbo` (tranches de 20 min au-delà de 24 Mo). Cache par empreinte d'URL.
 
-## Ce que fait le script
+## Pièges
 
-1. **Metadonnees** ciblees via `yt-dlp --print`. Jamais `--print-json` : 37 Ko de bruit.
-2. **YouTube** : essaie d'abord les sous-titres. Gratuit, instantane, pas d'API.
-3. **Sinon** : telecharge l'audio seul, le reduit en mono 16 kHz 32 kbit/s.
-4. **Groq** `whisper-large-v3-turbo`. Au-dela de 24 Mo, decoupe en tranches de 20 min.
-5. **Cache** par empreinte d'URL : relancer le meme lien ne recoute rien.
+- **TikTok ne passe pas par yt-dlp** (bloqué : "Unexpected response from webpage request"). Le script bascule sur l'API publique `tikwm.com` (mp4 sans filigrane + métadonnées). Compte privé, vidéo supprimée ou refus tikwm : code 4.
+- **Instagram marche sans cookies** et sert un `.m4a` : le script détecte l'extension réelle.
+- **Langue** : détectée sur 30 s d'extrait puis imposée à toute la transcription (sans ce verrou Whisper change de langue en route).
+- **Clé** : `GROQ_API_KEY` (env, puis `~/.bashrc`). Sans clé, secours `whisper` local modèle `small` : lent, hors ligne. Limite Groq 25 Mo, environ 100 min à 32 kbit/s.
+- **Loom : le script tronque l'audio** (66 s sur 24 min). Comparer `duration` du JSON à DUREE. Sinon : `yt-dlp -o 'video.%(ext)s' <url>`, `ffmpeg -vn -ac 1 -ar 16000 -b:a 32k`, puis envoi Groq direct en `verbose_json`.
 
-## Points a connaitre
+## Après la transcription
 
-- **Instagram marche sans cookies.** Teste le 2026-09-19 sur un Reel public.
-- **TikTok ne passe PAS par yt-dlp** : bloque depuis 2026 ("Unexpected response
-  from webpage request"). Le script bascule tout seul sur l'API publique
-  `tikwm.com`, qui rend le mp4 sans filigrane plus les metadonnees. Teste le
-  2026-09-20 sur un lien court `vt.tiktok.com`.
-- **La langue se detecte toute seule.** Le script transcrit 30 s d'extrait en
-  `verbose_json`, lit le champ `language`, puis force ce code sur toute la
-  transcription. Sans ce verrou Whisper change de langue en cours de route.
-  Verifie le 2026-09-20 : `th` sur un TikTok thai de 124 s, `en` sur un Reel de 39 s.
-  Le pied de sortie affiche `langue th detectee` ou `langue fr imposee`.
-- `--lang xx` reste prioritaire et saute la passe de detection.
-- Un compte prive ou une video supprimee sort en code 4 avec le detail dans le log.
-- La cle vient de `GROQ_API_KEY` (env, puis `~/.bashrc`). Sans cle, secours
-  `whisper` local en modele `small` : lent, mais hors ligne.
-- Instagram sert un `.m4a`, pas un `.mp4`. Le script detecte l'extension reelle.
-- A 32 kbit/s, la limite Groq de 25 Mo represente environ 100 minutes d'audio.
-
-- **Loom : le script tronque l'audio** (66 s sur 24 min le 2026-12-10). Verifier `duration`
-  du JSON contre DUREE. Sinon : `yt-dlp -o 'video.%(ext)s' <url>` (video complete),
-  `ffmpeg -vn -ac 1 -ar 16000 -b:a 32k`, puis envoi Groq direct en `verbose_json`.
-
-## Codes de sortie
-
-| Code | Cause |
-|---|---|
-| 2 | URL manquante |
-| 3 | `yt-dlp` ou `ffmpeg` absent |
-| 4 | URL illisible (prive, supprime, site non gere, TikTok refuse par tikwm) |
-| 5 | Telechargement audio echoue |
-| 7 | Ni cle Groq ni `whisper` local |
-| 8 | Transcription vide ou refusee par l'API |
-
-## Apres la transcription
-
-Reponds a la question de USER, pas au script. S'il n'a pose aucune question :
-donne l'auteur, la duree, et le contenu en 3 puces maximum. Ne recrache jamais
-la transcription brute entiere dans le chat, sauf demande explicite.
+Répondre à la question de USER, pas au script. Sans question : auteur, durée, contenu en 3 puces maximum. Ne jamais recracher la transcription brute dans le chat, sauf demande explicite.

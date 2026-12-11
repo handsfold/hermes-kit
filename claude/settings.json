@@ -60,7 +60,6 @@
     "token-optimizer:fleet-auditor": "off",
     "token-optimizer:token-coach": "off",
     "token-optimizer:token-dashboard": "off",
-    "frontend-design:frontend-design": "off",
     "claude-mem:smart-explore": "off",
     "token-optimizer:token-optimizer": "off",
     "cloud-cost-guard": "off",
