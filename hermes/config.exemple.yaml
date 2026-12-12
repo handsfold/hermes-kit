@@ -116,6 +116,7 @@ agent:
   tool_use_enforcement: false
   verbose: 'off'
   verify_on_stop: false
+  gateway_turn_lease_timeout: 5
 approvals:
   cron_mode: deny
   destructive_slash_confirm: false

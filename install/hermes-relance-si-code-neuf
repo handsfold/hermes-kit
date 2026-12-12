@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Relance douce un gateway Hermes quand son code a change sur disque, seulement au repos.
 
-Pourquoi : apres un commit dans ~/.hermes/hermes-agent, un gateway qui tourne encore
-l'ancien code refuse tout /model (garde gateway/code_skew.py). Le 30/11, le groupe
-Faith of the Ages est reste bloque sur Claude pendant 1 jour pour cette raison.
+Pourquoi : si le code du checkout actif change, un gateway qui tourne encore
+l'ancien code refuse /model (garde gateway/code_skew.py). La cible du service
+principal se resolve via ~/.hermes/actif, comme son ExecStart systemd.
 
 Regle : relance (systemctl --user reload = drain puis relance par systemd) si
   - le code_sha servi (verbe status du gateway.sock) differe de HEAD sur disque,
@@ -14,8 +14,9 @@ Lance par hermes-relance-si-code-neuf.timer chaque minute. --essai : decide sans
 import json, os, socket, subprocess, sys, time
 
 H = os.path.expanduser("~/.hermes")
-DEPOT = f"{H}/hermes-agent"
+DEPOT = f"{H}/actif"
 CALME = 120
+# Le gateway principal sert aussi Ami et Hunter ; pas de socket Ami séparé.
 GATEWAYS = [("hermes-gateway.service", f"{H}/gateway.sock")]
 
 

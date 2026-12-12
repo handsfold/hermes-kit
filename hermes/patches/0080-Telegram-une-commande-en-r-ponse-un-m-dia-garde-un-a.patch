@@ -1,0 +1,30 @@
+From b62f16e0812284ef1ec2f9470b4114d656a585a0 Mon Sep 17 00:00:00 2001
+From: hermes-kit <noreply@hermes-kit.invalid>
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Subject: [PATCH] =?UTF-8?q?Telegram=20:=20une=20commande=20en=20r=C3=A9pon?=
+ =?UTF-8?q?se=20=C3=A0=20un=20m=C3=A9dia=20garde=20un=20argument=20propre?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+/model envoyé en réponse à un vocal recevait la note « [Replied-to audio ...] »
+comme nom de modèle.
+---
+ plugins/platforms/telegram/adapter.py | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/plugins/platforms/telegram/adapter.py b/plugins/platforms/telegram/adapter.py
+index 4cb90bca292..f0997103aab 100644
+--- a/plugins/platforms/telegram/adapter.py
++++ b/plugins/platforms/telegram/adapter.py
+@@ -6566,6 +6566,10 @@ class TelegramAdapter(TelegramHeldInboundMixin, BasePlatformAdapter):
+         reply_msg = getattr(msg, "reply_to_message", None)
+         if reply_msg is None:
+             return
++        # A slash command answering a voice/photo keeps a clean argument: the note was parsed as the
++        # argument (/model became "[Replied-to audio ...]").
++        if event.message_type == MessageType.COMMAND or (event.text or "").lstrip().startswith("/"):
++            return
+         status, cached = await self._download_observed_media(reply_msg, "replied-to media")
+         if status == "ok":
+             self._attach_cached(
