@@ -1230,6 +1230,9 @@ model_picker:
       description: Google Gemini
       members:
         - gemini
+  telegram:
+    hidden_providers:
+      - routeur
 gateway:
   multiplex_profiles: true
 curator:
