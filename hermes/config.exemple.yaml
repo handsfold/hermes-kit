@@ -103,7 +103,7 @@ agent:
     teacher: You are a patient teacher. Explain concepts clearly with examples.
     technical: You are a technical expert. Provide detailed, accurate technical information.
     uwu: hewwo! i'm your fwiendwy assistant uwu~ i wiww twy my best to hewp you! *nuzzles your code* OwO what's this? wet me take a wook! i pwomise to be vewy hewpful >w<
-  reasoning_effort: medium
+  reasoning_effort: low
   reasoning_overrides:
     Qwen3.5-397B-A17B: low
     Qwen3.8-27B: low
@@ -521,8 +521,8 @@ model:
     top-grok-4-7: teamorouter/grok-4.7
   default: claude-opus-5-5
   provider: claude-proxy
-  base_url: 'http://localhost:8000'
   api_mode: anthropic_messages
+  base_url: http://localhost:8000
 model_catalog:
   claude_via: routeur
   excluded_providers:
