@@ -298,6 +298,19 @@ def a_repondu(sid, debut):
     tour, le tour a produit quelque chose. Constate le 2026-09-06 sur
     20260906_205614_2305f4, signale mort alors qu'il avait repondu.
     """
+    # Hermes n'ecrit plus de .jsonl : la reponse finale vit dans state.db
+    # (92 fausses alertes « Ca ne repond plus » en 48 h, constate le 2026-12-16).
+    try:
+        c = sqlite3.connect(f"file:{STATE_DB}?mode=ro", uri=True, timeout=1)
+        try:
+            if c.execute("SELECT 1 FROM messages WHERE session_id = ? AND role = 'assistant' "
+                         "AND finish_reason = 'stop' AND timestamp > ? LIMIT 1",
+                         (sid, debut or 0)).fetchone():
+                return True
+        finally:
+            c.close()
+    except (sqlite3.Error, OSError):
+        pass
     try:
         f = os.path.join(SESSIONS, sid + ".jsonl")
         return os.path.getmtime(f) > (debut or 0) + 5

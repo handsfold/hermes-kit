@@ -111,11 +111,19 @@ def usage():
     u = usage_proxy()
     if u:
         return u
-    tok = json.load(open(CREDS))["claudeAiOauth"]["accessToken"]
-    req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage",
-        headers={"Authorization": f"Bearer {tok}",
-                 "anthropic-beta": "oauth-2025-04-20"})
-    return json.load(urllib.request.urlopen(req, timeout=20))
+    try:
+        tok = json.load(open(CREDS))["claudeAiOauth"]["accessToken"]
+        req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage",
+            headers={"Authorization": f"Bearer {tok}",
+                     "anthropic-beta": "oauth-2025-04-20"})
+        return json.load(urllib.request.urlopen(req, timeout=20))
+    except Exception:
+        # CREDS = compte poste coupe (401/429) ; Claude peu utilise, le releve proxy
+        # vieillit : un releve de moins de 12 h vaut mieux qu'une panne.
+        u = usage_proxy(max_age=12 * 3600)
+        if u:
+            return u
+        raise
 
 def cle(iso):
     """Cle stable d'une fenetre : l'API recalcule resets_at a chaque appel,
