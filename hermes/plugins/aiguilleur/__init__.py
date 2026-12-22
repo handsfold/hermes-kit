@@ -43,7 +43,7 @@ DEFAUT = {"actif": True, "timeout": 15, "min_mots": 3,
           # With the end of the previous reply as context, a bare "yes" can be routed
           # (bench of 43 short messages, 2026-10-25: right skill 7/13 instead of 2/13).
           "contexte": True, "min_mots_contexte": 1, "plateformes": ["telegram", "api_server"],
-          "fenetre": 30, "index_ttl": 600, "cache_max": 500, "max_chars": 8500,
+          "fenetre": 30, "index_ttl": 600, "cache_max": 500, "max_chars": 32000,
           # -notools: the proxy runs claude -p without tools, CLAUDE.md nor hooks.
           # Bench of 20 calls (2026-10-25): same choices, cache written 540
           # tokens instead of 24 900, 0.003 $ instead of 0.065 $, 3.9 s instead of 5.1 s.
