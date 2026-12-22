@@ -706,6 +706,7 @@ COMPAGNES.update(
             "apple",
             "hallmark",
             "landing-page",
+            "lancement-produit",
             "sketch",
         )
     }
