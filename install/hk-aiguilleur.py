@@ -338,8 +338,13 @@ def injection(idx, res, racine_vue=None, conf=None):
         lieu = f"{racine_vue}/{n}" if racine_vue else s["path"]
         morceaux.append(
             f"[Skill router: the skill '{n}' matches this message (route: {res['voie']}). "
-            f"Its SKILL.md is below, already loaded: follow it, no skill_view needed. "
-            f"Its other files (references/, scripts/) are in {lieu}. "
+            + (
+                f"Only the start of its SKILL.md is below: "
+                f"run skill_view(name='{n}') before working. "
+                if coupe
+                else "Its SKILL.md is below, already loaded: follow it, no skill_view needed. "
+            )
+            + f"Its other files (references/, scripts/) are in {lieu}. "
             f"If it does not apply to this message, ignore it.]\n\n{corps}"
         )
         if not budget:
@@ -625,9 +630,11 @@ CONSIGNE_LLM = (
     "a translation, or a question any assistant answers without a playbook. A wrong skill costs "
     "more "
     "than no skill.\n"
-    "charte-ux (USER's interface rules) goes with any work on a screen, page, button, menu or "
-    "layout, "
-    "even when another skill is picked first.\n"
+    "interface-pro (USER's interface rules) goes with any work that builds or changes a screen, "
+    "site, page, app, dashboard, button, menu or layout (never for browsing or checking a site), "
+    "even when another skill is picked first. Its partner is design-taste-frontend for a website, "
+    "shop, home or landing page, impeccable for a dashboard, app or tool screen. A new project "
+    "that will have a screen counts.\n"
     "A message may come after the end of the assistant's previous reply, marked CONTEXT. Use it "
     "only to "
     "understand what a short message (yes, go, test it) refers to, then route the user's "
@@ -697,6 +704,9 @@ COMPAGNES.update(
             "design-md",
             "controle-visuel-ui",
             "apple",
+            "hallmark",
+            "landing-page",
+            "sketch",
         )
     }
 )
@@ -704,7 +714,9 @@ COMPAGNES.update(
 
 def avec_compagnes(choix, connus):
     out = list(choix)
-    parents = {v: k for k, v in COMPAGNES.items()}
+    # Only a companion with a single parent pulls it: interface-pro has many, none is "the" one.
+    enfants = list(COMPAGNES.values())
+    parents = {v: k for k, v in COMPAGNES.items() if enfants.count(v) == 1}
     for c in choix:
         k = COMPAGNES.get(c)
         if k and k in connus and k not in out:
