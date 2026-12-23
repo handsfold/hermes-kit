@@ -4,7 +4,11 @@
 set -eu
 cd "$(dirname "$0")/.."
 EXCL=(--exclude .git --exclude node_modules --exclude __pycache__ --exclude .venv
-      --exclude '*.bak*' --exclude .curator_backups --exclude '*.pyc' --exclude '*.db' --exclude '*.log')
+      --exclude '*.bak*' --exclude .curator_backups --exclude '*.pyc' --exclude '*.db' --exclude '*.log'
+      # Bancs d'essai de ~/.claude/outils : 43 Go recopies le 2026-12-23, synchro rouge.
+      --exclude '.base-*' --exclude 'qg5413-*' --max-size=5m
+      # Destinataires autorises de l'auteur : jamais dans un depot public.
+      --exclude envois-autorises.json)
 n=0
 while IFS= read -r ligne; do
   case "$ligne" in ''|'#'*) continue;; esac

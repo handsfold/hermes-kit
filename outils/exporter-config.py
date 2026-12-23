@@ -331,6 +331,36 @@ def filtrer_comptes(lignes):
     return neutraliser_modeles(sortie)
 
 
+MODELE_KIT = {
+    "default": "claude-opus-5-5",
+    "provider": "claude-proxy",
+    "api_mode": "anthropic_messages",
+    "base_url": PROXY,
+}
+
+
+def modele_du_kit(lignes):
+    """model : si le modele principal passe par un fournisseur prive, celui du kit le remplace."""
+    if "model:" not in lignes:
+        return lignes
+    debut = lignes.index("model:") + 1
+    fin = debut
+    while fin < len(lignes) and (not lignes[fin].strip() or indent(lignes[fin]) > 0):
+        fin += 1
+    cles = {
+        m.group(1): i
+        for i in range(debut, fin)
+        if (m := re.match(r"^  ([\w-]+):(?:\s|$)", lignes[i]))
+    }
+    actuel = lignes[cles["provider"]].split(":", 1)[1].strip() if "provider" in cles else "auto"
+    if not prive(actuel):
+        return lignes
+    for cle, valeur in MODELE_KIT.items():
+        if cle in cles:
+            lignes[cles[cle]] = f"  {cle}: {valeur}"
+    return lignes
+
+
 def neutraliser_modeles(lignes):
     """cron : modele prive retire ; auxiliary : fournisseur prive => auto, modele vide."""
     sortie, hauts, haut = list(lignes), [], ""
@@ -363,7 +393,7 @@ def neutraliser_modeles(lignes):
             sortie[i] = f"{m.group(1)}provider: {vide}"
             for k in voisins:
                 sortie[k] = f"{m.group(1)}model: ''"
-    return [x for x in sortie if x is not None]
+    return modele_du_kit([x for x in sortie if x is not None])
 
 
 def ajouter_kit(lignes):
@@ -377,12 +407,30 @@ def ajouter_kit(lignes):
     return lignes + ["providers:"] + kit
 
 
+def deplier_ancres(lignes):
+    """Remplace chaque `- *id` par le bloc `- &id` : un filtre peut retirer l'ancre."""
+    blocs, res = {}, []
+    for i, ligne in enumerate(lignes):
+        if m := re.match(r"^(\s*)- &(\w+)$", ligne):
+            fin = i + 1
+            while fin < len(lignes) and lignes[fin].startswith(m[1] + "  "):
+                fin += 1
+            corps = [x[len(m[1]) + 2 :] for x in lignes[i + 1 : fin]]
+            blocs[m[2]] = corps
+            res.append(m[1] + "-")
+        elif (m := re.match(r"^(\s*)- \*(\w+)$", ligne)) and m[2] in blocs:
+            res += [m[1] + "-"] + [m[1] + "  " + x for x in blocs[m[2]]]
+        else:
+            res.append(ligne)
+    return res
+
+
 def main():
     src = H / "config.yaml"
     dst = Path("hermes/config.exemple.yaml")
     dst.parent.mkdir(parents=True, exist_ok=True)
     lignes = []
-    for ligne in src.read_text().splitlines():
+    for ligne in deplier_ancres(src.read_text().splitlines()):
         m = SECRETES.match(ligne)
         if m and m.group(4).strip() not in GARDEES:
             ligne = m.group(1) + m.group(2) + m.group(3) + '""  # a renseigner'

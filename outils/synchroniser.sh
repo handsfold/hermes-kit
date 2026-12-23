@@ -6,7 +6,7 @@
 #   1. importer.sh        rsync du MANIFESTE, desidentification, audit complet
 #   2. rien a publier ?   on s'arrete, en silence
 #   3. check.sh --fast    lint, format, tests, secrets, tirets longs
-#   4. branche sync/...   commit, push (depot PRIVE : ce n'est pas une publication)
+#   4. branche sync/...   commit, push (depot PUBLIC : l'audit de l'etape 1 est la barriere)
 #   5. CI                 audit (gitleaks + identites) puis installation
 #                         ubuntu + macos + windows-wsl, qui DOIVENT etre verts
 #   6. master avance      fast-forward, seulement si tout est vert

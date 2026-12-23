@@ -59,8 +59,11 @@ for f in "$APP"/skin-*.png; do
 done
 rm -f "$APP"/*.apk "$APP"/*.idsig "$APP"/*.keystore
 rm -rf pixelgarde/bin/a07-*
+# Observabilite : rapports et sondes propres a l'installation de l'auteur. Seuls les fichiers
+# deja suivis sortent ; pour en publier un nouveau : git add explicite.
+git clean -fdq claude/outils/observabilite
 # relais SMS de l'ancien telephone : parle au bot d'entreprise, usage prive
-rm -f pixelgarde/bin/sms-ancien-tel
+rm -f pixelgarde/bin/sms-ancien-tel pixelgarde/bin/pixel-surveillance
 
 # 3. Fichiers generes depuis l'installation vivante (le sed de desidentification passe apres)
 python3 outils/exporter-config.py

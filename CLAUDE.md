@@ -19,7 +19,7 @@ utilisateur `hermes-kit-sync`, toutes les 3 h, au plus 1 CI complète par 20 h) 
 2. Rien de changé : arrêt silencieux.
 3. `scripts/check.sh --fast` puis `outils/audit.sh` (identités, clés, fichiers
    interdits par nom/taille/lien, gitleaks).
-4. Commit sur une branche `sync/AAAAMMJJ-HHMM`, push (dépôt privé).
+4. Commit sur une branche `sync/AAAAMMJJ-HHMM`, push (dépôt PUBLIC : l'audit d'identité est la barrière).
 5. CI : `audit` puis `installation` (ubuntu, macos et windows-wsl exigés verts ;
    windows-wsl réparé le 2026-10-24 : un prompt figeait WSL, 7 min au lieu de 40).
 6. Seulement si tout est vert : fast-forward de `master`. Sinon `master` ne
