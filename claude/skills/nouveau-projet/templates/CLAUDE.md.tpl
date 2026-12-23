@@ -68,6 +68,8 @@ correspondant est touché. Gain mesuré sur DJ le 2026-07-29 : 880 lignes vers
 | code mort assumé | `archive/` (exclu du lint et de l'index) |
 | documentation, index du code | `docs/` |
 
+Pour un écran neuf ou une refonte, lire `methodes/socle-commun.md` sous `CONTEXTE_ROOT` (sinon `~/Bureau/Projets/contexte`).
+
 ## Projet et commandes
 
 Trois commandes, pas quarante.

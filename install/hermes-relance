@@ -2,6 +2,7 @@
 # Relance douce du gateway Hermes : reload (SIGUSR1) = drain des tours, sortie, relance par systemd.
 # Jamais stop ni kill. Les tours coupes par le delai sont repris (resume_pending).
 set -u
+case "${1:-180}" in *[!0-9]*) echo "usage : hermes-relance [secondes max d'attente]" >&2; exit 2;; esac
 U=hermes-gateway.service
 H="${HERMES_HOME:-$HOME/.hermes}"
 ATTENTE="${1:-180}"   # secondes max : attente 20 + drain 20 + RestartSec 10 + demarrage (config.yaml agent.restart_*)
@@ -23,6 +24,7 @@ PY
 av=$(systemctl --user show -p MainPID --value $U)
 [ "$av" -gt 0 ] 2>/dev/null || { echo "gateway arrete (MainPID=$av) : rien a relancer doucement" >&2; exit 1; }
 echo "PID avant : $av"
+echo "$(date '+%F %T') appelant: $(ps -o args= -p $PPID | cut -c1-160) / $(ps -o args= -p $(ps -o ppid= -p $PPID) | cut -c1-120)" >> "$HOME/.hermes/logs/relance-appelants.log"
 systemctl --user reload $U || { echo "reload refuse" >&2; exit 1; }
 d=$(date +%s)
 while [ $(( $(date +%s) - d )) -lt "$ATTENTE" ]; do
@@ -32,4 +34,10 @@ while [ $(( $(date +%s) - d )) -lt "$ATTENTE" ]; do
     echo "PID apres : $ap (repond sur gateway.sock, $(( $(date +%s) - d )) s)"; exit 0
   fi
 done
-echo "delai $ATTENTE s depasse : pas de nouveau gateway sain (journalctl --user -u $U)" >&2; exit 2
+if [ "$ap" = "$av" ]; then
+  echo "relance toujours armee apres $ATTENTE s : le gateway sert encore et redemarrera seul au premier creux. Ne pas forcer. En cours :" >&2
+  journalctl --user -u $U -n 400 --no-pager -o cat | grep -o "Waiting on: .*" | tail -1 >&2
+else
+  echo "delai $ATTENTE s depasse : pas de nouveau gateway sain (journalctl --user -u $U)" >&2
+fi
+exit 2

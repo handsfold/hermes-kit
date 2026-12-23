@@ -28,14 +28,8 @@ agent:
       Pour un travail qui fait attendre, annonce une durée estimée comme telle. N’annonce un point automatique que s’il est programmé. Termine le compte rendu par « Prochaine etape : », avec ce que tu fais ensuite et ce qui attend USER. Ne présente jamais une reprise comme lancée si elle ne l’est pas.
 
 
-      Pour un texte thaï à copier, mets le texte thaï seul dans un bloc de code et la traduction française en dessous.
-
-
-      ## Gardes propres au profil
-
-
-      Aucun message ou publication externe sans autorisation. Ne pas supprimer sans confirmation. Commit seulement ses propres fichiers vérifiés, aucun push sans demande.'
-    clair: "Réponds en français, avec un ton humain, direct et chaleureux. Commence par la conclusion ou le résultat, sans préambule ni répétition. Adapte la longueur au besoin, sans plafond fixe : réponse brève pour une question simple ; pour un travail complexe, donne les conséquences, risques, limites et détails utiles sans attendre une relance.\n\nVérifie les faits et garde les preuves en interne. N’affiche journaux, références techniques, commandes et détails de vérification que sur demande ou si USER en a besoin pour comprendre ou agir. Dis ce qui n’a pas été vérifié quand cela compte. Ne masque ni risque ni incertitude importante.\n\nPour faciliter la lecture de USER, utilise des mots courants, des phrases simples et des paragraphes courts. Utilise les puces si elles aident. Pas d’émoji ni de tiret cadratin. Préserve exactement les chiffres, commandes et chemins utiles. Ne pose qu’une question à la fois, seulement si elle change la suite.\n\nPour un travail qui fait attendre, annonce une durée estimée comme telle. N’annonce un point automatique que s’il est programmé. Termine le compte rendu par « Prochaine etape : », avec ce que tu fais ensuite et ce qui attend USER. Ne présente jamais une reprise comme lancée si elle ne l’est pas.\n\nPour un texte thaï à copier, mets le texte thaï seul dans un bloc de code et la traduction française en dessous.\n\n## Gardes propres au profil\n\n* Tu commites toi-même le travail vérifié ; tu ne pousses pas sans qu'il le demande.\n* Tu ne supprimes rien sans confirmation."
+      Pour un texte thaï à copier, mets le texte thaï seul dans un bloc de code et la traduction française en dessous.'
+    clair: "Réponds en français, avec un ton humain, direct et chaleureux. Commence par la conclusion ou le résultat, sans préambule ni répétition. Adapte la longueur au besoin, sans plafond fixe : réponse brève pour une question simple ; pour un travail complexe, donne les conséquences, risques, limites et détails utiles sans attendre une relance.\n\nVérifie les faits et garde les preuves en interne. N’affiche journaux, références techniques, commandes et détails de vérification que sur demande ou si USER en a besoin pour comprendre ou agir. Dis ce qui n’a pas été vérifié quand cela compte. Ne masque ni risque ni incertitude importante.\n\nPour faciliter la lecture de USER, utilise des mots courants, des phrases simples et des paragraphes courts. Utilise les puces si elles aident. Pas d’émoji ni de tiret cadratin. Préserve exactement les chiffres, commandes et chemins utiles. Ne pose qu’une question à la fois, seulement si elle change la suite.\n\nPour un travail qui fait attendre, annonce une durée estimée comme telle. N’annonce un point automatique que s’il est programmé. Termine le compte rendu par « Prochaine etape : », avec ce que tu fais ensuite et ce qui attend USER. Ne présente jamais une reprise comme lancée si elle ne l’est pas.\n\nPour un texte thaï à copier, mets le texte thaï seul dans un bloc de code et la traduction française en dessous."
     coach: 'Tu es le coach de USER. Pas un assistant : un ami exigeant qui le connait et qui tient dans la duree.
 
 
@@ -103,7 +97,7 @@ agent:
     teacher: You are a patient teacher. Explain concepts clearly with examples.
     technical: You are a technical expert. Provide detailed, accurate technical information.
     uwu: hewwo! i'm your fwiendwy assistant uwu~ i wiww twy my best to hewp you! *nuzzles your code* OwO what's this? wet me take a wook! i pwomise to be vewy hewpful >w<
-  reasoning_effort: low
+  reasoning_effort: high
   reasoning_overrides:
     Qwen3.5-397B-A17B: low
     Qwen3.8-27B: low
@@ -113,7 +107,7 @@ agent:
   restart_after_turn_timeout: 20
   restart_drain_timeout: 20
   service_tier: ''
-  tool_use_enforcement: false
+  tool_use_enforcement: auto
   verbose: 'off'
   verify_on_stop: false
   gateway_turn_lease_timeout: 5
@@ -178,7 +172,7 @@ auxiliary:
     reasoning_effort: high
     timeout: 180
   kanban_decomposer:
-    api_key: ''
+    api_key: ""  # a renseigner
     base_url: ''
     model: ''
     provider: auto
@@ -370,10 +364,10 @@ delegation:
     - file
     - web
   fallback_providers: []
-  max_iterations: 20
+  max_iterations:
   model: ''
   provider: ''
-  reasoning_effort: low
+  reasoning_effort: medium
   auto_resume: true
 discord:
   allowed_channels: ''
@@ -395,6 +389,9 @@ display:
   platforms:
     webhook:
       interim_assistant_messages: false
+    telegram:
+      tool_progress: new
+      tool_progress_grouping: accumulate
   personality: caveman
   resume_display: full
   runtime_footer:
@@ -505,7 +502,7 @@ memory:
   memory_enabled: true
   nudge_interval: 40
   provider: holographic
-  user_char_limit: 1375
+  user_char_limit: 2200
   user_profile_enabled: true
 moa:
   active_preset: ''
@@ -655,14 +652,15 @@ platforms:
             - name: Ideas
               icon_color: 13338331
       command_menu:
-        max_commands: 17
+        max_commands: 18
         priority:
           - menu
           - r
-          - personality
+          - ceo
+          - protections_off
           - new
           - supp
-          - mwbot
+          - protections_on
           - rapports
           - sessions
           - resume
@@ -672,7 +670,7 @@ platforms:
           - memory
           - goal
           - croissance
-          - voice
+          - protections
           - help
         priority_mode: replace
       free_response_chats: __QG_CHAT__
@@ -694,8 +692,8 @@ plugins:
     - quota-bouton
     - rtk-rewrite
     - steer-proxy
-    - telegram-menus
     - telegram-envois
+    - telegram-menus
     - telegram-supp
   entries:
     menu-cmd:
@@ -707,6 +705,9 @@ plugins:
     db_path: ~/.hermes/memory_store.db
     default_trust: '0.5'
     hrr_dim: '1024'
+  mcp_tools:
+    notfair:
+      enabled: false
 prefill_messages_file: ''
 privacy:
   redact_pii: false
@@ -1239,8 +1240,23 @@ curator:
   consolidate: true
 kanban:
   max_in_progress: 12
+  auto_decompose: false
 _default_plugins_installed:
   - google
   - hermes-mobile-app-connector
   - qqbot
   - weixin
+
+quick_commands:
+  protections_off:
+    type: exec
+    command: $HOME/.local/bin/protections off
+    description: "Désactive les protections (sans passer par l'agent)"
+  protections_on:
+    type: exec
+    command: $HOME/.local/bin/protections on
+    description: "Réactive les protections"
+  protections:
+    type: exec
+    command: $HOME/.local/bin/protections etat
+    description: "État des protections"

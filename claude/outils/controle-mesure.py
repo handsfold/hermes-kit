@@ -31,6 +31,7 @@ CONF = Path.home() / ".config/controle-mesure.conf"
 JOURNAL = Path.home() / ".hermes/proxy-usage.jsonl"
 ETAT = Path.home() / ".local/state/controle-mesure/dernier.json"
 SEUIL_ANONYME = 0.05  # part du cout de la semaine sans appelant
+SEUIL_ANONYME_1H = 0.01  # part des tokens de la derniere heure sans nom (appelant vide ou `auto:`)
 # Plafond par tour : tarif Opus le plus cher ($/Mtok entree, sortie, cache lu, cache ecrit).
 # Aucun tour honnete ne peut le depasser ; x3 + 0,5 $ absorbe les arrondis et le contexte 1M.
 PLAFOND_TARIF = (15.0, 75.0, 1.5, 18.75)
@@ -86,6 +87,30 @@ def journal_anonyme(jours=7):
     return total, anonyme, par_source
 
 
+def tokens_sans_nom(heures=1):
+    """(tokens sans nom, total, par empreinte) sur `heures`. `auto:*` = repli du proxy, a nommer a la source."""
+    if not JOURNAL.exists():
+        return 0, 0, {}
+    lim = (datetime.now(timezone.utc) - timedelta(hours=heures)).strftime("%Y-%m-%dT%H:%M:%S")
+    total, sans, par = 0, 0, {}
+    with JOURNAL.open(errors="ignore") as f:
+        for l in f:
+            try:
+                d = json.loads(l)
+            except ValueError:
+                continue
+            if str(d.get("ts", ""))[:19] < lim:
+                continue
+            t = sum(d.get(k) or 0 for k in ("entree", "sortie", "cache_lu", "cache_ecrit"))
+            total += t
+            a = d.get("appelant")
+            if (not a or str(a).startswith("auto:")) and not d.get("topic") and d.get("source") not in ("cron", "prime"):
+                sans += t
+                cle = f"{d.get('source')}:{a or 'sans nom'}"
+                par[cle] = par.get(cle, 0) + t
+    return sans, total, par
+
+
 def journal_incoherent(jours=7):
     """Tours dont cout_usd depasse ce que leurs tokens peuvent couter : (nb, cout affiche, plafond)."""
     if not JOURNAL.exists():
@@ -134,6 +159,11 @@ def main():
         detail = ", ".join(f"{s} {v:.0f} $" for s, v in sorted(par_source.items(), key=lambda x: -x[1]))
         ecarts.append(f"**Journal du proxy** : {anonyme:.0f} $ sur {total:.0f} $ en 7 jours "
                       f"({anonyme / total:.0%}) sans appelant ni topic ({detail})")
+    sans, tot1h, par1h = tokens_sans_nom(1)
+    if tot1h and sans / tot1h > SEUIL_ANONYME_1H:
+        detail = ", ".join(f"{k} {v / 1e6:.1f} M" for k, v in sorted(par1h.items(), key=lambda x: -x[1])[:4])
+        ecarts.append(f"**Appels sans nom au proxy** : {sans / 1e6:.1f} M tokens sur {tot1h / 1e6:.1f} M en 1 h "
+                      f"({sans / tot1h:.0%}, seuil {SEUIL_ANONYME_1H:.0%}) ({detail})")
     nb_inc, affiche, plafond = journal_incoherent(1)  # 24 h : n'alerte que sur du neuf
     if nb_inc:
         ecarts.append(f"**Cout du proxy faux** : {nb_inc} tours en 24 h affichent {affiche:.0f} $, "
@@ -151,7 +181,7 @@ def main():
         return 0
     texte = "\n\n".join(ecarts + infos) + "\n\nReparer : skill `atelier` (guide mesure-partout)."
     print(texte)
-    signature = hashlib.sha1("\n".join(ecarts).split(" sur ")[0].encode()).hexdigest()
+    signature = hashlib.sha1("\n".join(e.split(" : ")[0] for e in ecarts).encode()).hexdigest()
     ancien = json.loads(ETAT.read_text()).get("signature") if ETAT.exists() else None
     if not sec and signature != ancien and shutil.which("qg-attente"):
         subprocess.run(["qg-attente", "add", f"Controle de la mesure : {len(ecarts)} point(s)",

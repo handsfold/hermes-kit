@@ -38,7 +38,7 @@ SEUILS_JOUR = [80, 100]
 # les gardes. Liste modifiable dans l'etat (cle « pausables »).
 # projet-a-mission (7da31e4d4b05) n'y est plus : depuis le 2026-10-03 il ne part
 # qu'a la main (projet-a-lance.sh). La reprise du lendemain le relancerait chaque heure.
-PAUSABLES = ["6723555a335a", "0bf1506dee32", "b32f57e2f1a9",
+PAUSABLES = ["6723555a335a", "b32f57e2f1a9",
              "090d2e809470"]
 TZ = timezone(timedelta(hours=7))
 
@@ -431,13 +431,13 @@ def rythme(etat, p7, r7, k7):
     ry = etat.setdefault("rythme", {})
     msgs = []
     if ry.get("fenetre") != k7:                      # nouvelle semaine : on repart
-        # Annonce toujours, meme sans bascule en cours : le 2026-10-26 la remise
-        # a zero n'a rien dit au QG parce que « auto » etait deja retombe a minuit.
-        n = vers_opus(ry) if ry.get("auto") else 0
+        # Le bilan et le choix du modèle sont sur demande (commande semaine).
+        # Un changement de date de remise à zéro ne justifie pas de relance au QG.
+        if ry.get("auto"):
+            vers_opus(ry)
         ry.clear(); ry["fenetre"] = k7
         if etat.get("en_pause"):
             msgs.append("Nouvelle semaine, nouveau budget. " + reprise(etat))
-        msgs.append(annonce_semaine(p7, r7, n))
         return msgs
     # Nouveau jour (minuit, Bangkok) : retour sur Opus, dit au QG.
     if ry.get("auto") and ry.get("jour_bascule") and ry["jour_bascule"] != jour_local():
@@ -600,16 +600,9 @@ def main():
     franchis = [x for x in SEUILS_JOUR if pct >= x and x not in j["alertes"]]
     if franchis and not cmd:
         haut = max(franchis)
-        # A 100 % : pause automatique jusqu'a minuit (demande de USER, 2026-10-03).
-        conseil = ("\n" + pause(etat, auto=True) + "\nPour relancer avant minuit : « reprise quota » au QG."
-                   if haut >= 100 and not etat.get("en_pause") else "")
-        texte = f"Quota du jour à {pct:.0f} %.\n" + ligne_etat(p5, r5, p7, r7, utilise, budget, pct) + conseil
-        if haut >= 100 and not etat.get("rythme", {}).get("auto"):
-            texte += ("\n\nPasser tous les topics sur Sonnet 5.5 ? Choisis l'effort. "
-                      "Sans choix, tout reste sur Opus. Retour sur Opus à minuit.")
-            msgs.append((texte, "boutons"))
-        else:
-            msgs.append(texte)
+        # Budget quotidien silencieux : conserver la protection et la commande manuelle.
+        if haut >= 100 and not etat.get("en_pause"):
+            pause(etat, auto=True)
         j["alertes"] = sorted(set(j["alertes"] + franchis))
     if cmd == "alerte":
         # Renvoie l'alerte avec ses boutons maintenant (essai, ou bouton perdu).

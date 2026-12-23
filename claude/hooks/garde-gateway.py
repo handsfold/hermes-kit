@@ -20,6 +20,7 @@ Sortie d'urgence, quand le redemarrage immediat est reellement voulu :
 prefixer la commande de `REDEMARRAGE_ASSUME=1 `.
 """
 import json
+import os
 import re
 import sys
 
@@ -31,6 +32,7 @@ DANGER = re.compile(
       | killall\s+.*hermes[-_]?gateway
       | kill\s+.*gateway\.pid
       | hermes\s+stop\b
+      | systemctl\s+(--user\s+)?restart\s+\S*hermes-gateway
     )""".replace("''", ""),
     re.X | re.I,
 )
@@ -43,7 +45,7 @@ EXEMPT = re.compile(
 )
 
 MOTIF = """Refus : cette commande arrete le gateway sans le relancer : les tours en cours sont perdus.
-Pour appliquer un changement, `systemctl --user restart hermes-gateway` est sur (30/11).
+Un `restart` sec est refuse (USER, 21/12) : il coupe les tours en cours. Utilise la relance a chaud.
 
 Mesure du 2026-08-31 : 64 tours coupes en 7 jours par ce geste. Le gateway met
 60 a 90 s a s'arreter, il attend le `claude` qui redige, et finit au SIGKILL :
@@ -67,6 +69,8 @@ def main():
         data = json.load(sys.stdin)
     except Exception:
         return 0
+    if os.path.exists(os.path.expanduser('~/.hermes/protections.off')):
+        return 0  # USER a coupe les protections : commande `protections off`
     cmd = (data.get("tool_input") or {}).get("command") or ""
     if not cmd or not DANGER.search(cmd) or EXEMPT.search(cmd):
         return 0

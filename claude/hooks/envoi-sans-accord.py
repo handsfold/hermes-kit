@@ -15,9 +15,14 @@ Laissez-passer : prefixer la commande de `ENVOI_AUTORISE_PAR_VJ=1 `, la
 convention deja en place dans `entreprise-a-gmail/gmail.py`. A ne poser que sur un
 ordre ecrit de USER pour CE message.
 
+Autorisations permanentes (USER 22/12) : adresse, @domaine ou projet (dossier),
+demandees une seule fois puis memorisees.
+  envois autoriser x@y.z | @y.z | projet:/chemin    envois retirer ...    envois liste
+
 Limite connue : un clic « Envoyer » dans un navigateur (opencli) n'est pas vu.
 """
 import json
+import os
 import re
 import sys
 
@@ -39,17 +44,55 @@ ENVOI = re.compile(
 # Lire ou chercher dans un fichier qui parle d'envoi n'est pas envoyer.
 LECTURE = re.compile(r"^\s*(grep|rg|ugrep|cat|less|head|tail|sed\s+-n|supertool|git\s+(log|diff|show|grep))\b")
 
-MOTIF = """Refus : cette commande envoie un message a un tiers (mail ou LINE).
+MOTIF = """Refus : envoi vers un destinataire pas encore autorise.
 
-Regle ferme de USER : aucun message externe sans son ordre ecrit pour CE message.
-Avant l'envoi, montre-lui dans le chat :
-  1. le brouillon complet (et les pieces jointes) ;
-  2. le destinataire ;
-  3. l'adresse d'envoi (pas adresse@example.com par defaut).
-Puis attends son « envoie ». Un « oui » a une autre question ne compte pas.
+Montre a USER le brouillon, le destinataire et l'adresse d'envoi, et demande :
+« une fois » ou « toujours » (pour cette adresse, ce domaine ou ce projet) ?
+- toujours : `envois autoriser adresse@x.com` (ou @x.com, ou projet:/chemin),
+  puis relance la commande. Ce ne sera plus redemande.
+- une fois : relance prefixee de ENVOI_AUTORISE_PAR_VJ=1"""
 
-Une fois l'ordre recu, relance la meme commande prefixee de :
-  ENVOI_AUTORISE_PAR_VJ=1 """
+LISTE = os.path.expanduser("~/.claude/hooks/config/envois-autorises.json")
+ADRESSE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+EXPEDITEUR = re.compile(r"""(--from[= ]|"from"\s*:\s*|\s-f\s)\s*["']?[^"',}\n]*?@[\w.-]+>?["']?""", re.I)
+
+
+def liste():
+    try:
+        with open(LISTE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return []  # illisible : rien d'autorise
+
+
+def permis(cmd, cwd=""):
+    """Projet autorise, ou TOUS les destinataires de la commande autorises."""
+    ok = [x.lower() for x in liste()]
+    lieux = [cwd] + re.findall(r"^\s*cd\s+([^\s;&|]+)", cmd)
+    lieux = [os.path.realpath(os.path.expanduser(p)) for p in lieux if p]
+    for x in liste():
+        if x.startswith("projet:"):
+            racine = os.path.realpath(os.path.expanduser(x[7:]))
+            if any(p == racine or p.startswith(racine + os.sep) for p in lieux):
+                return True
+    dest = [d.lower() for d in ADRESSE.findall(EXPEDITEUR.sub(" ", cmd))]
+    return bool(dest) and all(d in ok or "@" + d.split("@")[1] in ok for d in dest)
+
+
+def gerer(args):
+    l = liste()
+    if args[0] in ("autoriser", "retirer") and len(args) > 1:
+        for x in args[1:]:
+            if not (x.startswith("projet:") or "@" in x):
+                sys.exit("attendu : adresse, @domaine ou projet:/chemin : " + x)
+            l = [y for y in l if y != x] + ([x] if args[0] == "autoriser" else [])
+        os.makedirs(os.path.dirname(LISTE), exist_ok=True)
+        with open(LISTE, "w") as f:
+            json.dump(l, f, indent=1)
+    elif args[0] != "liste":
+        sys.exit("usage : envois liste | autoriser X | retirer X")
+    print("\n".join(l) or "(aucune autorisation)")
+    return 0
 
 
 def main():
@@ -60,7 +103,7 @@ def main():
     cmd = (data.get("tool_input") or {}).get("command") or ""
     if not cmd or "ENVOI_AUTORISE_PAR_VJ=1" in cmd or LECTURE.search(cmd):
         return 0
-    if not ENVOI.search(cmd):
+    if not ENVOI.search(cmd) or permis(cmd, data.get("cwd") or ""):
         return 0
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
@@ -71,4 +114,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(gerer(sys.argv[1:]) if sys.argv[1:] else main())

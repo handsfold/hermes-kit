@@ -130,6 +130,18 @@ def deja_vues(historique, fenetre):
     return vu
 
 
+def modele_masque(modele):
+    """True if this model belongs to a masked provider (tiers): its topic must not reach the routing model."""
+    from agent.provider_mask import _etat as etat_masque
+    from hermes_cli.config import load_config_readonly
+    provs = (load_config_readonly() or {}).get("providers") or {}
+    noms = set()
+    for p in etat_masque().get("providers", []):
+        c = provs.get(p) or {}
+        noms |= {str(c.get("model") or ""), *map(str, c.get("models") or {})}
+    return str(modele or "") in noms - {""}
+
+
 def _journal(ligne):
     try:
         JOURNAL.parent.mkdir(parents=True, exist_ok=True)
@@ -140,7 +152,7 @@ def _journal(ligne):
 
 
 def router(session_id="", user_message=None, conversation_history=None, platform="",
-           parent_session_id="", **_kw):
+           parent_session_id="", model="", **_kw):
     r = reglages()
     if not r["actif"] or parent_session_id or (platform or "") not in r["plateformes"]:
         return None
@@ -153,15 +165,25 @@ def router(session_id="", user_message=None, conversation_history=None, platform
         ligne.update(mots=mots, message=texte[:120])
         if not texte or texte.startswith("/"):
             return None
-        precedent = dernier_assistant(conversation_history) if r["contexte"] else ""
+        try:
+            from agent.provider_mask_fuites import sans_masque
+            masque = modele_masque(model)
+            visible = sans_masque(conversation_history or [])
+        except Exception as exc:  # fail closed: without the mask, nothing leaves for the routing model
+            logger.warning("aiguilleur : masque illisible, mots-cles seulement : %s", exc)
+            masque, visible = True, []
+        precedent = dernier_assistant(visible) if r["contexte"] and not masque else ""
         precedent = " ".join(precedent.split())[-getattr(mod, "CONTEXTE_CHARS", 300):]
         ligne["contexte"] = bool(precedent)
         if mots < (r["min_mots_contexte"] if precedent else r["min_mots"]):
             ligne.update(voie="court", choix=[])
             return None
         cle = (precedent, texte[:600])
-        choix = _etat["cache"].get(cle)
-        if choix is not None:
+        choix = None if masque else _etat["cache"].get(cle)
+        if masque:
+            choix = mod.choisir(idx, texte).get("choix", [])
+            ligne["voie"] = "masque"
+        elif choix is not None:
             ligne["voie"] = "cache"
         else:
             try:
