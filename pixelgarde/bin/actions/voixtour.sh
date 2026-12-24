@@ -398,7 +398,7 @@ if [ -n "${VOIX_ECRAN:-}" ]; then
     mkdir -p "$HOME/.hermes/pixel-ecrire"
     Q_="${VOIX_QUESTION:-$DIT}" R_="$REP" python3 -c '
 import json, os
-print(json.dumps({"q": os.environ["Q_"], "r": os.environ["R_"]}, ensure_ascii=False))
+print(json.dumps({"q": os.environ["Q_"], "r": os.environ["R_"], "m": os.environ.get("VOIX_MODE", "")}, ensure_ascii=False))
 ' >> "$HOME/.hermes/pixel-ecrire/$VOIX_CONV.jsonl"
   fi
 fi

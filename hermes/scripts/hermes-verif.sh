@@ -41,7 +41,10 @@ else
   ko "gateway non actif"
 fi
 
-DEPUIS=$(systemctl --user show "$UNITE" -p ActiveEnterTimestamp --value 2>/dev/null | sed 's/^[A-Za-z]* //; s/ [A-Z]*$//')
+# Une relance a chaud ne bouge pas ActiveEnterTimestamp : on lit le depart du processus en service.
+PID=$(systemctl --user show "$UNITE" -p MainPID --value 2>/dev/null)
+DEPUIS=$(LC_ALL=C ps -o lstart= -p "${PID:-0}" 2>/dev/null)
+[ -n "$DEPUIS" ] && DEPUIS=$(date -d "$DEPUIS" '+%Y-%m-%d %H:%M:%S')
 if [ -n "$DEPUIS" ]; then
   JOURNAL=$(journalctl --user -u "$UNITE" --since "$DEPUIS" --no-pager 2>/dev/null)
 else
@@ -70,6 +73,23 @@ else
     note "premier le $DATE_TB (journalctl --user -u $UNITE --since \"$DEPUIS\" | grep -A12 Traceback)"
   fi
 fi
+
+# Relance a chaud : l'ancien gateway doit finir puis partir ; celui des cartes suit la meme version.
+ACTIF=$(readlink -f "$HOME_H/actif" | sed 's#/\.hermes$##')
+VIEUX=""
+for q in $(systemctl --user show "$UNITE" -p ControlGroup --value | xargs -I{} cat "/sys/fs/cgroup{}/cgroup.procs" 2>/dev/null); do
+  [ "$q" = "$PID" ] && continue
+  tr '\0' ' ' <"/proc/$q/cmdline" 2>/dev/null | grep -q 'gateway run' || continue
+  tr '\0' ' ' <"/proc/$q/cmdline" 2>/dev/null | grep -q -- '--profile taches\|-p taches' && continue
+  [ "$(ps -o etimes= -p "$q" 2>/dev/null || echo 0)" -gt 7200 ] && VIEUX="$VIEUX $q"
+done
+[ -z "$VIEUX" ] && ok "relance a chaud : aucun ancien gateway attarde" \
+  || ko "ancien gateway encore la, il garde un travail ouvert :$VIEUX (voir ses enfants : pstree -p <pid>)"
+note "essai complet de la relance, sans toucher au vrai Hermes (5 min) : ~/.hermes/scripts/banc-relance.sh"
+
+# Une cle masquee par git ecrite dans une config reelle = fournisseur en 401.
+MASQ=$(grep -lE 'api_key: *["'"'"']?MASQUE-voir-coffre' "$HOME_H"/config.yaml "$HOME_H"/profiles/*/config.yaml 2>/dev/null)
+[ -z "$MASQ" ] && ok "cles : aucune valeur masquee dans les configs" || ko "cle masquee (401 assure) dans : $MASQ"
 
 # --- 2. Reglages proteges ----------------------------------------------------
 if [ ! -f "$PROTEGES" ]; then
@@ -149,6 +169,10 @@ else
   INACTIF=""
   for p in $PLUGINS; do
     sous=${p//-/_}
+    # Fournisseur de modeles (charge a la premiere utilisation) ou paquet de skills : aucune ligne au demarrage.
+    if [ -d "$HOME_H/plugins/$p" ] && { [ ! -f "$HOME_H/plugins/$p/plugin.yaml" ] || grep -q '^kind: *model-provider' "$HOME_H/plugins/$p/plugin.yaml"; }; then
+      A_LA_DEMANDE="${A_LA_DEMANDE:-} $p"; continue
+    fi
     if ! grep -qE "plugin=${p}( |$)|hermes_plugins\.${sous}:|hermes\.plugins\.${sous}:" <<<"$LOG_PLUG"; then
       MANQUE="$MANQUE $p"
     elif grep -E "(hermes_plugins|hermes\.plugins)\.${sous}:" <<<"$LOG_PLUG" | tail -1 | grep -qE "WARNING .*inactif"; then
@@ -156,7 +180,7 @@ else
     fi
   done
   if [ -z "$MANQUE" ] && [ -z "$INACTIF" ]; then
-    ok "plugins charges : $PLUGINS"
+    ok "plugins charges : $(wc -w <<<"$PLUGINS") (a la demande, non prouves ici :${A_LA_DEMANDE:-})"
   else
     ko "plugins non charges ou inactifs :$MANQUE$INACTIF"
     [ -z "$LOG_PLUG" ] && note "logs/agent.log sans ligne depuis le demarrage"
@@ -182,12 +206,17 @@ except Exception:
     ko "commandes Telegram : reponse API illisible"
   else
     ABSENT=""
-    for c in menu supp; do
+    # La liste voulue par USER est dans la config (command_menu.priority).
+    VOULUES=$("$VENV_PY" -c "
+import yaml
+c = yaml.safe_load(open('$HOME_H/config.yaml'))
+print(' '.join(c['platforms']['telegram']['extra']['command_menu']['priority']))" 2>/dev/null)
+    for c in ${VOULUES:-menu supp}; do
       case " $CMDS " in *" $c "*) ;; *) ABSENT="$ABSENT /$c" ;; esac
     done
     N=$(wc -w <<<"$CMDS")
     if [ -z "$ABSENT" ]; then
-      ok "commandes Telegram : /menu /supp visibles ($N commandes)"
+      ok "commandes Telegram : menu conforme a la config ($N commandes)"
     else
       ko "commandes Telegram absentes :$ABSENT ($N commandes visibles)"
     fi

@@ -113,6 +113,20 @@ def chemin(ident):
     return os.path.join(DOSSIER, re.sub(r"[^a-z0-9_-]", "", ident) + ".json")
 
 
+ACCUSE = re.compile(r"\s*/\s*(?:envoyé|reçu|sent|received) (?:à|at) \d[^/]*$", re.I)
+
+
+def _telegram(brut):
+    """Telegram rend l'en-tete APRES les messages et colle l'accuse au texte :
+    sans remise en ordre, le 1er message passait pour le nom (2026-12-24)."""
+    textes = [t for _, t in brut]
+    photo = next((i for i, t in enumerate(textes) if t.lower() == "photo de profil"), None)
+    saisie = next((i for i, t in enumerate(textes) if t.lower().startswith("emoji, autocollants")), None)
+    if photo is None or saisie is None or photo < saisie:
+        return brut
+    return [brut[photo], *brut[photo + 1:photo + 2]] + [(c, ACCUSE.sub("", t)) for c, t in brut[:saisie]]
+
+
 def lire_ecran(chemin_ecran):
     """(appli, en-tete, messages[(cote, texte)]) depuis le texte de ecrire.sh."""
     try:
@@ -134,6 +148,8 @@ def lire_ecran(chemin_ecran):
         m = LIGNE.match(l)
         if m and m.group(4).strip():
             brut.append((m.group(1), m.group(4).strip()))
+    if appli == "Telegram":
+        brut = _telegram(brut)
     entete, apres_photo, prio = [], False, []
     for _, t in brut[:16]:
         bas = t.lower()
@@ -423,7 +439,8 @@ def dossier(p, a_l_ecran=()):
     return "\n".join(L)
 
 
-def contexte(chemin_ecran):
+def contexte(chemin_ecran, court=False):
+    """court (mode question) : le dossier de cette personne, sans les autres."""
     perso = toutes()
     appli, entete, msgs = lire_ecran(chemin_ecran)
     p, _preuve = identifier(perso, appli, entete, msgs)
@@ -432,7 +449,9 @@ def contexte(chemin_ecran):
     tete = nom_contact(entete)
     if tete:
         sortie.append("Le nom du contact, lu en haut de l'ecran : « {} ». Dans personne.nom, donne CE nom (ou le pseudo exact affiche a l'ecran). Jamais un nom qui n'est pas ecrit sur l'ecran.".format(tete))
-    if perso:
+    if court:
+        pass
+    elif perso:
         sortie.append("Personnes deja connues, tous reseaux confondus :")
         sortie += [fiche_courte(x) for x in perso[-25:]]
     else:
@@ -683,6 +702,8 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     if a[:1] == ["contexte"] and len(a) >= 2:
         print(contexte(a[1]))
+    elif a[:1] == ["contexte-court"] and len(a) >= 2:
+        print(contexte(a[1], court=True))
     elif a[:1] == ["maj"] and len(a) >= 4:
         maj(a[1], a[2], a[3], " ".join(a[4:]))
     elif a[:1] == ["carte"] and len(a) >= 2:

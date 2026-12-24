@@ -88,9 +88,9 @@ except Exception:
     print("(ecran illisible)")
     sys.exit(0)
 out, vus, pkgs = [], set(), []
-# Modes « repondre » et « resumer » : chaque ligne porte le cote de sa bulle.
+# Modes qui lisent une conversation : chaque ligne porte le cote de sa bulle.
 # C'est ce qui dit qui parle (a droite = USER, a gauche = l'autre).
-cote = len(sys.argv) > 2 and sys.argv[2] in ("repondre", "resumer", "seduire")
+cote = len(sys.argv) > 2 and sys.argv[2] in ("question", "repondre", "resumer", "seduire")
 
 
 def bornes(n):
@@ -135,23 +135,31 @@ for n in racine.iter("node"):
             c = "D"
         else:
             c = "?"
+        # Telegram donne a chaque bulle toute la largeur : seul son accuse dit
+        # qui parle (2026-12-24, une photo recue prise pour une photo envoyee).
+        accuse = re.search(r"\n\s*(envoyé|reçu|sent|received) (à|at) \d", brut, re.I)
+        if accuse:
+            c = "D" if accuse.group(1).lower() in ("envoyé", "sent") else "G"
         brut = "[{}] {{{}-{}}} {}".format(c, g, 100 - dr, brut.replace("\n", " / "))
     out.append(brut)
 print("Appli au premier plan : " + (", ".join(pkgs) or "inconnue"))
 if cote and sum(len(x) + 1 for x in out) > 5600:
     # Une conversation se lit par la fin : on garde l'en-tete (nom de
     # l'interlocuteur) et les derniers messages.
-    tete, reste, taille = out[:6], out[6:], 0
+    tete, reste, taille = [x[:200] for x in out[:6]], out[6:], 0
     fin = []
     for x in reversed(reste):
         taille += len(x) + 1
         if taille > 5000:
+            if not fin:
+                fin.append(x[:5000])
             break
         fin.append(x)
     out = tete + ["(...messages plus anciens omis...)"] + list(reversed(fin))
-print("\n".join(out) if out else "(aucun texte lisible : image, jeu ou champ masque)")
+print("\n".join(out)[:6000] if out else "(aucun texte lisible : image, jeu ou champ masque)")
 PY
-head -c 6000 "$TMP/ecran.txt" > "$TMP/ecran.cut"
+# Coupe en caracteres ci-dessus : en octets, une conversation en thai perdait sa fin.
+cp "$TMP/ecran.txt" "$TMP/ecran.cut"
 echo "ecrire : $(wc -c < "$TMP/ecran.cut") octets d'ecran" >&2
 
 # Carte d'identite precoce (2.57) : qui est la personne a l'ecran, lu en 1 s,
@@ -199,6 +207,9 @@ HIST="$HOME/.hermes/pixel-ecrire/$CONV.jsonl"
   if [ "$MODE" = repondre ] || [ "$MODE" = seduire ]; then
     # Memoire des personnes (2.49) : dossier de la personne, tous reseaux.
     python3 "$ICI/../personnes.py" contexte "$TMP/ecran.cut" 2>/dev/null
+  elif [ "$MODE" = question ]; then
+    # Le dossier de cette personne seulement, sans la liste des autres.
+    python3 "$ICI/../personnes.py" contexte-court "$TMP/ecran.cut" 2>/dev/null
   fi
   if [ -n "$CONV" ] && [ -s "$HIST" ]; then
     printf '\nTours precedents de CETTE conversation (du plus ancien au plus recent) :\n'
@@ -209,8 +220,9 @@ for l in sys.stdin:
         d = json.loads(l)
     except ValueError:
         continue
-    print("USER : " + d.get("q", "")[:300])
-    print("Toi : " + d.get("r", "")[:500])
+    brouillon = d.get("m") in ("repondre", "seduire", "ouverture")
+    print("USER : " + d.get("q", "")[:400])
+    print(("Toi (brouillon propose, pas forcement envoye) : " if brouillon else "Toi : ") + d.get("r", "")[:1000])
 '
   fi
 } > "$PIXEL_TMP/pixel-ecrire-consigne.txt"

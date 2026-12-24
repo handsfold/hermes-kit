@@ -43,12 +43,31 @@ FICHIERS = [
 ]
 
 # (systeme, id du cron Hermes, delai maximal depuis le dernier passage, en heures)
+HEBDO = "adfa4f4f7750"
+COACH = "370935829230"
 CRONS = [
     # Apprentissage, boucle des skills, retro, levier, socle et controle des
     # skills : fusionnes le 2026-10-23 dans ce seul cron du lundi.
-    ("Auto-amelioration hebdo", "adfa4f4f7750", 8 * 24 + 6),
-    ("Coach quotidien", "3ddc2c712244", 26),
+    ("Auto-amelioration hebdo", HEBDO, 8 * 24 + 6),
+    ("Coach quotidien", COACH, 26),
 ]
+
+PRODUCTEURS = {
+    "Apprentissage : signaux": HEBDO, "Retro hebdo : journal": HEBDO,
+    "Auto-amelioration : journal": HEBDO, "Boucle des skills": HEBDO,
+    "Coach : journal": COACH,
+}
+
+
+def lire_jobs():
+    with open(JOBS, encoding="utf-8") as f:
+        d = json.load(f)
+    return {j.get("id"): j for j in (d.get("jobs", d) if isinstance(d, dict) else d)}
+
+
+def en_pause(j):
+    """Pause explicite, pas un cron manquant, en erreur ou simplement désactivé."""
+    return bool(j and j.get("enabled") is False and j.get("state") == "paused" and j.get("paused_at"))
 
 # (systeme, unite systemd user, delai maximal depuis la fin du dernier passage, en heures)
 UNITES = [
@@ -72,9 +91,11 @@ def absent(cle, nom, message, pannes):
         pannes.append((nom, message))
 
 
-def controler_fichiers():
+def controler_fichiers(jobs):
     pannes = []
     for nom, motif, maxi in FICHIERS:
+        if en_pause(jobs.get(PRODUCTEURS.get(nom))):
+            continue
         chemins = glob.glob(H(motif))
         cle = "fichier:" + motif
         if not chemins:
@@ -91,21 +112,16 @@ def controler_fichiers():
     return pannes
 
 
-def controler_crons():
+def controler_crons(jobs):
     pannes = []
-    try:
-        d = json.load(open(JOBS))
-    except OSError:
-        return []
-    except ValueError as e:
-        return [("Crons Hermes", "jobs.json illisible : {}".format(e))]
-    jobs = {j.get("id"): j for j in (d.get("jobs", d) if isinstance(d, dict) else d)}
     for nom, jid, maxi in CRONS:
         j = jobs.get(jid)
         if not j:
             absent("cron:" + jid, nom, "cron {} introuvable".format(jid), pannes)
             continue
         VUS.add("cron:" + jid)
+        if en_pause(j):
+            continue
         if not j.get("enabled", True):
             pannes.append((nom, "cron {} desactive".format(jid)))
             continue
@@ -160,7 +176,13 @@ def main():
         etat = {"alertees": etat}
     CONNUS.update(etat.get("connus", []))
     deja = set(etat.get("alertees", []))
-    pannes = controler_fichiers() + controler_crons() + controler_unites()
+    try:
+        jobs = lire_jobs()
+    except (OSError, ValueError):
+        jobs, crons = {}, [("Crons Hermes", "jobs.json inaccessible ou illisible")]
+    else:
+        crons = controler_crons(jobs)
+    pannes = controler_fichiers(jobs) + crons + controler_unites()
     if essai:
         pannes.append(("ESSAI", "panne simulee pour tester la chaine"))
 

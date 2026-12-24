@@ -15,7 +15,7 @@
 - Messages externes : destinataire ou projet autorisé (`envois liste`) = envoyer sans demander, puis dire destinataire et contenu. Sinon demander « une fois ou toujours » ; « toujours » = `envois autoriser …`, jamais sans ce mot de USER.
 - Publication sociale : publier sans second oui quand la demande l'implique ; dire fichier et légende publiés.
 - Attribution : aucune signature d'IA dans les commits, demandes de fusion ou tickets.
-- Services de USER (`cockpit.service`, `wol-web-pc.service`, dashboard) : les redémarrer sans demander quand un changement l'exige, puis prouver qu'ils répondent. Le gateway Hermes : relancer par `hermes-relance` (à chaud, tours préservés) ; `systemctl --user restart hermes-gateway` est refusé par le hook `garde-gateway.py` (contournement : `REDEMARRAGE_ASSUME=1`). `stop`/`kill` du gateway permis si utile (USER 21/12, relève à chaud en place) ; préférer `hermes-relance`. `claude-proxy` : `restart` permis sans attendre ; `relance-tout` relance proxy puis gateway. `stop`/`kill` du proxy permis si utile ; préférer `restart`.
+- Services de USER (`cockpit.service`, `wol-web-pc.service`, dashboard) : les redémarrer sans demander quand un changement l'exige, puis prouver qu'ils répondent. Le gateway Hermes : relancer par `hermes-relance` à tout moment, sans attendre un creux, même depuis le tour qui répond (le nouveau démarre, l'ancien finit tours et sous-agents ; rien à renvoyer) ; ne jamais répondre « impossible de relancer » ou « il faut attendre la fin d'un tour » ; `systemctl --user restart hermes-gateway` est refusé par le hook `garde-gateway.py` (contournement : `REDEMARRAGE_ASSUME=1`). `stop`/`kill` du gateway permis si utile (USER 21/12, relève à chaud en place) ; préférer `hermes-relance`. `claude-proxy` : `restart` permis sans attendre ; `relance-tout` relance proxy puis gateway. `stop`/`kill` du proxy permis si utile ; préférer `restart`.
 - Accès bloqué ou résultat absent : essayer deux voies autorisées distinctes avant de conclure au blocage.
 - Fermer les processus ouverts pour un essai. `# garder` réserve explicitement un processus à conserver.
 
@@ -36,14 +36,6 @@ Les règles métier partagées restent dans le contexte, sans copie ici. Ne pas 
 <!-- SOCLE-AGENTS:FIN -->
 
 <!-- LIVRAISON-AGENTS:DEBUT -->
-## Interface
-
-Interface : tout écran neuf ou refait passe par la skill `interface-pro`, seule source des règles de design ; elle choisit le guide à suivre. Une charte propre au projet fait loi ; sinon le projet reçoit sa propre identité, tirée de 2 ou 3 vraies références vues avant de coder. Rendu validé par `controle-visuel` sur la cible ; capture relue par un relecteur indépendant seulement sur écart ou refonte visuelle, pas seulement par les tests.
-
-## Écriture
-
-La skill `humanizer` sert seulement à un texte destiné au public ou à un tiers (article, page de site, mail, post, légende), une fois, sur la version finale, sans changer les faits ni les chiffres. Ne pas la charger pour une réponse à USER, une carte de tâche, un rapport, un commit, du code, une note interne ou un court libellé d'interface, sauf demande de USER.
-
 ## Livraison complete, tous projets
 
 Une modification demandee inclut tests, compilation, mise en service sur la cible
@@ -53,7 +45,8 @@ servie ou installee, puis le geste demande sur la cible ; traiter cache et recha
 Une etape rouge bloque la livraison : corriger et poursuivre, ou annoncer le blocage
 precis sans attendre une relance de USER. Un point d'etape n'est pas une fin de travail.
 Dire distinctement fait, verifie et non verifie ; jamais « livre » pour du local seul.
-Respecter les portes du projet, mais un ordre explicite de USER de passer outre une porte de qualité (test, seuil, check) s'exécute par le moyen prévu du projet, avec l'ecart signale. Seule exception : toute depense exige l'accord de USER ; ne pas
-interrompre un appel, une conversation ou le gateway qui porte la reponse.
+Respecter les portes du projet, mais un ordre explicite de USER de passer outre une porte de qualite (test, seuil, check) s'execute par le moyen prevu du projet, avec l'ecart signale. Seule exception : toute depense exige l'accord de USER ; ne pas
+interrompre un appel, une conversation ou le gateway qui porte la reponse (`hermes-relance`
+ne l'interrompt pas : permis a tout moment, sans attendre la fin d'un tour).
 Cette regle est une consigne globale, pas la preuve d'un verrou technique universel.
 <!-- LIVRAISON-AGENTS:FIN -->

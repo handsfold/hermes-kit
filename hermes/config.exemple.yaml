@@ -172,7 +172,7 @@ auxiliary:
     reasoning_effort: high
     timeout: 180
   kanban_decomposer:
-    api_key: ""  # a renseigner
+    api_key: ''
     base_url: ''
     model: ''
     provider: auto
@@ -355,10 +355,16 @@ cron:
 dashboard:
   font: system-mono
   theme: cyberpunk
+  basic_auth:
+    username: ""  # a renseigner
+    password_hash: ""  # a renseigner
+    secret: ""  # a renseigner
 delegation:
   api_key: ''
   base_url: ''
-  max_concurrent_children: 10
+  max_concurrent_children: 100
+  max_spawn_depth: 3
+  oneshot_max_children: 0
   default_toolsets:
     - terminal
     - file
@@ -367,7 +373,7 @@ delegation:
   max_iterations:
   model: ''
   provider: ''
-  reasoning_effort: medium
+  reasoning_effort: ''
   auto_resume: true
 discord:
   allowed_channels: ''
@@ -662,7 +668,6 @@ platforms:
           - supp
           - protections_on
           - rapports
-          - sessions
           - resume
           - status
           - model
@@ -1239,7 +1244,7 @@ gateway:
 curator:
   consolidate: true
 kanban:
-  max_in_progress: 12
+  max_in_progress: 40
   auto_decompose: false
 _default_plugins_installed:
   - google
@@ -1260,3 +1265,8 @@ quick_commands:
     type: exec
     command: $HOME/.local/bin/protections etat
     description: "État des protections"
+webapp:
+  enabled: true
+  host: 127.0.0.1
+  port: 9120
+  public_url: https://exemple.tld

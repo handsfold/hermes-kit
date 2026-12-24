@@ -1,11 +1,12 @@
 #!/bin/bash
-# Relance douce du gateway Hermes : reload (SIGUSR1) = drain des tours, sortie, relance par systemd.
-# Jamais stop ni kill. Les tours coupes par le delai sont repris (resume_pending).
+# Relance a chaud du gateway Hermes (23/12) : reload (SIGUSR1) demarre le nouveau tout de suite (~45 s) ;
+# l'ancien finit ses tours et sous-agents, puis sort seul. A tout moment, meme depuis le tour qui repond.
+# Si le nouveau ne peut pas demarrer : repli, relance des que l'ancien est libre. Jamais stop ni kill.
 set -u
 case "${1:-180}" in *[!0-9]*) echo "usage : hermes-relance [secondes max d'attente]" >&2; exit 2;; esac
 U=hermes-gateway.service
 H="${HERMES_HOME:-$HOME/.hermes}"
-ATTENTE="${1:-180}"   # secondes max : attente 20 + drain 20 + RestartSec 10 + demarrage (config.yaml agent.restart_*)
+ATTENTE="${1:-180}"   # secondes max d'attente du nouveau gateway (mesure : ~45 s)
 # Marqueur lu par claude-proxy (RELANCE_MARQUEUR) : un client qui raccroche pendant
 # la relance ne tue plus le tour. Retire a la sortie, quelle qu'elle soit.
 MARQUEUR="${RELANCE_MARQUEUR:-$H/cache/relance-en-cours}"
@@ -35,7 +36,7 @@ while [ $(( $(date +%s) - d )) -lt "$ATTENTE" ]; do
   fi
 done
 if [ "$ap" = "$av" ]; then
-  echo "relance toujours armee apres $ATTENTE s : le gateway sert encore et redemarrera seul au premier creux. Ne pas forcer. En cours :" >&2
+  echo "releve a chaud impossible en $ATTENTE s : l'ancien gateway sert encore, rien n'est coupe, repli arme. Cause : journalctl --user -u $U | grep 'Handover not possible'. En cours :" >&2
   journalctl --user -u $U -n 400 --no-pager -o cat | grep -o "Waiting on: .*" | tail -1 >&2
 else
   echo "delai $ATTENTE s depasse : pas de nouveau gateway sain (journalctl --user -u $U)" >&2

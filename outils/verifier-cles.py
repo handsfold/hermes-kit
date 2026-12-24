@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 SENSIBLES = re.compile(
-    r"(api_key|record_key|token|secret|password|bot_token|webhook_secret)$", re.I
+    r"(api_key|record_key|token|secret|password|password_hash|bot_token|webhook_secret)$", re.I
 )
 TOLEREES = {"", "local", "~", "none", "null"}
 TROU = re.compile(r"^__[A-Z_]+__$")

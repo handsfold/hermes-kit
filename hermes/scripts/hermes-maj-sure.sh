@@ -413,10 +413,10 @@ etape_greffes() {
   done
 }
 
-# Redemarrage : le SEUL script autorise, lance detache (il attend la fin de tous
-# les tours en cours sans limite de temps, voir son en-tete).
+# Redemarrage : le SEUL script autorise, lance detache. Releve a chaud : aucun tour
+# a attendre, l'ancien gateway finit les siens.
 etape_redemarrage() {
-  if etape "Redemarrer le gateway (detache, attend la fin des tours en cours)" \
+  if etape "Redemarrer le gateway (detache, releve a chaud, tours preserves)" \
       "setsid nohup redem-sur.sh puis hermes-verif-apres.sh (QG seulement si KO)"; then
     [ -x "$SCRIPTS/redem-sur.sh" ] || die "$SCRIPTS/redem-sur.sh introuvable ou non executable"
     [ -x "$SCRIPTS/hermes-verif-apres.sh" ] || die "$SCRIPTS/hermes-verif-apres.sh introuvable ou non executable"

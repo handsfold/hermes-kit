@@ -17,7 +17,7 @@ from pathlib import Path
 
 H = Path.home() / ".hermes"
 SECRETES = re.compile(
-    r"^(\s*)(api_key|record_key|token|secret|password|bot_token|webhook_secret)(\s*:\s*)(.*)$"
+    r"^(\s*)(api_key|record_key|token|secret|password|password_hash|username|bot_token|webhook_secret)(\s*:\s*)(.*)$"
 )
 GARDEES = {"local", "''", '""', "", "~"}
 TOPICS = {"2923": "__QG_THREAD__", "635": "__COACH_THREAD__"}

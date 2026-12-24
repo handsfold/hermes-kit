@@ -279,7 +279,7 @@ SURCHARGES = f"{HOME}/.hermes/gateway_model_overrides.json"
 SONNET_TOPIC = SONNET
 
 def relire_surcharges():
-    """Le gateway ne lit gateway_model_overrides.json qu'au demarrage : redemarrage au calme, detache."""
+    """Le gateway ne lit gateway_model_overrides.json qu'au demarrage : releve a chaud, detachee."""
     if os.environ.get("QUOTA_SEC") or os.environ.get("QUOTA_ETAT"):
         return
     import subprocess

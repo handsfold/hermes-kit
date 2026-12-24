@@ -466,7 +466,26 @@ def profil():
     return "\n\n# PROFIL : COMMENT USER RÉPOND (pour les boutons)\n" + t[:3000] if t else ""
 
 
+# Mode « question » du panneau Ecrire (2026-12-24) : un conseiller qui a lu la
+# conversation, pas le standard vocal (2 phrases, « Rien n'est parti »).
+CONSIGNE_CONSEIL = """Tu es le conseiller personnel de USER. Il te pose une question, en français,
+sur ce qu'il a sous les yeux : le plus souvent une conversation. Il dicte
+souvent : des mots peuvent être mal transcrits, retiens l'intention.
+
+Tu rends UNIQUEMENT un objet JSON valide, rien avant, rien après :
+{"action": "repondre", "dire": "...", "cible": "", "demande": "", "boutons": [...]}
+
+dire : ta réponse à USER. Un retour à la ligne s'écrit \\n.
+boutons : 2 ou 3 questions de suite utiles, 18 caractères au plus chacune.
+action : "repondre", sauf si USER demande explicitement d'envoyer ou de déléguer
+un travail à un topic. Alors action="proposer", cible=nom exact du topic,
+demande=le travail à faire. Une proposition en attente que USER accepte :
+action="envoyer" ; qu'il refuse : action="annuler".
+"""
+
+
 def message_systeme(etat, ecran=False):
+    conseil = ecran and os.environ.get("VOIX_MODE") == "question"
     if not ecran:
         s = CONSIGNE + profil() + "\n\n# CONTEXTE CHARGÉ À L'INSTANT\n" + contexte()
     else:
@@ -476,13 +495,16 @@ def message_systeme(etat, ecran=False):
         # envoi demande depuis le mode question. Le profil ne sert qu'aux
         # boutons, que repondre, seduire et traduire rendent vides.
         sans_boutons = os.environ.get("VOIX_MODE") in ("repondre", "seduire", "traduire")
-        s = (CONSIGNE + ("" if sans_boutons else profil())
+        s = ((CONSIGNE_CONSEIL if conseil else CONSIGNE) + ("" if sans_boutons else profil())
              + "\n\n# CONTEXTE CHARGÉ À L'INSTANT\n## Topics (noms exacts pour cible)\n"
              + ", ".join(t["nom"] for t in topics()))
     p = etat.get("proposition")
     if p:
         s += ("\n\n## PROPOSITION EN ATTENTE DE SON OUI\nTopic : {nom}\n"
               "Demande : {demande}").format(**p)
+    elif conseil:
+        # « Rien n'est parti » se lisait comme un fait de la conversation affichee.
+        return s
     else:
         s += "\n\n## Aucune proposition en attente."
     d = etat.get("dernier_envoi")
@@ -596,6 +618,7 @@ def appeler_direct(route, systeme, phrase):
 
 
 SECOURS = {"tiers-glm": "deepseek-v4.1-flash-abliterated-fast",
+           "claude-opus-5-5-notools": "deepseek-v4.1-flash-abliterated-fast",
            "deepseek-v4.1-flash-abliterated-fast": "tiers-glm"}
 # Modele du routeur local 8010, autre fournisseur : mesure a 0,9-1,4 s.
 LUNA = "gpt-6-luna-notools"
@@ -663,7 +686,8 @@ def extraire(texte):
     m = re.search(r"\{.*\}", texte, re.S)
     if m:
         try:
-            return json.loads(m.group(0))
+            # strict=False : un retour a la ligne brut dans « dire » reste lisible.
+            return json.loads(m.group(0), strict=False)
         except ValueError:
             pass
     # JSON tronque (max_tokens atteint) : on recupere au moins le message,
@@ -1052,7 +1076,7 @@ def consigne_ecran():
         try:
             texte = open(chemin, encoding="utf-8", errors="replace").read().strip()
             if texte:
-                return texte[:9000]
+                return texte[:14000]
         except OSError:
             pass
     return ("Sa question porte sur CET ecran. Reponds avec ce qui y est ecrit, en"
@@ -1139,7 +1163,7 @@ def tour(phrase):
     chemin_ecran = os.environ.get("VOIX_ECRAN", "")
     if chemin_ecran and os.path.exists(chemin_ecran):
         try:
-            ecran_ctx = open(chemin_ecran, encoding="utf-8", errors="replace").read()[:5000]
+            ecran_ctx = open(chemin_ecran, encoding="utf-8", errors="replace").read()[:6500]
         except OSError:
             ecran_ctx = ""
     systeme = message_systeme(etat, ecran=bool(ecran_ctx))
@@ -1196,7 +1220,10 @@ def tour(phrase):
             # direct au lieu du routeur. Mesure sur le meme prompt : 4 a 6 s
             # contre 10 a 16 s, et le routeur rendait parfois son propre texte
             # « (le backend n'a rien renvoye) » au lieu d'une reponse.
-            if ecran_ctx and essai < 3:
+            if ecran_ctx and modele.startswith("claude-") and essai == 1:
+                # Claude passe par le routeur ; en panne, essais 2 et 3 habituels.
+                brut = appeler(modele, systeme, [], dit, max_tokens=1500, timeout=40)
+            elif ecran_ctx and essai < 3:
                 # Essai 2 : autre modele du meme fournisseur. Essai 3 : le
                 # routeur local, qui joint un autre fournisseur quand
                 # tiers rend 503 (panne vue de 05h00 a 05h11).
@@ -1312,9 +1339,14 @@ def tour(phrase):
         etat["proposition"] = None
         dire = dire or "D'accord, j'annule."
 
+    # En mode question, « ta photo est deja partie » parle de la conversation :
+    # seule une reponse qui COMMENCE par annoncer un envoi est une fausse annonce.
+    annonce = (r"^\W*(c'est (parti|envoyé)|j'ai envoyé|je l'ai envoyé)"
+               if ecran_ctx and os.environ.get("VOIX_MODE") == "question"
+               else r"(c'est|est|déjà|deja|bien) (parti|envoyé)|j'ai envoyé")
     # Faux seulement si une demande attend encore, ou si rien n'est jamais parti.
     if action != "envoyer" and (etat.get("proposition") or not etat.get("dernier_envoi")) \
-            and re.search(r"(c'est|est|déjà|deja|bien) (parti|envoyé)|j'ai envoyé", dire, re.I) \
+            and re.search(annonce, dire, re.I) \
             and not dire.startswith("J'envoie à"):
         journal("dire corrige, il annoncait un envoi qui n'a pas eu lieu : " + dire[:100])
         p = etat.get("proposition")
