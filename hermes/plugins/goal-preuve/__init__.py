@@ -12,8 +12,8 @@ manque, on journalise et on laisse le comportement d'origine).
 3. Verificateur neuf : quand le juge dit « done », un ``claude -p`` sans
    historique, en lecture seule, relit le travail et rend VERDICT OK ou KO.
    KO = le goal repart avec ses raisons comme consigne.
-4. Juge Haiku seulement si le goal a des gates ; sinon le juge par defaut
-   (le modele principal, le juge fort).
+4. Juge : celui du moteur, sur le modele du topic (``auxiliary.goal_judge`` en
+   « auto »). Le juge Haiku force a ete retire le 24/12/2026 (USER).
 5. Limites dures : 2 tours sans aucun changement (PROGRESS.md + etat du
    Dossier) = pause ; depense du topic depuis le debut du goal au-dela du
    plafond = pause. Le plafond de tours est ``goals.max_turns`` (config).
@@ -22,8 +22,7 @@ manque, on journalise et on laisse le comportement d'origine).
 fichier a produire, ex. une veille).
 
 Reglages facultatifs : ``~/.hermes/goal-preuve.json``
-(``plafond_usd``, ``tours_sans_changement``, ``modele_juge``,
-``fournisseur_juge``, ``modele_verificateur``, ``verificateur``).
+(``plafond_usd``, ``tours_sans_changement``, ``modele_verificateur``, ``verificateur``).
 """
 
 from __future__ import annotations
@@ -52,8 +51,6 @@ LIBRE = "[libre]"
 DEFAUTS = {
     "plafond_usd": 40.0,
     "tours_sans_changement": 2,
-    "fournisseur_juge": "routeur",
-    "modele_juge": "claude-haiku-5-5",
     "modele_verificateur": "sonnet",
     "verificateur": True,
     "delai_verificateur_s": 900,
@@ -432,30 +429,6 @@ def _envelopper_kick(goals_mod) -> None:
     goals_mod.goal_kick_prompt = kick
 
 
-def _envelopper_juge(goals_mod) -> None:
-    origine = getattr(goals_mod, "_call_goal_judge_llm", None)
-    if origine is None or getattr(origine, "_goal_preuve", False):
-        logger.warning("goal-preuve: _call_goal_judge_llm absent, regle 4 inactive")
-        return
-
-    @functools.wraps(origine)
-    def juge(call_llm, system_prompt, user_prompt, timeout):
-        if getattr(_local, "avec_gates", False):
-            r = reglages()
-            try:
-                resp = call_llm(task="goal_judge", provider=r["fournisseur_juge"], model=r["modele_juge"],
-                                messages=[{"role": "system", "content": system_prompt},
-                                          {"role": "user", "content": user_prompt}],
-                                temperature=0, max_tokens=goals_mod._goal_judge_max_tokens(), timeout=timeout)
-                return resp.choices[0].message.content or ""
-            except Exception as exc:  # noqa: BLE001
-                logger.info("goal-preuve: juge %s en echec (%s), juge par defaut", r["modele_juge"], exc)
-        return origine(call_llm, system_prompt, user_prompt, timeout)
-
-    juge._goal_preuve = True
-    goals_mod._call_goal_judge_llm = juge
-
-
 def _envelopper_evaluate(goals_mod) -> None:
     gm = goals_mod.GoalManager
     origine = gm.evaluate_after_turn
@@ -465,12 +438,7 @@ def _envelopper_evaluate(goals_mod) -> None:
 
     @functools.wraps(origine)
     def evaluate(self, last_response, *a, **kw):
-        state = getattr(self, "_state", None)
-        _local.avec_gates = bool(state is not None and getattr(state, "gates", None))
-        try:
-            decision = origine(self, last_response, *a, **kw)
-        finally:
-            _local.avec_gates = False
+        decision = origine(self, last_response, *a, **kw)
         try:
             finale = _apres(self, decision)
         except Exception as exc:  # noqa: BLE001
@@ -614,7 +582,7 @@ def installer() -> bool:
     except Exception as exc:  # noqa: BLE001
         logger.warning("goal-preuve: hermes_cli.goals introuvable (%s), plugin inactif", exc)
         return False
-    for f in (_envelopper_set, _envelopper_kick, _envelopper_juge, _envelopper_evaluate):
+    for f in (_envelopper_set, _envelopper_kick, _envelopper_evaluate):
         try:
             f(goals_mod)
         except Exception as exc:  # noqa: BLE001

@@ -97,19 +97,15 @@ class Resp:
         self.choices = [type("C", (), {"message": type("M", (), {"content": t})()})()]
 
 
-def test_juge_haiku_si_gates(goals, gp):
+def test_juge_suit_le_topic(goals, gp):
     vus = []
 
     def call_llm(**kw):
         vus.append(kw)
         return Resp('{"done": false}')
 
-    gp._local.avec_gates = True
     goals._call_goal_judge_llm(call_llm, "sys", "user", 10)
-    gp._local.avec_gates = False
-    goals._call_goal_judge_llm(call_llm, "sys", "user", 10)
-    assert vus[0].get("model") == "claude-haiku-5-5" and vus[0].get("provider") == "routeur"
-    assert "model" not in vus[1]
+    assert vus[0]["task"] == "goal_judge" and "model" not in vus[0] and "provider" not in vus[0]
 
 
 # ── Regle 5 : 2 tours sans changement, plafond de depense ──

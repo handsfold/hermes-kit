@@ -18,7 +18,7 @@ Un hook `PreToolUse` refuse une commande Bash quand l'un d'eux couvre deja le be
 | `estimations.py [jours] [--liste N]` | Justesse des delais annonces : ratio reel / annonce par tranche |
 | `mes-sorties.py [jours] [famille]` | Poids des sorties d'outils (captures comprises, sous-agents inclus) ; `opencli` detaille par sous-commande, plus commandes par run, echecs, doublons et enchainements |
 | `conso-prime.py [jours] [--liste N]` | Consommation de **Prime Agent** : part ecriture / relecture / sortie, effort reel par modele, cache froid par tour, par jour, par modele, tours les plus chers |
-| `conso-hermes.py [jours] [--topic N]` | Consommation REELLE d'Hermes en tokens via le proxy (`~/.hermes/proxy-usage.jsonl`) : par topic, cron, skill, modele, appels a cache froid |
+| `conso-hermes.py [jours] [--topic N \| --gestes]` | Consommation REELLE d'Hermes en tokens via le proxy (`~/.hermes/proxy-usage.jsonl`) : par topic, cron, skill, modele, appels a cache froid ; `--gestes` : appels groupes, grosses sorties, skills rechargees |
 | `refus-bilan.py [jours]` | Refus de raisonnement de Claude Code, par jour et par session, lus dans les transcripts : la visibilite demandee apres le ban du 2026-11-08 |
 | `sensibles-bilan.py [jours]` | Vocabulaire sensible expose a Claude : reformulations du filtre du proxy (`sensibles.log`) et exposition brute dans les transcripts |
 | `claude-bouclier.py [jours]` | L'etat du bouclier en une commande : config des mots, filtrages, refus, replis Opus, lecons. Fiche mere : `projets/claude-bouclier.md` |

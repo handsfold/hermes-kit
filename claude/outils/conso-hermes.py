@@ -8,9 +8,11 @@ Aucun dollar ici : USER suit son quota en tokens (decision du 2026-10-03).
 Les crons sont nommes en croisant l'heure de l'appel avec
 ~/.hermes/cron/executions.db et ~/.hermes/cron/jobs.json.
 
-Usage : conso-hermes.py [jours] [--topic N]
+Usage : conso-hermes.py [jours] [--topic N] | [jours] --gestes
   jours      periode analysee (defaut 7)
   --topic N  detail des 15 appels les plus lourds d'un topic
+  --gestes   facon de travailler, lue dans les state.db : appels groupes,
+             grosses sorties, skills rechargees, poids des topics Telegram
 """
 import json
 import sqlite3
@@ -166,7 +168,54 @@ def tableau(titre, cumuls, tout, limite=15, colonne="Nom"):
         print(f"... et {reste} autres")
 
 
+def gestes(jours):
+    debut = datetime.now().timestamp() - jours * 86400
+    tours = seuls = appels = volume = gros = vol_gros = relus = 0
+    tg = [0, 0, 0]
+    for base in (H / "state.db", H / "profiles" / "taches" / "state.db"):
+        db = sqlite3.connect(f"file:{base}?mode=ro", uri=True)
+        vues, ids = set(), set()
+        for sid, brut in db.execute(
+                "select session_id, tool_calls from messages where role='assistant' "
+                "and tool_calls like '[{%' and timestamp>? order by id", (debut,)):
+            # La compaction recopie des messages : un identifiant deja vu ne compte pas.
+            lot = [a for a in json.loads(brut) if a.get("id") not in ids]
+            if not lot:
+                continue
+            ids.update(a["id"] for a in lot if a.get("id"))
+            tours += 1
+            seuls += len(lot) == 1
+            for a in lot:
+                f = a.get("function") or {}
+                if f.get("name") == "skill_view":
+                    cle = (sid, f.get("arguments"))
+                    relus += cle in vues
+                    vues.add(cle)
+        n, v, g, vg = db.execute(
+            "select count(*), total(length(content)), total(length(content)>10000), "
+            "total(case when length(content)>10000 then length(content) end) "
+            "from (select content from messages where role='tool' and timestamp>? "
+            "group by coalesce(tool_call_id, id))", (debut,)).fetchone()
+        appels, volume, gros, vol_gros = appels + n, volume + v, gros + g, vol_gros + vg
+        for i, x in enumerate(db.execute(
+                "select total(api_call_count), total(input_tokens), total(cache_read_tokens) from sessions "
+                "where source='telegram' and coalesce(last_activity_at,started_at)>?", (debut,)).fetchone()):
+            tg[i] += x
+        db.close()
+    print(f"# Gestes d'Hermes · {jours} j\n")
+    print(f"Tours lancant un seul outil : {100 * seuls / max(tours, 1):.1f} % ({seuls} sur {tours})")
+    print(f"Sortie moyenne par appel    : {volume / max(appels, 1):.0f} caracteres ({appels} appels)")
+    print(f"Sorties > 10 000 caracteres : {gros:.0f}, soit {100 * vol_gros / max(volume, 1):.1f} % du volume")
+    print(f"Skills rechargees           : {relus} (meme skill, meme session)")
+    # Les compteurs de session sont cumules depuis son ouverture, pas bornes a la periode.
+    print(f"Telegram, contexte par appel : {k((tg[1] + tg[2]) / max(tg[0], 1))} tokens "
+          f"({k(tg[1] + tg[2])} sur {tg[0]:.0f} appels)")
+
+
 def main():
+    if "--gestes" in sys.argv:
+        sys.argv.remove("--gestes")
+        return gestes(lire_args()[0])
     jours, topic_detail = lire_args()
     lignes = charger(jours)
     if not lignes:
