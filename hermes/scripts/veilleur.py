@@ -39,16 +39,17 @@ SEUIL_POULS = 10 * 60
 # Ne jamais redire la meme chose avant 45 min, meme si la cause persiste.
 SILENCE = 45 * 60
 
-# Chaque motif porte son verdict : est-ce que ca repart tout seul, ou pas.
-# C'est la seule information qui compte quand on lit l'alerte sur un telephone.
-FATALES = [
+# Le journal signale des incidents, pas la fin d'un tour. Un délai dépassé
+# peut n'affecter qu'un outil ; ne pas l'annoncer depuis le journal brut.
+# Le gateway rend son propre diagnostic quand il arrête un tour pour délai,
+# et les contrôles de tours sans réponse et de pannes restent indépendants.
+INCIDENTS = [
     (r"session limit(?:[^|]*resets ([^|·]+))?", "limite de session atteinte", "reprend a la remise a zero", False),
     (r"rate.?limit", "limite de debit", "repart seul dans quelques minutes", False),
     (r"HTTP 402|requires more credits", "credits insuffisants", "NE repartira pas seul", True),
-    (r"peer closed connection|incomplete chunked read", "connexion coupee en plein flux", "NE repart pas seul, le tour est perdu", True),
+    (r"peer closed connection|incomplete chunked read", "connexion coupee en plein flux", "verifier si une reponse arrive", True),
     (r"HTTP 50[23]|Bad Gateway|Service Unavailable", "passerelle amont en echec", "repart seul si c'est passager", False),
     (r"No Anthropic credentials", "authentification perdue", "NE repartira pas seul", True),
-    (r"Timeout|timed out", "delai depasse", "NE repart pas seul, le tour est perdu", True),
 ]
 
 
@@ -418,7 +419,7 @@ def _demarrages():
 
 # Coupure de transport a moins de 2 min d'une relance du proxy ou du gateway :
 # Hermes reessaie et le tour survit (orphelin repris). Alerte fausse du 30/11 23:15.
-COUPURES_DE_RELANCE = ("connexion coupee en plein flux", "delai depasse")
+COUPURES_DE_RELANCE = ("connexion coupee en plein flux",)
 
 
 def erreurs_neuves(e):
@@ -448,7 +449,7 @@ def erreurs_neuves(e):
     for l in lignes:
         if " ERROR " not in l and " CRITICAL " not in l:
             continue
-        for motif, cause, verdict, grave in FATALES:
+        for motif, cause, verdict, grave in INCIDENTS:
             m = re.search(motif, l, re.I)
             if not m:
                 continue
@@ -710,7 +711,7 @@ def main():
         d = f" (retour a {n['detail']})" if n["detail"] else ""
         marque = "🔴" if n["grave"] else "🟠"
         dire(f"err:{n['cause']}:{n['sid']}", cible,
-             f"{marque} *Tour interrompu*{ou}\n\n"
+             f"{marque} *Incident détecté*{ou}\n\n"
              f"Cause : {n['cause']}{d}.\n"
              f"Suite : {n['verdict']}.\n\n"
              f"Je ne relance pas de moi-meme.")

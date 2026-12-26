@@ -774,7 +774,7 @@ def cmd_relais(ident, message):
     #     `hermes cron run` ne fait que replanifier, il n'execute rien.
     #   - le job ne posait aucune trace dans le sujet, donc USER ne voyait ni sa
     #     demande ni de quoi elle parlait.
-    # qg-envoyer.sh parle directement a l'API du gateway avec l'en-tete de
+    # qg-envoyer.sh depose dans la boite du gateway du gateway avec l'en-tete de
     # session du sujet : la demande est postee, l'agent repond a la suite.
     envoyeur = os.path.join(os.path.dirname(os.path.dirname(
         os.path.dirname(os.path.realpath(__file__)))), "bin", "qg", "qg-envoyer.sh")

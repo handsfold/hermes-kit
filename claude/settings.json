@@ -98,10 +98,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "echo \"$TOOL_INPUT\" | grep -qiE '\"command\"\\s*:\\s*\"(git (push|commit|add)|pnpm (run )?build|npm run build|npx next build)' && $HOME/.claude/hooks/build-lock.sh acquire || true"
-          },
-          {
-            "type": "command",
             "command": "python3 $HOME/.claude/hooks/fond-sans-pouls.py",
             "timeout": 5
           }
@@ -114,17 +110,6 @@
             "type": "command",
             "command": "python3 $HOME/.claude/hooks/bash_guard.py",
             "timeout": 10
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "PreToolUse",
-            "async": true
           }
         ]
       },
@@ -238,40 +223,7 @@
         ]
       }
     ],
-    "PermissionRequest": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "PermissionRequest",
-            "async": true
-          }
-        ]
-      }
-    ],
     "PostToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "echo \"$TOOL_INPUT\" | grep -qiE '\"command\"\\s*:\\s*\"(git (push|commit|add)|pnpm (run )?build|npm run build|npx next build)' && $HOME/.claude/hooks/build-lock.sh release || true"
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "PostToolUse",
-            "async": true
-          }
-        ]
-      },
       {
         "matcher": "Skill|Read|skill_view",
         "hooks": [
@@ -318,17 +270,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "PostToolUseFailure",
-            "async": true
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
             "command": "python3 $HOME/.claude/hooks/journal-skills.py",
             "timeout": 5
           }
@@ -338,13 +279,6 @@
     "UserPromptSubmit": [
       {
         "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "UserPromptSubmit",
-            "async": true
-          },
           {
             "type": "command",
             "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || bash $HOME/.claude/hooks/cc-session-label.sh",
@@ -399,29 +333,11 @@
           {
             "type": "command",
             "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || notify-send -i utilities-terminal 'Claude Code' 'En attente de ton input'"
-          },
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "Notification",
-            "async": true
           }
         ]
       }
     ],
     "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "Stop",
-            "async": true
-          }
-        ]
-      },
       {
         "hooks": [
           {
@@ -515,31 +431,7 @@
         ]
       }
     ],
-    "SubagentStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "SubagentStart",
-            "async": true
-          }
-        ]
-      }
-    ],
     "SubagentStop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "SubagentStop",
-            "async": true
-          }
-        ]
-      },
       {
         "hooks": [
           {
@@ -559,46 +451,7 @@
         ]
       }
     ],
-    "PreCompact": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "PreCompact",
-            "once": true,
-            "async": true
-          }
-        ]
-      }
-    ],
-    "PostCompact": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "PostCompact",
-            "async": true
-          }
-        ]
-      }
-    ],
     "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "SessionStart",
-            "once": true,
-            "async": true
-          }
-        ]
-      },
       {
         "hooks": [
           {
@@ -626,190 +479,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "SessionEnd",
-            "once": true,
-            "async": true
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
             "command": "python3 $HOME/.claude/hooks/depot-principal-propre.py",
             "timeout": 10
-          }
-        ]
-      }
-    ],
-    "Setup": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 30000,
-            "statusMessage": "Setup",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "TeammateIdle": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "TeammateIdle",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "TaskCreated": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "TaskCreated",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "TaskCompleted": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "TaskCompleted",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "ConfigChange": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "ConfigChange",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "WorktreeRemove": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "WorktreeRemove",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "InstructionsLoaded": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "InstructionsLoaded",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "Elicitation": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "Elicitation",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "ElicitationResult": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "ElicitationResult",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "StopFailure": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "StopFailure",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "CwdChanged": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "CwdChanged",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "FileChanged": [
-      {
-        "matcher": ".envrc|.env|.env.local",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "FileChanged",
-            "async": true
-          }
-        ]
-      }
-    ],
-    "PermissionDenied": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || python3 $HOME/.claude/hooks/scripts/hooks.py",
-            "timeout": 5000,
-            "statusMessage": "PermissionDenied",
-            "async": true
           }
         ]
       }
