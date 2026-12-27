@@ -1,8 +1,8 @@
 [Unit]
-Description=Nettoyage quotidien des worktrees
+Description=Nettoyage toutes les 3 h des worktrees
 
 [Timer]
-OnCalendar=daily
+OnCalendar=*-*-* 00/3:00:00
 Persistent=true
 
 [Install]

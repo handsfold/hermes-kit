@@ -240,7 +240,8 @@ def verifier(chemin, e):
     if autre:
         racine = os.path.dirname(cd)
         msg = (f"Écriture refusée : une autre session ({autre.split(":")[0][:8]}) écrit dans le dépôt principal "
-               f"{racine} depuis moins de 20 min et vit encore. Lance le travail dans un worktree isolé (`git worktree add`). "
+               f"{racine} depuis moins de 20 min et vit encore. Travaille dans un worktree isolé : reprends celui de ta tâche s'il existe (`git worktree list`), "
+               "sinon `git worktree add` ; retire-le en fin de tâche (`git worktree remove`, la branche reste). "
                + (f"La petite correction ne couvre pas ce fichier : l'autre session l'a modifié."
                   if libre else
                   f"Petite correction d'un fichier que l'autre session n'a pas touché : `touch {esc}` puis réessaie."))
@@ -248,8 +249,9 @@ def verifier(chemin, e):
                            "permissionDecision": "deny", "permissionDecisionReason": msg}})
     n = len([l for l in git(d, "status", "--porcelain").splitlines() if l.strip()])
     if n > SEUIL:
-        msg = (f"travail long : passer par un worktree (`git worktree add`), "
-               f"le dépôt principal a {n} fichiers non commités")
+        msg = (f"le dépôt principal a {n} fichiers non commités : ne commiter que les tiens ; "
+               f"`~/Bureau/Projets/contexte/bin/ranger-depots --appliquer --depot {os.path.dirname(cd)}` range ce qui dort. "
+               f"Pas de nouveau worktree pour une petite retouche.")
         return json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": msg}})
     return None
 

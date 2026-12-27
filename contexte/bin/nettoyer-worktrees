@@ -1,18 +1,54 @@
 #!/usr/bin/env python3
-"""Nettoyage quotidien des worktrees (plan chantier robuste, point 6).
+"""Nettoyage des worktrees, toutes les 3 h (plan chantier robuste, point 6).
 
-Fusionne + propre : worktree remove puis branch -d (jamais -D, jamais --force).
-Sinon inactif depuis 7 jours : liste seulement. Defaut --essai ; --appliquer agit.
+Propre + fusionne, sans activite depuis 6 h : worktree remove puis branch -d (jamais -D, jamais --force).
+Propre + non fusionne, sans activite depuis 1 jour : dossier retire, branche gardee
+(`git worktree add <chemin> <branche>` le recree). Les copies par topic suivent la meme regle :
+claude-proxy les recree au tour suivant. Un artifacts/ ignore est deplace dans <depot>/artifacts/worktrees/.
+Sale et inactif depuis 7 jours : liste seulement. Defaut --essai ; --appliquer agit.
 """
-import argparse, os, subprocess, sys, time
+import argparse, glob, os, re, sqlite3, subprocess, sys, time
 from datetime import date
 
-RACINES = ["~/Bureau/Projets/business", "~/Bureau/Projets/perso"]
+RACINES = ["~/Bureau/Projets/business", "~/Bureau/Projets/perso", "~/Bureau/Projets/contexte",
+           "~/.hermes", "~/.hermes/hermes-agent", "~/.hermes/skills", "~/.local/share/qg-systemes"]
 PROF, JOURS = 4, 7
+REPOS_FUSIONNE, REPOS_BRANCHE = 0.25, 1  # jours sans activite avant retrait
 SORTIE = os.path.expanduser("~/Bureau/Projets/contexte/audits")
 
 FOND = os.path.expanduser(os.environ.get("NETTOYER_FOND", "~/.claude/agents-fond"))
-JETABLES = {"node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", "dist", "build"}
+UNITES = os.path.expanduser(os.environ.get("NETTOYER_UNITES", "~/.config/systemd/user"))
+KANBAN = os.path.expanduser(os.environ.get("NETTOYER_KANBAN", "~/.hermes"))
+JETABLES = {"node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", "dist", "build",
+            ".ruff_cache", ".mypy_cache", ".next", ".gradle", "next-env.d.ts", "tsconfig.tsbuildinfo"}
+PAQUETS = {"node_modules", ".venv", "venv"}
+CLES = re.compile(r"^\.env|\.(p12|jks|keystore|env|pem|key|p8)$")  # jamais recreables, meme ranges dans un dossier jetable
+# Chantier fini : ne protege plus un worktree deja fusionne et propre (sinon clore_chantier n'est jamais atteint).
+FINIS = ("fusionne", "echec", "pret", "abandonne")
+
+
+def recent(f):
+    try:
+        return time.time() - os.lstat(f).st_mtime < REPOS_FUSIONNE * 86400
+    except OSError:
+        return False
+
+
+def jetable(wt, f):
+    """Ignore recreable et au repos : cache connu, ou .scratch qui ne contient que des restes de pytest."""
+    d = os.path.join(wt, f)
+    if f.endswith(".pyc") or JETABLES & set(f.rstrip("/").split("/")):
+        # les paquets installes (node_modules, venv) portent des cles d'exemple : non fouilles
+        if PAQUETS & set(f.rstrip("/").split("/")):
+            return True
+        for racine, sous, noms in os.walk(d):
+            if ".git" in sous + noms or any(CLES.search(n) or recent(os.path.join(racine, n)) for n in noms):
+                return False
+            sous[:] = [x for x in sous if x not in PAQUETS]
+        return not CLES.search(os.path.basename(f))
+    return (os.path.basename(f.rstrip("/")) == ".scratch" and os.path.isdir(d) and not os.path.islink(d.rstrip("/"))
+            and all(n == "pytest" for n in os.listdir(d)))
+
 
 def clore_chantier(wt):
     """Worktree fusionne et supprime : le chantier qui l'utilisait passe en fusionne (sinon il reste 'pret' a vie)."""
@@ -37,38 +73,101 @@ def occupe(wt):
             st = open(f"{FOND}/{d}/statut").read().strip()
         except OSError:
             st = "?"
-        if st not in ("fusionne", "echec"):
+        if st not in FINIS:
             return f"chantier {d} ({st})"
     reel = os.path.realpath(wt)
-    for pid in os.listdir("/proc"):
+    for base in glob.glob(f"{KANBAN}/kanban.db") + glob.glob(f"{KANBAN}/kanban/boards/*/kanban.db"):
+        try:
+            cx = sqlite3.connect(f"file:{base}?mode=ro", uri=True, timeout=5)
+            taches = cx.execute("select id, workspace_path from tasks where workspace_path is not null "
+                                "and status not in ('done', 'archived')").fetchall()
+            cx.close()
+        except sqlite3.Error as e:
+            return f"kanban illisible ({e})"
+        for tache, ch in taches:
+            ch = ch and os.path.realpath(ch) + "/"
+            if ch and ((reel + "/").startswith(ch) or ch.startswith(reel + "/")):
+                return f"tache kanban {tache}"
+    cite = re.compile(b"(?:%s|%s)(?![\\w.-])" % (re.escape(os.fsencode(wt)), re.escape(os.fsencode(reel))))
+    for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
             cwd = os.readlink(f"/proc/{pid}/cwd")
         except OSError:
             continue
         if cwd == reel or cwd.startswith(reel + "/"):
             return f"processus {pid} y travaille"
+        try:  # lance depuis le worktree mais avec un autre dossier courant
+            cmd = open(f"/proc/{pid}/cmdline", "rb").read()
+        except OSError:
+            continue
+        if int(pid) != os.getpid() and cite.search(cmd):
+            return f"processus {pid} en est lance"
+    for d, _, noms in os.walk(UNITES):
+        for n in noms:
+            try:
+                if cite.search(open(os.path.join(d, n), "rb").read().replace(b"%h", os.fsencode(os.path.expanduser("~")))):
+                    return f"service {n}"
+            except OSError:
+                pass
     return None
 
 
 def raison_garde(wt, br):
-    """Protections avant toute suppression : topic, occupe, ignores precieux, doute git."""
-    if br.startswith("topic-") or "/topic-" in wt:
-        return "copie permanente topic"
+    """Protections avant toute suppression : occupe, ignores precieux, doute git."""
+    if "/.hermes/versions/" in wt:
+        return "version de Hermes en service ou de secours"
     r = occupe(wt)
     if r:
         return "occupe : " + r
-    rc, o, _ = git(wt, "status", "--porcelain", "--ignored")
+    rc, o, _ = git(wt, "status", "--porcelain", "-z", "--ignored", "--untracked-files=normal")
     if rc != 0:
         return "doute : git status --ignored en echec"
-    for l in o.splitlines():
+    for l in o.split("\0"):  # -z : chemins bruts, meme avec espace ou accent
         f = l[3:]
-        if l.startswith("!!") and not f.endswith(".pyc") and not JETABLES & set(f.rstrip("/").split("/")):
-            return f"fichier ignore precieux : {f}"
+        if l.startswith("!!") and f != "artifacts/" and not jetable(wt, f):  # artifacts/ : deplace avant retrait
+            return f"fichier ignore precieux ou recent : {f}"
+    rc, o, _ = git(wt, "ls-files", "-v")
+    if rc != 0 or any(l[0] != "H" for l in o.splitlines()):  # skip-worktree, assume-unchanged : invisibles dans status
+        return "doute : fichiers masques a git status"
     return None
 
 
+def retirer(repo, wt):
+    """Retire le worktree (sans --force) apres avoir deplace son artifacts/ (captures, APK, cles) dans le depot principal."""
+    src, dst = f"{wt}/artifacts", f"{repo}/artifacts/worktrees/{os.path.basename(wt)}-{time.time_ns()}"
+    deplace = os.path.isdir(src) and git(wt, "check-ignore", "-q", "artifacts/")[0] == 0
+    if deplace:
+        if git(repo, "check-ignore", "-q", dst)[0] != 0:
+            return 1, "", "artifacts/ non ignore dans le depot principal"
+        try:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            os.rename(src, dst)
+        except OSError as e:
+            return 1, "", f"artifacts/ non deplacable : {e}"
+    r = git(repo, "worktree", "remove", wt)
+    if r[0] != 0 and deplace and os.path.isdir(wt):
+        os.rename(dst, src)
+    return r
+
+
+def commits_perdus(wt):
+    """Le retrait efface le reflog, seul lien vers d'eventuels commits abandonnes, et l'etat d'une operation en cours."""
+    rc, d, _ = git(wt, "rev-parse", "--absolute-git-dir")
+    if rc != 0 or any(os.path.exists(f"{d}/{n}") for n in (
+            "rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "sequencer")):
+        return "doute : operation git en cours"
+    rc, o, _ = git(wt, "reflog", "show", "HEAD", "--format=%H")
+    b = git(wt, "symbolic-ref", "-q", "HEAD")[1]
+    if rc == 0 and b:  # branch -d efface aussi le reflog de la branche, plus ancien que celui d'un worktree recree
+        rc, o2, _ = git(wt, "reflog", "show", b, "--format=%H")
+        o += "\n" + o2
+    if rc == 0 and o.strip():
+        rc, o, _ = git(wt, "rev-list", "-n1", *sorted(set(o.split())), "--not", "--branches", "--tags", "--remotes")
+    return "commit sans branche dans son historique" if rc != 0 or o else None
+
+
 def git(repo, *a):
-    r = subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True, errors="surrogateescape")
     return r.returncode, r.stdout.strip(), r.stderr.strip()
 
 
@@ -91,7 +190,7 @@ def worktrees(repo):
     for bloc in out.split("\n\n")[1:]:  # le 1er est le principal
         w = dict(l.split(" ", 1) if " " in l else (l, "") for l in bloc.splitlines())
         if "worktree" in w:
-            yield w["worktree"], w.get("branch", "").removeprefix("refs/heads/")
+            yield w["worktree"], w.get("branch", "").removeprefix("refs/heads/"), w.get("HEAD", "")
 
 
 def principale(repo):
@@ -99,10 +198,14 @@ def principale(repo):
     return b if rc == 0 else None
 
 
-def age_creation(wt):
-    """Jours depuis la creation du worktree (fichier .git ecrit par worktree add)."""
-    try: return (time.time() - os.stat(os.path.join(wt, ".git")).st_mtime) / 86400
-    except OSError: return 0
+def repos(wt):
+    """Jours sans activite : creation, mouvement de HEAD (commit, fusion, checkout), dernier commit ou fichier modifie."""
+    try:
+        t = os.stat(os.path.join(wt, ".git")).st_mtime
+        t = max(t, os.stat(git(wt, "rev-parse", "--absolute-git-dir")[1] + "/logs/HEAD").st_mtime)
+    except OSError:
+        return 0
+    return min((time.time() - t) / 86400, activite(wt))
 
 
 def activite(wt):
@@ -111,8 +214,8 @@ def activite(wt):
     rc, o, _ = git(wt, "log", "-1", "--format=%ct")
     if rc == 0 and o:
         t = int(o)
-    rc, o, _ = git(wt, "ls-files", "-m", "-o", "--exclude-standard")
-    for f in o.splitlines()[:2000]:
+    rc, o, _ = git(wt, "ls-files", "-z", "-m", "-o", "--exclude-standard")
+    for f in list(filter(None, o.split("\0")))[:2000]:
         try:
             t = max(t, int(os.stat(os.path.join(wt, f)).st_mtime))
         except OSError:
@@ -129,19 +232,20 @@ def main():
     ap.add_argument("--rapport", help="tests")
     a = ap.parse_args()
     agir = a.appliquer
-    lignes, c = [], dict(depots=0, worktrees=0, supprimes=0, a_supprimer=0, gardes_sales=0, gardes_proteges=0, non_fusionnes=0, inactifs=0, erreurs=0)
+    lignes, c = [], dict(depots=0, worktrees=0, supprimes=0, a_supprimer=0, branches_gardees=0, gardes_sales=0, gardes_proteges=0, non_fusionnes=0, inactifs=0, erreurs=0)
     inactifs = []
     for racine in a.racine or RACINES:
         for repo in depots(racine):
             c["depots"] += 1
             base = principale(repo)
-            for wt, br in worktrees(repo):
+            for wt, br, tete in worktrees(repo):
                 c["worktrees"] += 1
-                if not br or br.startswith("sauvegarde-") or not base or br == base:
+                if not tete or br.startswith("sauvegarde-") or not base or br == base:
                     continue
-                raison = raison_garde(wt, br)
-                rc_m = git(repo, "merge-base", "--is-ancestor", br, base)[0]
-                rc_s, st, _ = git(wt, "status", "--porcelain")
+                detache, br = not br, br or "sans branche"
+                raison = raison_garde(wt, br) or commits_perdus(wt)
+                rc_m = git(repo, "merge-base", "--is-ancestor", tete, base)[0]
+                rc_s, st, _ = git(wt, "status", "--porcelain", "--untracked-files=normal")
                 if not raison and (rc_m not in (0, 1) or rc_s != 0):  # 1 = non ancetre, pas une erreur
                     raison = "doute : commande git en echec"
                 if raison:
@@ -149,16 +253,20 @@ def main():
                     continue
                 fusionne = rc_m == 0
                 propre = st == ""
-                if fusionne and propre and age_creation(wt) >= 1:  # garde : un worktree neuf est propre et "fusionne"
+                # garde : un worktree neuf est propre et "fusionne" ; sans branche, un commit non fusionne serait perdu
+                if propre and (fusionne or not detache) and repos(wt) >= (REPOS_FUSIONNE if fusionne else REPOS_BRANCHE):
                     c["a_supprimer"] += 1
+                    c["branches_gardees"] += not fusionne
+                    note = br if fusionne else f"{br}, branche gardee"
                     if not agir:
-                        lignes.append(f"- A SUPPRIMER {wt} ({br})")
+                        lignes.append(f"- A SUPPRIMER {wt} ({note})")
                         continue
-                    r1 = git(repo, "worktree", "remove", wt)
-                    r2 = git(repo, "branch", "-d", br) if r1[0] == 0 else r1
+                    r1 = retirer(repo, wt)
+                    r2 = git(repo, "branch", "-d", br) if r1[0] == 0 and fusionne and not detache else r1
                     if r2[0] == 0:
-                        c["supprimes"] += 1; lignes.append(f"- SUPPRIME {wt} ({br})")
-                        clore_chantier(wt)
+                        c["supprimes"] += 1; lignes.append(f"- SUPPRIME {wt} ({note})")
+                        if fusionne:
+                            clore_chantier(wt)
                     else:
                         c["erreurs"] += 1; lignes.append(f"- ERREUR {wt} ({br}) : {r2[2]}")
                     continue
@@ -167,14 +275,10 @@ def main():
                 if j >= JOURS:
                     c["inactifs"] += 1
                     inactifs.append(f"- {wt} ({br}) : {j:.0f} j, {'fusionnee' if fusionne else 'non fusionnee'}, {'propre' if propre else 'sale'}")
-            if agir:
-                git(repo, "worktree", "prune")
     rap = [f"# Nettoyage worktrees {date.today()} ({'applique' if agir else 'essai'})", "",
            " ".join(f"{k}={v}" for k, v in c.items()), "", "## Actions", *(lignes or ["- aucune"]),
-           "", f"## Inactifs >= {JOURS} j (listes, sans action)", *(inactifs or ["- aucun"]), "",
-           "## Activation du timer (non active)",
-           "`systemctl --user daemon-reload && systemctl --user enable --now nettoyer-worktrees.timer`"]
-    texte = "\n".join(rap) + "\n"
+           "", f"## Inactifs >= {JOURS} j (listes, sans action)", *(inactifs or ["- aucun"])]
+    texte = ("\n".join(rap) + "\n").encode("utf-8", "replace").decode()  # nom de fichier non UTF-8
     chemin = a.rapport or os.path.join(SORTIE, f"nettoyage-worktrees-{date.today()}.md")
     os.makedirs(os.path.dirname(chemin), exist_ok=True)
     open(chemin, "w").write(texte)

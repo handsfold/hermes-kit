@@ -3,7 +3,8 @@
 
 Cause (USER, 03/12) : la regle « 8 lignes, 1 000 caracteres » du config.yaml
 etait depassee sans consequence ; USER ne lit pas les messages longs.
-Limite : 5 lignes et 400 caracteres, hors blocs de code et lignes MEDIA:.
+La longueur s'adapte au besoin (CLAUDE.md, « Réponses à USER ») ; ce hook n'arrete que les pavés.
+Limite : 25 lignes et 2 000 caracteres, hors blocs de code et lignes MEDIA:.
 Exception : USER a demande un rapport, des details, un bilan, une liste...
 Une fois par tour (stop_hook_active) : jamais de boucle.
 """
@@ -12,7 +13,7 @@ import os
 import re
 import sys
 
-LIGNES_MAX, CARACTERES_MAX = 5, 400
+LIGNES_MAX, CARACTERES_MAX = 25, 2000
 DEMANDE_LONGUE = re.compile(
     r"\b(?:rapports?|d[ée]tail\w*|topos?|bilans?|expliqu\w*|listes?|compar\w*|version longue"
     r"|en entier|compl[eè]te?s?|propositions?|tout me dire)\b", re.I)
@@ -71,10 +72,9 @@ def main():
     if n <= LIGNES_MAX and c <= CARACTERES_MAX:
         return 0
     sys.stderr.write(
-        f"Reponse trop longue pour USER : {n} lignes, {c} caracteres "
-        f"(max {LIGNES_MAX} lignes, {CARACTERES_MAX} caracteres hors code).\n"
-        "Reecris-la en 4 cases au plus : resultat, preuve, ce qui manque, geste de USER "
-        "(ligne « Prochaine étape : »). Retire methode, etapes et details : "
+        "Reponse trop longue pour USER. Reecris-la sans parler de sa longueur.\n"
+        "Garde la conclusion, ce qui aide a comprendre ou decider, les risques et le geste de USER "
+        "(ligne « Prochaine étape : »). Retire methode, etapes et repetitions : "
         "USER ecrit « détails » s'il les veut. Au plus 1 ligne « Idée : ». "
         "Test « et alors ? » : garde une ligne seulement si USER agirait autrement sans elle.\n")
     return 2

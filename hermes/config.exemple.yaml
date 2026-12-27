@@ -356,7 +356,8 @@ compression:
   enabled: true
   protect_last_n: 10
   target_ratio: 0.2
-  threshold: 0.45
+  threshold: 0.9
+  threshold_tokens: 180000
 context:
   engine: compressor
 credential_pool_strategies:
@@ -1388,6 +1389,7 @@ session_reset:
 sessions:
   auto_prune: true
 skills:
+  create_dir: "~/.agents/skills/.personnelles"
   index_names_only: true
   index_hidden: true
   creation_nudge_interval: 60

@@ -122,10 +122,11 @@ cas $V PASSE "{\"nom\":\"script de scratch qui lit seulement\",\"texte\":\"$OK\"
 
 M=message-court.py
 P='"env":{"CLAUDE_TIMEOUT_MS":"1"}'
-LONG=$(python3 -c "print(('Phrase de test assez longue pour depasser. ')*12)")
+LONG=$(python3 -c "print(('Phrase de test assez longue pour depasser. ')*50)")
 cas $M PASSE "{\"nom\":\"message court\",\"texte\":\"Fait. Prochaine étape : rien.\",$P}"
-cas $M REFUS "{\"nom\":\"message de 500 caracteres\",\"texte\":\"$LONG\",$P}"
-cas $M REFUS "{\"nom\":\"7 lignes courtes\",\"texte\":\"a\\nb\\nc\\nd\\ne\\nf\\ng\",$P}"
+cas $M PASSE "{\"nom\":\"reponse developpee\",\"texte\":\"$(printf 'Une phrase utile.\\n%.0s' {1..15})\",$P}"
+cas $M REFUS "{\"nom\":\"message de plus de 2000 caracteres\",\"texte\":\"$LONG\",$P}"
+cas $M REFUS "{\"nom\":\"26 lignes courtes\",\"texte\":\"$(printf 'a\\n%.0s' {1..26})\",$P}"
 cas $M PASSE "{\"nom\":\"rapport demande par USER\",\"demande\":\"fais-moi un rapport complet\",\"texte\":\"$LONG\",$P}"
 cas $M PASSE "{\"nom\":\"USER demande details\",\"demande\":\"détails\",\"texte\":\"$LONG\",$P}"
 cas $M PASSE "{\"nom\":\"bloc de code non compte\",\"texte\":\"Texte :\\n\`\`\`\\n$LONG\\n\`\`\`\\nFin.\",$P}"
