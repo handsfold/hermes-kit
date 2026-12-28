@@ -39,7 +39,7 @@ alerte() { # alerte "<motif>" : une seule fois par motif
     --resume "$motif. Rien n'a avance sur master. Journal : $J" --source hermes-kit-sync >/dev/null 2>&1
   return 0
 }
-vert() { rm -f "$ETAT"/alerte-*; }
+vert() { rm -f "${ETAT:?}"/alerte-* "${ETAT:?}/penurie"; }
 
 # Delai minimal : la CI d'installation coute des minutes macOS (x10) et Windows (x2).
 if [ "$FORCE" = 0 ] && [ "$ESSAI" = 0 ] && [ -f "$ETAT/derniere-ci" ]; then
@@ -75,6 +75,17 @@ touch "$ETAT/derniere-ci"
 log "== 4. CI sur $B"
 sleep 20
 fin() { git switch -q master 2>/dev/null; }
+# GitHub annule un job quand aucune machine macOS ou Windows n'est libre. Ce n'est pas un rouge : rien n'avance et le
+# prochain passage du timer (3 h) recommence. Alerte normale si un autre job a echoue ou si cela dure plus de 3 jours.
+penurie() {
+  echo "$jobs" | grep -qE '(macos|windows-wsl)=cancelled' || return 1
+  echo "$jobs" | grep -qE '=(failure|timed_out|action_required|startup_failure)|ubuntu[^=]*=cancelled' && return 1
+  [ -f "$ETAT/penurie" ] || touch "$ETAT/penurie"
+  [ $(( $(date +%s) - $(stat -c %Y "$ETAT/penurie") )) -lt 259200 ] || return 1
+  fin; rm -f "${ETAT:?}/derniere-ci"
+  git push -q origin --delete "$B" >>"$J" 2>&1; git branch -q -D "$B" >>"$J" 2>&1
+  log "GitHub sans machine libre ($jobs) : nouvel essai au prochain passage"
+}
 for wf in audit installation; do
   id=""
   for _ in 1 2 3 4 5 6; do
@@ -84,12 +95,12 @@ for wf in audit installation; do
   [ -n "$id" ] || { fin; alerte "CI $wf introuvable pour $B"; exit 1; }
   # On attend les jobs bloquants : audit ; ubuntu (executeur maison) + macos + windows-wsl
   # (sautes si l'installateur n'a pas change). Plafond : 50 min.
+  # un job termine a une conclusion non vide : "x= " signifie encore en cours
   jobs=""
   for _ in $(seq 1 100); do
     jobs=$(gh run view "$id" -R handsfold/hermes-kit --json jobs -q '.jobs[] | "\(.name)=\(.conclusion)"' 2>/dev/null | tr '\n' ' ')
     case "$jobs" in *=" "*|"") sleep 30;; *) break;; esac
   done
-  # un job termine a une conclusion non vide : "x= " signifie encore en cours
   log "CI $wf : $jobs"
   case "$wf" in
     audit)        case "$jobs" in *audit=success*) ;; *) fin; alerte "CI audit rouge sur $B ($jobs)"; exit 1;; esac;;
@@ -100,6 +111,7 @@ for wf in audit installation; do
       echo "$jobs" | grep -qE 'ubuntu( \([0-9]+\))?=(failure|cancelled|timed_out|action_required|startup_failure)' && ok=0
       case "$jobs" in *macos=success*|*macos=skipped*) ;; *) ok=0;; esac
       case "$jobs" in *windows-wsl=success*|*windows-wsl=skipped*) ;; *) ok=0;; esac
+      [ "$ok" = 0 ] && penurie && exit 0
       [ "$ok" = 1 ] || { fin; alerte "CI installation rouge sur $B ($jobs)"; exit 1; };;
   esac
 done
