@@ -39,6 +39,9 @@ import sys
 import time
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import sinfano
+
 HOME = os.path.expanduser("~")
 QG_DB = os.environ.get("QG_DB", os.path.join(HOME, ".hermes/qg.db"))
 CONF = os.path.join(HOME, ".hermes/qg-config.json")
@@ -96,7 +99,7 @@ def reglage():
             m = str(json.load(open(CONF)).get("standard", "")).strip()
         except Exception:
             m = ""
-    m = m or modele_repli()
+    m = sinfano.accorder(m or modele_repli())
     return m if m.endswith("-notools") else m + "-notools"
 
 
@@ -618,6 +621,8 @@ def appeler_direct(route, systeme, phrase):
 
 
 SECOURS = {"tiers-glm": "deepseek-v4.1-flash-abliterated-fast",
+           "glm-5.3-flash-abliterated-notools": "deepseek-v4.1-flash-abliterated-fast",
+           "deepseek-v4.1-flash-abliterated-fast-notools": "tiers-glm",
            "claude-opus-5-5-notools": "deepseek-v4.1-flash-abliterated-fast",
            "deepseek-v4.1-flash-abliterated-fast": "tiers-glm"}
 # Modele du routeur local 8010, autre fournisseur : mesure a 0,9-1,4 s.
@@ -639,24 +644,13 @@ def appeler_rapide(modele, systeme, phrase):
            "tiers-minimax": "minimax-m3.1-flash",
            "tiers-deepseek": "deepseek-v4.1-flash-abliterated"}.get(nom, nom)
     route = {"provider": "tiers", "base_url": "https://api.tiers.invalid/v1",
-             "model": nom, "cles": cles_tiers(),
+             "model": nom, "cles": sinfano.cles(),
              # 12 s : glm repond en 5-9 s ; un appel bloque coutait 25 s x 2 essais
              # (56 s mesures le 2026-12-02 17:49), il est relance apres 12 s.
              "timeout": 12}
     if not route["cles"]:
         raise RuntimeError("aucune cle tiers dans auth.json")
     return appeler_direct(route, systeme, phrase)
-
-
-def cles_tiers():
-    """Les cles du pool tiers, la derniere qui a repondu en tete."""
-    try:
-        A = json.load(open("$HOME/.hermes/auth.json"))
-        cl = A["credential_pool"]["custom:tiers"]
-        cl = sorted(cl, key=lambda e: e.get("priority", 9))
-        return [e["access_token"] for e in cl if e.get("access_token")]
-    except Exception:
-        return []
 
 
 def appeler(modele, systeme, historique, phrase, max_tokens=900, timeout=60):
@@ -670,6 +664,8 @@ def appeler(modele, systeme, historique, phrase, max_tokens=900, timeout=60):
         msgs.append({"role": "user", "content": h["poste"]})
         msgs.append({"role": "assistant", "content": h["moi"]})
     msgs.append({"role": "user", "content": phrase})
+    if sinfano.est_sinfano(modele):
+        return sinfano.appeler(modele, systeme, msgs, max_tokens, timeout)
     corps = json.dumps({"model": modele, "max_tokens": max_tokens,
                         "system": systeme, "messages": msgs}).encode()
     req = urllib.request.Request(ROUTEUR, data=corps, headers={
@@ -984,6 +980,8 @@ def choix_rapport(ident):
         route = modele_rapport(ident)
 
         def obtenir():
+            if sinfano.modele_direct():
+                return appeler_rapide(sinfano.modele_direct(), systeme, contexte)
             # 2026-11-17 : modele gratuit central d'abord (models-central.json,
             # fond_gratuit). Echec ou JSON absent : ancien chemin, inchange.
             try:
@@ -1008,8 +1006,9 @@ def choix_rapport(ident):
         except Exception:
             brut = None
         # Apres les voies gratuites, un refus passe au Codex central.
-        if not brut or re.search(r"(?i)je ne peux pas|impossible de|cannot verify|"
-                                 r"peux-tu (me )?confirmer|hors (du )?perimetre", brut):
+        # Pas en mode Sinfano : aucun repli vers un modele censure.
+        if not sinfano.modele_direct() and (not brut or re.search(r"(?i)je ne peux pas|impossible de|cannot verify|"
+                                 r"peux-tu (me )?confirmer|hors (du )?perimetre", brut)):
             brut = codex_prompt_central(
                 systeme + "\n\nCONTEXTE DU RAPPORT :\n" + contexte,
                 caller="qg:boutons-rapport")
@@ -1230,7 +1229,8 @@ def tour(phrase):
                 secours = SECOURS.get(modele, modele) if essai == 2 else modele
                 brut = appeler_rapide(secours, systeme, dit)
             elif ecran_ctx:
-                brut = appeler(LUNA, systeme, [], dit, timeout=25)
+                # En mode Sinfano, jamais de repli vers un modele censure.
+                brut = appeler(modele if sinfano.modele_direct() else LUNA, systeme, [], dit, timeout=25)
             else:
                 brut = appeler(modele, systeme, [] if ecran_ctx else etat["historique"], dit,
                                timeout=(20 if essai == 1 else 40) if ecran_ctx else 60)

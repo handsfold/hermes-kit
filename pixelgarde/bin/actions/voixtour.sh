@@ -6,8 +6,9 @@
 #
 #   1. on ramene le WAV du telephone            (adb pull)
 #   2. on le transcrit                          (Groq whisper turbo, ~0,5 s ;
-#                                                whisper local en secours)
-#   2b. on accuse reception a voix haute        (Gemini Flash + edge-tts, en
+#                                                whisper local en secours, et
+#                                                toujours en mode Sinfano)
+#   2b. on accuse reception a voix haute        (phrase fixe + edge-tts, en
 #                                                parallele du QG)
 #   3. le standard comprend et propose         (qg-standard.py : un appel au
 #                                                routeur 8010, sans outil, ~4 s)
@@ -39,8 +40,7 @@ export VOIX_POUR="$POUR"
 # telephone, meme d'un tour deja lance. Revue du 2026-10-06 : un tour en vol
 # rejouait sa reponse apres l'arret.
 arrete() { [ -e "$PIXEL_TMP/pixel-stop" ]; }
-HA="$HOME/.hermes/hermes-agent"
-PY="$HA/venv/bin/python"
+PY="$HOME/.local/share/creeper-live/venv/bin/python"   # il a faster-whisper
 ENV="$HOME/.hermes/.env"
 CHAT="__QG_CHAT__"
 THREAD="2923"
@@ -159,6 +159,9 @@ journal "son ramene"
 # local entendait « Marouel » (mesure du 2026-10-01 : local 3,3 s). Le modele
 # turbo, pas large-v3 : le grand modele, lui, entend encore « Marouel ».
 GROQ="$(grep -m1 '^GROQ_API_KEY=' "$ENV" | cut -d= -f2-)"
+# Mode Sinfano : la voix de USER ne part chez personne d'autre (2026-12-27). Si
+# les reglages sont illisibles, on reste en local : jamais de fuite par accident.
+python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import json, sinfano; sys.exit(json.load(open(sinfano.REGLAGES))["fournisseur"] == "tiers")' "$QG_BIN" 2>/dev/null || GROQ=""
 DIT=""
 # Mains libres (2026-10-12) : en voiture, la radio ou une chanson anglaise
 # entre dans le micro. Forcer le francais ne protege pas (whisper ecrit alors
@@ -183,16 +186,11 @@ if [ -n "$GROQ" ]; then
   # une transcription.
   case "$DIT" in *'"error"'*) journal "groq refuse : $(printf '%s' "$DIT" | head -c 120)"; DIT="" ;; esac
 fi
-# Secours : whisper local, plus lent mais sans reseau.
-[ -n "${DIT// }" ] || DIT="$("$PY" - "$TMP/tour.wav" <<'PYEOF' 2>/dev/null
-import sys, os
-sys.path.insert(0, os.path.expanduser("~/.hermes/hermes-agent"))
-os.environ.setdefault("HERMES_HOME", os.path.expanduser("~/.hermes"))
-from tools.transcription_tools import transcribe_audio
-r = transcribe_audio(sys.argv[1])
-print((r.get("transcript") or "").strip() if r.get("success") else "")
-PYEOF
-)"
+# Mode Sinfano ou secours : whisper local, ~2 s.
+if [ -z "${DIT// }" ]; then
+  AUTO=""; [ "$MAINS_ML" = true ] && [ -z "$P_AUTO" ] && AUTO="$TMP/auto.json"
+  DIT="$(HF_HUB_OFFLINE=1 timeout 60 "$PY" "$(dirname "$0")/../voix-locale.py" "$TMP/tour.wav" ${AUTO:+"$AUTO"} 2>>"$JOURNAL")"
+fi
 DIT="$(printf '%s' "$DIT" | tr '\n' ' ' | sed 's/^ *//;s/ *$//')"
 
 # Une transcription "vide" ne l'est pas toujours : sur du silence ou du bruit,
@@ -208,8 +206,8 @@ if [ -z "${DIT// }" ] || [ "$UTILE" -lt 2 ]; then
 fi
 # Mains libres : seul le francais de USER passe. Une chanson, la radio, de
 # l'anglais en fond : rien ne part, ni au QG ni sur Telegram, le micro attend.
-if [ -n "$P_AUTO" ]; then
-  wait "$P_AUTO" 2>/dev/null || true
+if [ -n "$P_AUTO" ] || [ -s "$TMP/auto.json" ]; then
+  [ -z "$P_AUTO" ] || wait "$P_AUTO" 2>/dev/null || true
   LIB_ML=""
   ID_ML="$(cut -f1 "$HOME/.hermes/qg-dernier-ecoute" 2>/dev/null || true)"
   [ -n "$ID_ML" ] && [ -s "$HOME/.hermes/qg-voix/$ID_ML.libelles" ] && LIB_ML="$HOME/.hermes/qg-voix/$ID_ML.libelles"
@@ -268,37 +266,12 @@ fi
 # ------------------------------------------------------ 2b. l'accuse vocal
 #
 # Le QG met 15 a 60 s (mediane 51 s sur 19 tours, mesure du 2026-10-01). Sans
-# rien entendre pendant ce temps, USER croit que rien ne s'est passe. Un modele
-# rapide dit donc tout de suite qu'il a compris le sujet, en une phrase, sans
-# repondre au fond. Il tourne EN PARALLELE du QG : il ne lui retire rien.
+# rien entendre pendant ce temps, USER croit que rien ne s'est passe. Une phrase
+# fixe dit donc que le tour est bien passe (sans modele depuis le 2026-12-27).
+# Elle tourne EN PARALLELE du QG : il ne lui retire rien.
 # Il se tait si la vraie reponse est deja la (`fini`) ou si USER a raccroche.
 accuser() {
-  local cle phrase corps
-  cle="$(grep -m1 '^OPENROUTER_API_KEY=' "$ENV" | cut -d= -f2-)"
-  [ -n "$cle" ] || return 0
-  corps="$(python3 -c 'import json,sys
-print(json.dumps({"model": "google/gemini-2.5-flash", "max_tokens": 60,
-  "temperature": 0.3, "reasoning": {"enabled": False},
-  "messages": [{"role": "system", "content":
-    "Tu es le standardiste vocal de USER. Il vient de parler. Un autre agent "
-    "lui repondra sur le fond dans une minute. Toi, tu accuses reception en "
-    "UNE phrase parlee de 10 mots au plus, en francais, qui montre que tu as "
-    "compris le sujet. Jamais de reponse au fond, jamais de question, jamais "
-    "de chiffre, jamais de promesse de resultat. Ne dis jamais que tu lances "
-    "ou que tu fais une tache : rien ne part sans le oui de USER. Ton seul "
-    "verbe d action permis est regarder. Jamais lancer, demander, envoyer, "
-    "corriger, transmettre. Exemples : "
-    "Compris, je regarde ou en est EntrepriseA. / "
-    "D accord, l export Watsons de septembre, je regarde ca."},
-   {"role": "user", "content": sys.argv[1]}]}))' "$DIT")"
-  phrase="$(printf '%s' "$corps" | curl -sS --max-time 6 \
-      https://openrouter.ai/api/v1/chat/completions \
-      -H "Authorization: Bearer $cle" -H "Content-Type: application/json" \
-      --data-binary @- 2>/dev/null \
-    | python3 -c 'import json,sys
-try: print((json.load(sys.stdin)["choices"][0]["message"]["content"] or "").strip())
-except Exception: print("")' | head -c 200)"
-  [ -n "${phrase// }" ] || { journal "accuse : rien rendu"; return 0; }
+  local phrase="Compris, je regarde."
   [ -e "$TMP/fini" ] && return 0
   edge-tts --voice "$VOIX_TTS" --rate="$DEBIT" --text "$phrase" \
       --write-media "$TMP/acc.mp3" >/dev/null 2>&1 && [ -s "$TMP/acc.mp3" ] || return 0

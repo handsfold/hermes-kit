@@ -15,7 +15,7 @@ if [ -s "$PROPRIETAIRE" ]; then
   SID="$(printf '%s' "$ENTREE" | python3 -c "import json,sys; print(json.load(sys.stdin).get('session_id',''))" 2>/dev/null)"
   [ "$SID" = "$(cat "$PROPRIETAIRE")" ] || exit 0
 fi
-SORTIE="$(python3 $HOME/.claude/skills/attaques-protocoles/scripts/couverture.py --passe "$PASSE" 2>&1)"
+SORTIE="$(python3 $HOME/.claude/skills/donnees-defi-onchain/scripts/couverture.py --passe "$PASSE" 2>&1)"
 CODE=$?
 if [ "$CODE" -eq 2 ]; then
   echo "$SORTIE" >&2

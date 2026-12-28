@@ -499,11 +499,13 @@ def basculer_bleu_auto(addr, on):
 # tour court. Il pese sur la finesse de la reformulation, d'ou le choix laisse
 # a USER. Le premier est le defaut.
 STANDARDS = (
-    ("claude-opus-5-5-low", "Opus bas"),
-    ("claude-opus-5-5-medium", "Opus moyen"),
-    ("claude-opus-5-5-high", "Opus haut"),
-    ("claude-sonnet-5-5-low", "Sonnet bas"),
-    ("claude-sonnet-5-5-medium", "Sonnet moyen"),
+    ("claude-opus-5-6-low", "Opus 5.6 bas"),
+    ("claude-opus-5-6-medium", "Opus 5.6 moyen"),
+    ("claude-opus-5-6-high", "Opus 5.6 haut"),
+    ("claude-sonnet-5-6-low", "Sonnet 5.6 bas"),
+    ("claude-sonnet-5-6-medium", "Sonnet 5.6 moyen"),
+    ("claude-fable-5-2-medium", "Fable 5.2"),
+    ("claude-haiku-5-5-low", "Haiku 5.5"),
 )
 
 
@@ -513,12 +515,28 @@ def standard_courant():
 
 
 def puce_standard_qg():
-    """La porte du sous-menu du cerveau, sur le modele de Vitesse."""
-    nom = dict(STANDARDS).get(standard_courant(), "?")
-    return "voixstandard:Cerveau~" + nom
+    """La porte unique des deux cerveaux : le direct et la dictee."""
+    return "voixstandard:Cerveau"
+
+
+def menu_cerveau():
+    """Les deux cerveaux cote a cote (USER, 2026-12-27 : une seule entree).
+
+    En direct = la conversation en temps reel (relais 8726). Dictee = les
+    phrases dictees au QG et le panneau Ecrire (qg-standard.py).
+    """
+    # Direct en mode Sinfano : la dictee suit (bin/qg/sinfano.py).
+    nom = ("Sinfano" if creeper_courant()[0] == "tiers"
+           else dict(STANDARDS).get(standard_courant(), "?"))
+    # Sans l'effort : la ligne entiere ne tient pas dans la carte.
+    return ["voixcreeper:En direct~" + nom_creeper(),
+            "voixdictee:Dict\u00e9e~" + " ".join(nom.split()[:2]),
+            "stdfermer:Retour"]
 
 
 def menu_standard():
+    if creeper_courant()[0] == "tiers":
+        return menu_creeper(sinfano_seul=True)   # un Claude choisi ici serait sans effet
     courant = standard_courant()
     puces = []
     for i, (valeur, nom) in enumerate(STANDARDS):
@@ -962,6 +980,8 @@ def menu_bulle():
     # actions courantes.
     if vue_courante() == "vitesse":
         return pour_adb("|".join(menu_vitesse()))
+    if vue_courante() == "cerveau":
+        return pour_adb("|".join(menu_cerveau()))
     if vue_courante() == "standard":
         return pour_adb("|".join(menu_standard()))
     if vue_courante() == "creeper":
@@ -1049,55 +1069,56 @@ def menu_bulle():
     return pour_adb("|".join(tout + [etat]))
 
 
+# Seulement ce que USER peut utiliser : ni abonnement Gemini ni Grok (2026-12-27).
+# Sinfano revend l'API Tiers : meme modele, joint ici en direct.
 CREEPER_CHOIX = (
-    ("tiers", "Tiers", "glm-5.3-flash-abliterated"),
-    ("gemini", "Gemini", "gemini-3.8-live"),
-    ("grok", "Grok", "grok-voice-3.0"),
-    ("openai", "OpenAI", "gpt-realtime-2.1"),
+    ("openai", "", "GPT Live"),
+    ("tiers", "deepseek-v4.1-flash-abliterated-fast", "Sinfano DeepSeek 4.1"),
+    ("tiers", "glm-5.3-flash-abliterated", "Sinfano GLM 5.3"),
 )
 CREEPER_REGLAGES = os.path.expanduser(
     "~/Bureau/Projets/business/sites/pixelgarde-bilingue/relais/reglages.json")
 
 
 def creeper_courant():
+    """(fournisseur, modele) du direct. Modele vide chez Sinfano = DeepSeek fast, comme le relais."""
     try:
         with open(CREEPER_REGLAGES, encoding="utf-8") as f:
             r = json.load(f)
     except (OSError, ValueError):
-        r = {}
-    fournisseur = r.get("fournisseur", "tiers")
-    modele = r.get("modele") or (r.get("modele_gemini") if fournisseur == "gemini" else "") or dict(
-        (f, m) for f, _n, m in CREEPER_CHOIX).get(fournisseur, "?")
-    return fournisseur, modele
+        return "", ""
+    f = r.get("fournisseur", "")
+    return f, (r.get("modele") or CREEPER_CHOIX[1][1]) if f == "tiers" else ""
 
 
-def puce_creeper():
-    fournisseur, modele = creeper_courant()
-    nom = dict((f, n) for f, n, _m in CREEPER_CHOIX).get(fournisseur, fournisseur)
-    return "voixcreeper:Creeper~{} / {}".format(nom, modele)
+def nom_creeper():
+    f, modele = creeper_courant()
+    return {(a, b): nom for a, b, nom in CREEPER_CHOIX}.get((f, modele), modele or f or "?")
 
 
-def menu_creeper():
-    fournisseur, _modele = creeper_courant()
-    return ["crp{}:{}~{}".format(i, nom, "en cours" if f == fournisseur else modele)
-            for i, (f, nom, modele) in enumerate(CREEPER_CHOIX)] + ["crpfermer:Retour"]
+def menu_creeper(sinfano_seul=False):
+    # Ids en « std » : l'appli leur donne la coche et le titre « Cerveau ».
+    courant = creeper_courant()
+    return ["stdlive{}:{}".format(i, nom) + ("~en cours" if (f, m) == courant else "")
+            for i, (f, m, nom) in enumerate(CREEPER_CHOIX)
+            if f == "tiers" or not sinfano_seul] + ["stdfermer:Retour"]
 
 
 def choisir_creeper(indice):
-    fournisseur, _nom, _modele = CREEPER_CHOIX[indice]
+    fournisseur, modele, nom = CREEPER_CHOIX[indice]
     try:
         with open(CREEPER_REGLAGES, encoding="utf-8") as f:
             conf = json.load(f)
     except (OSError, ValueError):
         conf = {}
     conf["fournisseur"] = fournisseur
-    conf["modele"] = ""
+    conf["modele"] = modele
     chemin = CREEPER_REGLAGES + ".tmp"
     with open(chemin, "w", encoding="utf-8") as f:
         json.dump(conf, f, ensure_ascii=False, indent=2)
         f.write("\n")
     os.replace(chemin, CREEPER_REGLAGES)
-    return fournisseur
+    return nom
 
 
 def menu_reglages():
@@ -1125,7 +1146,7 @@ def menu_reglages():
     mains = "regmains{}:Mains libres~{}".format("on" if ml else "off", "oui" if ml else "non")
     g = gain_bulle()
     vol = "reggain:Volume bulle~" + dict(GAINS_BULLE).get(g, "+{} dB".format(g // 100))
-    return lignes + [mains, vol, verrou, puce_debit_qg(), puce_standard_qg(), puce_creeper(), puce_bleu_qg(), "regfermer:Retour"]
+    return lignes + [mains, vol, verrou, puce_debit_qg(), puce_standard_qg(), puce_bleu_qg(), "regfermer:Retour"]
 
 
 def marquer_vu(ms):
@@ -1305,7 +1326,7 @@ def executer(addr, ident, env_sup=None):
     # vitesses a la place de ses boutons.
     if vue_courante() and not (ident == "voixvitesse" or ident.startswith("vit")
                                or ident == "voixstandard" or ident.startswith("std")
-                               or ident == "voixcreeper" or ident.startswith("crp")
+                               or ident in ("voixcreeper", "voixdictee")
                                or ident.startswith("bleu") or ident.startswith("blu")
                                or ident == "reglages" or ident.startswith("reg")
                                or ident.startswith("rapporthist") or ident == "histfermer"):
@@ -1369,21 +1390,22 @@ def executer(addr, ident, env_sup=None):
         print("bleu auto : " + ("oui" if on else "non"), flush=True)
         peindre(addr, etat_courant())
     elif ident == "voixstandard":
+        vue_ecrire("cerveau")
+        peindre(addr, etat_courant())
+    elif ident == "voixdictee":
         vue_ecrire("standard")
         peindre(addr, etat_courant())
     elif ident == "voixcreeper":
         vue_ecrire("creeper")
         peindre(addr, etat_courant())
-    elif ident == "crpfermer":
-        vue_ecrire("reglages")
-        peindre(addr, etat_courant())
-    elif ident.startswith("crp") and ident[3:].isdigit():
-        i = int(ident[3:])
+    elif ident.startswith("stdlive") and ident[7:].isdigit():
+        i = int(ident[7:])
         if 0 <= i < len(CREEPER_CHOIX):
             print("cerveau Creeper : " + choisir_creeper(i), flush=True)
         peindre(addr, etat_courant())
     elif ident == "stdfermer":
-        vue_ecrire("reglages")
+        # Un niveau a la fois : liste, puis Cerveau, puis Reglages.
+        vue_ecrire("reglages" if vue_courante() == "cerveau" else "cerveau")
         peindre(addr, etat_courant())
     elif ident.startswith("std") and ident[3:].isdigit():
         i = int(ident[3:])

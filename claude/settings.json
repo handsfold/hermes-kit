@@ -342,17 +342,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -n \"$CLAUDE_TIMEOUT_MS\" ] || bash $HOME/.claude/hooks/cc-rename-from-r.sh",
-            "timeout": 10000,
-            "statusMessage": "Nom d apres /r",
-            "async": true
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
             "command": "python3 $HOME/.claude/hooks/fond-orphelin.py",
             "timeout": 5,
             "statusMessage": "Commandes en fond"
@@ -399,24 +388,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 $HOME/.claude/hooks/emulateur-fin.py"
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
             "command": "python3 $HOME/.claude/hooks/ouvert-ferme.py ferme"
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/chasse-garde.sh",
-            "timeout": 60
           }
         ]
       },
@@ -432,15 +404,6 @@
       }
     ],
     "SubagentStop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.claude/hooks/chasse-garde.sh",
-            "timeout": 60
-          }
-        ]
-      },
       {
         "hooks": [
           {

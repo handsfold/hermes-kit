@@ -4,6 +4,8 @@
 # Si le nouveau ne peut pas demarrer : repli, relance des que l'ancien est libre. Jamais stop ni kill.
 set -u
 case "${1:-180}" in *[!0-9]*) echo "usage : hermes-relance [secondes max d'attente]" >&2; exit 2;; esac
+# Codex et les crons n'ont pas ces variables : sans elles, systemctl --user croit le gateway arrete.
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 U=hermes-gateway.service
 H="${HERMES_HOME:-$HOME/.hermes}"
 ATTENTE="${1:-180}"   # secondes max d'attente du nouveau gateway (mesure : ~45 s)

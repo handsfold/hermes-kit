@@ -27,7 +27,6 @@ from qg_adresse import adresse
 from modeles_central import lire_central
 
 HOME = os.path.expanduser("~")
-CREDS = f"{HOME}/.claude/.credentials.json"
 ETAT = os.environ.get("QUOTA_ETAT") or f"{HOME}/.hermes/quota-veilleur.json"  # QUOTA_ETAT : tests
 ENV = f"{HOME}/.hermes/.env"
 CHAT, THREAD = adresse()
@@ -88,42 +87,28 @@ def poster(texte, boutons=None):
     urllib.request.urlopen(f"https://api.telegram.org/bot{tok}/sendMessage",
                            data, timeout=20).read()
 
-def usage_proxy(max_age=900):
+def usage_proxy():
     """Quota du compte actif du proxy le plus recent (comptes.json + comptes-quota.json,
-    releve a chaque tour). Meme forme que api/oauth/usage. None si rien de frais.
-    shortcut: un seul compte alimente la serie, le plus recemment mesure; agreger si besoin."""
+    releve a chaque tour). Meme forme que api/oauth/usage, plus « le », l'heure du releve.
+    shortcut: un seul compte alimente la serie, le plus recemment mesure ; separer si le proxy en sert deux."""
     d = f"{HOME}/.config/claude-proxy"
-    try:
-        actifs = [c["nom"] for c in json.load(open(f"{d}/comptes.json"))["comptes"] if not c.get("desactive")]
-        q = json.load(open(f"{d}/comptes-quota.json"))
-    except (OSError, ValueError, KeyError):
-        return None
-    frais = [q[n] for n in actifs if n in q and q[n].get("j7") is not None
-             and time.time() - q[n].get("le", 0) / 1000 < max_age]
-    if not frais:
-        return None
-    m = max(frais, key=lambda x: x["le"])
-    iso = lambda e: time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(e))
-    return {"five_hour": None if m.get("h5") is None else {"utilization": m["h5"] * 100, "resets_at": None},
-            "seven_day": {"utilization": m["j7"] * 100, "resets_at": iso(m["j7_reset"])}}
+    actifs = [c["nom"] for c in json.load(open(f"{d}/comptes.json"))["comptes"] if not c.get("desactive")]
+    q = json.load(open(f"{d}/comptes-quota.json"))
+    m = max((q[n] for n in actifs if q.get(n, {}).get("j7") is not None), key=lambda x: x["le"])
+    le, j7, raz = m["le"] / 1000, m["j7"], m["j7_reset"]
+    while raz <= time.time():   # semaine finie depuis le releve : quota rendu
+        j7, raz = 0, raz + 7 * 86400
+    h5 = m.get("h5")
+    if h5 is not None and time.time() - le > 5 * 3600:
+        h5 = 0
+    iso = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(raz))
+    return {"five_hour": None if h5 is None else {"utilization": h5 * 100, "resets_at": None},
+            "seven_day": {"utilization": j7 * 100, "resets_at": iso}, "le": le}
 
 def usage():
-    u = usage_proxy()
-    if u:
-        return u
-    try:
-        tok = json.load(open(CREDS))["claudeAiOauth"]["accessToken"]
-        req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage",
-            headers={"Authorization": f"Bearer {tok}",
-                     "anthropic-beta": "oauth-2025-04-20"})
-        return json.load(urllib.request.urlopen(req, timeout=20))
-    except Exception:
-        # CREDS = compte poste coupe (401/429) ; Claude peu utilise, le releve proxy
-        # vieillit : un releve de moins de 12 h vaut mieux qu'une panne.
-        u = usage_proxy(max_age=12 * 3600)
-        if u:
-            return u
-        raise
+    """Toujours le compte du proxy, meme si son releve date : basculer sur le compte de
+    Claude Code melangeait deux abonnements dans la meme courbe (2026-12-27)."""
+    return usage_proxy()
 
 def cle(iso):
     """Cle stable d'une fenetre : l'API recalcule resets_at a chaque appel,
@@ -553,7 +538,7 @@ def main():
         return 0
     try:
         u = usage()
-        etat["derniere_mesure"] = {"t": time.time(), "u": u}
+        etat["derniere_mesure"] = {"t": u.get("le") or time.time(), "u": u}
         historiser(u)
     except Exception as e:
         # « etat » se contente de la derniere mesure de moins de 15 min.

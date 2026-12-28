@@ -141,8 +141,8 @@ def quota():
 # ---------------------------------------------------------------- ChatGPT et moteur
 # USER, 2026-11-16 : voir le quota de l'abonnement ChatGPT et choisir Claude ou
 # ChatGPT depuis l'Activite. Le quota vient de chatgpt.com (wham/usage) avec le
-# jeton du proxy Codex, lu sans jamais l'afficher ni le recopier. Cache 2 min.
-CODEX_AUTH = os.path.join(HOME, ".local", "share", "cliproxyapi", "auth")
+# jeton du proxy Codex du compte Second, lu sans jamais l'afficher ni le recopier. Cache 2 min.
+CODEX_AUTH = os.path.join(HOME, ".local", "share", "cliproxyapi-bis", "auth")
 CACHE_GPT = os.path.join(HERMES, "cache", "chatgpt-quota.json")
 def moteurs_centrales():
     d = lire_central()
@@ -170,7 +170,7 @@ def chatgpt():
     if c.get("t") and time.time() - c["t"] < 120 and c.get("quota"):
         q = dict(c["quota"]); q["age_min"] = int((time.time() - c["t"]) // 60); return q
     import urllib.request
-    fichiers = sorted(glob.glob(os.path.join(CODEX_AUTH, "codex-*.json")), key=os.path.getmtime, reverse=True)
+    fichiers = sorted(glob.glob(os.path.join(CODEX_AUTH, "*.json")), key=os.path.getmtime, reverse=True)
     if not fichiers:
         return {"erreur": "aucun compte Codex dans le proxy"}
     try:
@@ -180,8 +180,10 @@ def chatgpt():
             "User-Agent": "codex_cli_rs/0.1"})
         d = json.loads(urllib.request.urlopen(req, timeout=15).read())
         rl = d.get("rate_limit") or {}
-        p5, r5 = _fenetre(rl.get("primary_window"))
-        p7, r7 = _fenetre(rl.get("secondary_window"))
+        # Selon le plan, la semaine arrive en « primary » : la duree tranche.
+        fen = {w.get("limit_window_seconds"): w for w in (rl.get("primary_window"), rl.get("secondary_window")) if w}
+        p5, r5 = _fenetre(fen.get(5 * 3600))
+        p7, r7 = _fenetre(fen.get(7 * 86400))
         q = {"plan": d.get("plan_type") or "?", "h5_pct": p5, "h5_raz": r5, "sem_pct": p7, "sem_raz": r7,
              "limite": bool(rl.get("limit_reached")), "age_min": 0}
         os.makedirs(os.path.dirname(CACHE_GPT), exist_ok=True)
