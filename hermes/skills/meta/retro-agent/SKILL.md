@@ -11,6 +11,17 @@ disable-model-invocation: true
 
 # Rétro agent : apprendre de ses propres sessions
 
+**Sommaire**
+- 0. Deux cadences
+- 1. Extraire les signaux (0 token)
+- 2. Lire les 2-3 sessions les plus chaudes
+- 3. Qualifier chaque friction
+- 3bis. Test du levier
+- 4. Appliquer les corrections
+- 5. Journaliser
+- 6. Livrer à USER
+- Pièges
+
 L'agent lit ses transcripts de la semaine, trouve où USER a dû reprendre la main, et transforme chaque friction en correction durable. La sortie utile est le diff, pas le rapport. Le signal le plus précieux est la répétition humaine : chaque fois que USER redemande, reformule ou relance, l'agent a coûté un tour de trop.
 
 ## 0. Deux cadences

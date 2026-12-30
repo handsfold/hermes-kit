@@ -235,7 +235,7 @@ if [ -n "$CIBLE_ID" ] && [ -s "$CACHE/$CIBLE_ID.ogg" ] && [ -s "$CACHE/$CIBLE_ID
 fi
 VOIX_OK=0
 if { [ -s "$TMP/r.ogg" ] && [ -s "$TMP/r.mp3" ]; } \
-   || { edge-tts --voice "$VOIX" --rate="$DEBIT" \
+   || { "$ICI/../edge-voix" --voice "$VOIX" --rate="$DEBIT" \
         --text "$TXT_VOIX" --write-media "$TMP/r.mp3" >/dev/null 2>&1 \
       && [ -s "$TMP/r.mp3" ] \
       && printf '%s' "$TXT_VOIX" | "$VOIX_TG" "$TMP/r.ogg" \

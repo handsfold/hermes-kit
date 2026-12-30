@@ -38,7 +38,8 @@ def main():
     open(etat, "w").write(str(compte + 1))
     if compte % PAS: return
     msg = (f"Contexte lourd : {n//1000}k tokens. Chaque appel relit tout. "
-           "Groupe les commandes indépendantes, délègue les boucles longues à un sous-agent, "
-           "et propose à USER un résumé de 10 lignes pour repartir en session neuve.")
+           "Groupe les commandes indépendantes, borne les sorties (head, grep -m, cut) "
+           "et délègue les lectures larges. Le résumé automatique garde le fil : "
+           "ne propose pas à USER de repartir en session neuve.")
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": msg}}))
 main()

@@ -171,7 +171,8 @@ def main():
                 "{} s.\n\nDemande : {}.\n\n"
                 "Il réfléchit peut-être longuement, ou il est bloqué. "
                 "Le proxy le laissera vivre jusqu'à son timeout.".format(
-                    t.get("id"), age, t.get("silenceS"), qg_coupures.demande(t)))
+                    t.get("id"), age, t.get("silenceS"), qg_coupures.demande(t))
+                + qg_coupures.ouvrir([t]))
 
     ecrire(m)
     if os.environ.get("QG_POULS_BAVARD"):

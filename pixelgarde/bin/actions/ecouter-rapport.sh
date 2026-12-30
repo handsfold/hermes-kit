@@ -19,7 +19,7 @@ TXT="$("$FILE" voix "$ID" 2>/dev/null || true)"
 [ -n "$TXT" ] || { echo "rapport $ID vide ou inconnu" >&2; exit 1; }
 SUJET="$("$FILE" sujet "$ID" 2>/dev/null || true)"
 [ -n "$SUJET" ] && TXT="Rapport $SUJET. $TXT"
-edge-tts --voice "$QGC_VOIX" --rate="$QGC_DEBIT" --text "$TXT" \
+"$ICI/../edge-voix" --voice "$QGC_VOIX" --rate="$QGC_DEBIT" --text "$TXT" \
   --write-media "$TMP/r.mp3" >/dev/null 2>&1
 [ -s "$TMP/r.mp3" ] || { echo "synthese echouee pour $ID" >&2; exit 1; }
 "$ADB" -s "$ADDR" push "$TMP/r.mp3" "$TEL_VOIX/qg-pre-$ID.mp3" >/dev/null 2>&1

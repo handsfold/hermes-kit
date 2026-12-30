@@ -30,3 +30,7 @@ def test_aveu_sans_annonce_accepte():
 
 def test_preuve_avant_modification_ne_compte_pas():
     assert h.decision(OK, [("Bash", {"command": "verif-ui.sh https://x.com/a"}), CSS])
+
+
+def test_brouillon_pas_encore_en_ligne_accepte():
+    assert not h.decision("J'ai corrigé le bouton, voici les nouvelles images. Pas encore en ligne.", [CSS])

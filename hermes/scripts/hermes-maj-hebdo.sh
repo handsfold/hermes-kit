@@ -1,70 +1,64 @@
 #!/usr/bin/env bash
-# Routine du lundi : essai de mise a jour vers le prochain palier, sans rien changer
-# au Hermes en service (l'essai vit dans un worktree jetable).
-#
-# Depot au QG seulement dans 2 cas :
-#   - palier PRET : 0 conflit et tests OK ;
-#   - probleme NOUVEAU : une signature (cible + resultat) jamais vue.
-# Sinon : silence (une ligne dans le journal).
-#
-# Variables de test : MAJ_SURE, QG_ATTENTE, ETAT_FICHIER, JOURNAL.
+# Routine du lundi. Le QG reçoit uniquement les nouveaux résultats.
 set -uo pipefail
 
-MAJ_SURE=${MAJ_SURE:-$HOME/.hermes/scripts/hermes-maj-sure.sh}
+MAJ_SURE=${MAJ_SURE:-$(dirname -- "$0")/hermes-maj-qg.sh}
 QG=${QG_ATTENTE:-qg-attente}
 ETAT=${ETAT_FICHIER:-$HOME/.hermes/maj/hebdo-etat.txt}
 JOURNAL=${JOURNAL:-$HOME/.hermes/maj/hebdo.log}
-mkdir -p "$(dirname "$ETAT")" "$(dirname "$JOURNAL")"
+mkdir -p -- "$(dirname -- "$ETAT")" "$(dirname -- "$JOURNAL")"
 
-note() { echo "$(date '+%F %H:%M') $*" >> "$JOURNAL"; }
+note() { printf '%s %s\n' "$(date '+%F %H:%M')" "$*" >> "$JOURNAL"; }
 
-cible=$("$MAJ_SURE" prochain 2>/dev/null)
-if [ $? -ne 0 ] || [ -z "$cible" ]; then
-  note "aucun palier plus recent : silence"
+deposer() {
+  local signature=$1 titre=$2
+  [[ "$signature" != "$(cat "$ETAT" 2>/dev/null)" ]] || return 0
+  if "$QG" add "$titre" --source hermes-maj-hebdo --origine hermes-maj-qg --resume -; then
+    printf '%s\n' "$signature" > "$ETAT"
+  else
+    note "ECHEC du dépôt au QG"
+    return 1
+  fi
+}
+
+cible=$("$MAJ_SURE" prochain)
+code=$?
+if [[ $code -ne 0 ]]; then
+  note "Recherche de version en échec (code $code)"
+  deposer "detection|$code" "Hermès : recherche de mise à jour en échec" <<'EOF'
+La veille du lundi n'a pas pu déterminer la dernière version stable. Le détail figure dans le journal du service hermes-maj-hebdo.
+EOF
+  exit $?
+fi
+if [[ -z "$cible" ]]; then
+  note "Version active à jour"
   exit 0
 fi
 
 sortie=$("$MAJ_SURE" essai --cible "$cible" 2>&1)
 code=$?
-resume=$(echo "$sortie" | grep -E ' retouches reposées, [0-9]+ à revoir$' | tail -1)
-tests=$(echo "$sortie" | grep -m1 '^Tests : ')
-rapport=$(echo "$sortie" | sed -n 's/^Rapport : //p' | tail -1)
+resume=$(sed -n '/ retouches reposées, 0 à revoir$/p' <<< "$sortie" | tail -1)
+tests=$(sed -n '/^Tests : /p' <<< "$sortie" | tail -1)
+rapport=$(sed -n 's/^Rapport : //p' <<< "$sortie" | tail -1)
 
-if [ "$code" -eq 0 ] && [ -n "$resume" ] && [[ "$tests" == "Tests : OK"* ]]; then
+if [[ $code -eq 0 && -n "$resume" && "$tests" == "Tests : OK" ]]; then
   statut=PRET
-elif [ "$code" -eq 3 ]; then
-  statut="CONFLIT $(echo "$resume" | sed -n 's/.*, \([0-9]\+\) à revoir$/\1/p')"
-elif [ "$code" -eq 0 ]; then
-  statut="TESTS ${tests:-absents}"
+  titre="Hermès : le palier $cible passe l'essai initial"
+  suite="Avant la bascule, rejouer la migration et le retour sur une copie des données avec le lanceur du service."
+elif [[ $code -eq 3 ]]; then
+  statut=CONFLIT
+  titre="Hermès : conflit en préparant $cible"
+  suite="Le rapport indique le premier conflit à résoudre avant de reprendre l'essai."
 else
   statut="ERREUR code $code"
+  titre="Hermès : l'essai de $cible a échoué"
+  suite="Le rapport indique l'étape qui a échoué."
 fi
 
 signature="$cible|$statut"
-deja=$(cat "$ETAT" 2>/dev/null || true)
 note "$signature (rapport ${rapport:-aucun})"
-
-deposer() {
-  # $1 titre, texte sur stdin
-  "$QG" add "$1" --source hermes-maj-hebdo --origine hermes-maj-sure --resume - \
-    || note "ECHEC du depot au QG"
-}
-
-if [ "$statut" = PRET ]; then
-  if [ "$signature" != "$deja" ]; then
-    deposer "Hermes : le palier $cible est pret" <<EOF
-Essai du lundi : $resume. $tests.
-Rapport : ${rapport:-inconnu}
-Rien n'a ete change. Pour basculer : hermes-maj-sure.sh bascule --oui (apres accord de USER).
+deposer "$signature" "$titre" <<EOF
+${resume:-Rejeu à vérifier}. ${tests:-Tests à vérifier}.
+$suite
+Rapport : ${rapport:-voir le journal du service}
 EOF
-  fi
-elif [ "$signature" != "$deja" ]; then
-  deposer "Hermes : l'essai du palier $cible pose probleme ($statut)" <<EOF
-Essai du lundi : ${resume:-pas de resume}. ${tests:-Tests : absents}.
-Rapport : ${rapport:-inconnu}
-Rien n'a ete change.
-EOF
-fi
-
-echo "$signature" > "$ETAT"
-exit 0

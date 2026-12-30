@@ -35,6 +35,14 @@ class T(unittest.TestCase):
         self.assertEqual(rc, 0); self.assertIn("11 fichiers", out); self.assertLess(dt, 0.3)
     def test_sous_seuil(self):
         self.charge(10); self.assertEqual(run(self.d + "/f0")[1], "")
+    def test_variable_hors_depot(self):
+        # 28/12 : écrire dans $S (dossier temporaire) ne réserve pas le dépôt ; écrire dedans, si
+        for cmd in ("echo x > $INCONNUE/f", "S=/tmp/zz; echo x > $S/f", "S=/tmp/zz\necho x > ${S}/f"):
+            run_bash(cmd, self.d, "s1")
+            self.assertEqual(run_bash("echo x > g", self.d, "s2")[1], "", cmd)
+            os.remove(REG)
+        run_bash(f"R={self.d}; echo x > $R/f", "/tmp", "s1")
+        self.assertIn("deny", run_bash("echo x > g", self.d, "s2")[1])
     def test_worktree_secondaire(self):
         self.g("worktree", "add", "-q", "-b", "b", self.d + "-wt"); self.charge(15, self.d + "-wt")
         self.assertEqual(run(self.d + "-wt/f0")[1], "")
@@ -160,6 +168,17 @@ class T(unittest.TestCase):
         for cmd in ("bash lit.sh", "source lit.sh", "git commit -m 'fix -a b' a", "bash --version", "echo x | sha256sum",
                     "curl -s x | python3 -c 'import json,sys; print(json.load(sys.stdin))'", "python3 -m json.tool a"):
             self.assertEqual(run_bash(cmd, self.d, "s2")[1], "", cmd)
+    def test_interpreteur_nomme_sans_etre_lance(self):
+        # 29/12 : faux refus relevés sur 14 jours ; le vrai envoi à un shell reste refusé juste après.
+        run(self.d + "/a", "s1")
+        for cmd in ("PY=~/venv/bin/python; $PY --version", "git ls-files | grep -E '\\.(js|py|sh|css)$'",
+                    "python3 -V; /usr/bin/python3 -V", "ls | grep -iE 'wol|dash|qg'"):
+            self.assertEqual(run_bash(cmd, self.d, "s2")[1], "", cmd)
+        for cmd in ("PY=/x/python; echo x | python3", "cat <<'E' >/dev/null\nl'été\nE\necho 'touch f' | bash",
+                    'X="$(cat x.py | python3)"', 'echo "$(cat x.py | python3 -)" ; ls', 'echo "$(date)" | python3; echo "x"',
+                    'printf "import os\nopen(1)" | python3 && echo "ok"', 'echo "l1\nl2"; cat x.py | python3; echo "ok"',
+                    "echo it\\'s | bash; echo it\\'s", "ls # l'un\ncat x | bash; ls # l'autre"):
+            self.assertTrue(self.refuse(run_bash(cmd, self.d, "s2")[1]), cmd)
     def test_journal_petite_correction(self):
         run(self.d + "/a", "s1"); open(os.path.join(self.d, ".git", "petite-correction"), "w").close()
         run(self.d + "/b", "s2")

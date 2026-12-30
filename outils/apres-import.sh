@@ -15,8 +15,20 @@ if p.exists():
     m.pop("local-marketing", None)
     if not m:
         d.pop("extraKnownMarketplaces", None)
+    # L'apprentissage local et ses donnees sont exclus par importer.sh.
+    hooks = d.get("hooks", {})
+    for event, groups in list(hooks.items()):
+        for group in groups:
+            group["hooks"] = [
+                hook for hook in group["hooks"]
+                if "/lecons_erreurs.py" not in hook.get("command", "")
+            ]
+        hooks[event] = [group for group in groups if group["hooks"]]
+        if not hooks[event]:
+            del hooks[event]
     p.write_text(json.dumps(d, indent=2, ensure_ascii=False) + "\n")
 EOF
+sed -i '/^| `erreurs-repetees\.py /d' claude/outils/OUTILS.md
 rm -f claude/commands/switch-model.sh
 # le plugin de bascule du routeur local n'a pas de sens sans ce routeur (hors kit)
 # plugins : on garde mode-objectif, aiguilleur (choix de la skill avant le modele) et celui des menus Telegram (versions bilingues, source plugins-essai ;

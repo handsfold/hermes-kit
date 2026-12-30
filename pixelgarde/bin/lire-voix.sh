@@ -7,14 +7,14 @@
 # Un appel pendant qu'une lecture est en cours l'ARRETE (VOIXFIN) et sort :
 # c'est ce qui fait qu'un second appui sur le bouton coupe la voix.
 # Le debit vient de la cle `debit` de ~/.hermes/qg-config.json (menu Vitesse)
-# (defaut +75%). La voix est celle du QG.
+# La voix est celle du QG.
 set -uo pipefail
 ADDR="${1:?addr}"; SRC="${2:?fichier texte}"; ETIQ="${3:-lecture}"
 ETAT=/tmp/pixel-lecture.etat
 TEL_VOIX="/sdcard/Android/data/com.poste.pixelgarde/files/voix"
 eval "$("$HOME/.hermes/scripts/qg-config.py" env)"
 VOIX="${QGC_VOIX:-fr-FR-HenriNeural}"
-DEBIT="${QGC_LECTURE_DEBIT:-+75%}"
+DEBIT="$QGC_DEBIT"
 
 couper() {
   adb -s "$ADDR" shell am start-foreground-service \
@@ -39,7 +39,7 @@ fi
 
 TMP="$(mktemp -d)"; trap 'rm -rf "${TMP:?}"' EXIT
 printf '%s\n' "$TXT" > "$TMP/t.txt"
-if ! timeout 90 edge-tts --voice "$VOIX" --rate="$DEBIT" -f "$TMP/t.txt" \
+if ! timeout 90 "$(dirname "$(readlink -f "$0")")/edge-voix" --voice "$VOIX" --rate="$DEBIT" -f "$TMP/t.txt" \
      --write-media "$TMP/r.mp3" >/dev/null 2>&1 || [ ! -s "$TMP/r.mp3" ]; then
   echo "edge-tts a echoue ($(wc -c < "$TMP/t.txt") octets)"; exit 1
 fi

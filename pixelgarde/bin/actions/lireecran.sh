@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 # Bouton « Lire l'ecran » : uiautomator dump (aucun service d'accessibilite,
 # les banques les bloquent), extraction des textes visibles, puis lecture par
-# le service .Lecteur avec le moteur vocal du telephone.
+# le service .Lecteur, avec la voix et la vitesse du QG.
 # Les commandes (pause, precedent, suivant, curseur, arret) sont dans la
 # notification media. Un nouvel appui remplace la lecture en cours.
 set -uo pipefail
 ADDR="${1:?addr}"
-ICI="$(cd "$(dirname "$0")/.." && pwd)"
-DEBIT="$("$ICI/lecture-debit.sh")"
 TEL="/sdcard/Android/data/com.poste.pixelgarde/files"
 TMP="$(mktemp -d)"; trap 'rm -rf "${TMP:?}"' EXIT
 adb -s "$ADDR" shell uiautomator dump /sdcard/ui-lecture.xml >/dev/null 2>&1
@@ -33,5 +31,5 @@ N=$(wc -c < "$TMP/texte.txt")
 [ "$N" -gt 1 ] || printf 'Ecran : rien a lire.\n' > "$TMP/texte.txt"
 adb -s "$ADDR" push "$TMP/texte.txt" "$TEL/lecture.txt" >/dev/null 2>&1
 adb -s "$ADDR" shell am start-foreground-service -n com.poste.pixelgarde/.Lecteur \
-  -a com.poste.pixel.LIRE --es fichier lecture.txt --es titre Ecran --ef debit "$DEBIT" >/dev/null 2>&1
-echo "Ecran : $N octets envoyes au lecteur (debit $DEBIT)"
+  -a com.poste.pixel.LIRE --es fichier lecture.txt --es titre Ecran >/dev/null 2>&1
+echo "Ecran : $N octets envoyes au lecteur"

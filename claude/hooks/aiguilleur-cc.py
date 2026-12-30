@@ -32,7 +32,7 @@ SOURCES = [HOME / "Bureau/Projets/perso/agent/hermes-kit/install/hk-aiguilleur.p
            HOME / ".hermes/scripts/hk-aiguilleur.py"]
 JOURNAL = HOME / ".claude/logs/aiguilleur-cc.jsonl"
 CACHE = HOME / ".cache/hermes-kit/aiguilleur/cc-choix.json"
-REGLAGES = {"modele": "gpt-6-luna-notools", "url": "http://localhost:8010/anthropic/v1/messages", "timeout": 15, "min_mots": 3, "min_mots_contexte": 1,
+REGLAGES = {"modele": "quotidien", "url": "http://localhost:8010/anthropic/v1/messages", "timeout": 15, "min_mots": 3, "min_mots_contexte": 1,
             "max_chars": 8500, "cache_max": 500}
 
 

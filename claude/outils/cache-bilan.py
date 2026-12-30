@@ -5,11 +5,14 @@ Usage: cache-bilan.py [jours]   (defaut 7)
 
 cout ~= nb_appels x contexte_relu. Cet outil separe les deux facteurs,
 par projet, et detecte les caches qui expirent (cache_write repaye).
+  --fenetre : simule le cout selon le seuil de compactage et la taille de redemarrage.
 """
 import json, os, re, sys, glob, time, statistics
 from collections import defaultdict
 
-JOURS = int(sys.argv[1]) if len(sys.argv) > 1 else 7
+FENETRE = "--fenetre" in sys.argv   # simulation : quel seuil de compactage couterait le moins
+_nb = [a for a in sys.argv[1:] if a.isdigit()]
+JOURS = int(_nb[0]) if _nb else 7
 LIMITE = time.time() - JOURS * 86400
 
 proj = defaultdict(lambda: defaultdict(int))
@@ -43,6 +46,7 @@ deja_vus = set()
 SEUIL_CW = 100_000   # ecriture de cache assez grosse pour compter comme reprise lourde
 # Compactages (2026-11-14) : [ts, preTokens, contexte au 1er appel suivant, cw de cet appel, appels depuis le precedent, projet, session]
 compacts = []
+series = defaultdict(list)      # --fenetre : (contexte, sortie, ecart s, compactage juste avant) par session principale
 def ts_epoch(s):
     from datetime import datetime
     try:
@@ -146,6 +150,10 @@ for f in glob.glob(os.path.expanduser("~/.claude/projects/**/*.jsonl"), recursiv
                     cause = "gros ajout (sortie d'outil, fichier lu)"
                 gros[cause][0] += 1
                 gros[cause][1] += cw
+            neuf = depuis == 1 and bool(compacts) and compacts[-1][6] == sid
+            if "subagents" not in parts and m.get("model") != "<synthetic>":
+                series[f].append((cr + cw + u.get("input_tokens", 0), u.get("output_tokens", 0),
+                                  (t_ - dernier_ts) if t_ and dernier_ts else 0, neuf, m.get("id")))
             ctx_prec = cr + cw + u.get("input_tokens", 0)
             if t_ is not None:
                 if dernier_ts is not None and cw >= SEUIL_CW and t_ - dernier_ts > 300:
@@ -168,6 +176,96 @@ for f in glob.glob(os.path.expanduser("~/.claude/projects/**/*.jsonl"), recursiv
                 ctx.append(cr + cw)
     except Exception:
         continue
+
+def composer(fichiers):
+    """Caracteres ajoutes aux longues conversations, par origine. dep = rejoue juste apres un resume, cou = en cours de route."""
+    hors = {"prompt_snapshot", "deferred_tools_record", "thinking_drop"}   # journal local, jamais envoye au modele
+    dep, cou, vu, n = defaultdict(int), defaultdict(int), set(), 0
+    for f in fichiers:
+        noms, debut = {}, False
+        for ligne in open(f, errors="ignore"):
+            try:
+                o = json.loads(ligne)
+            except ValueError:
+                continue
+            if o.get("uuid") in vu:
+                continue
+            vu.add(o.get("uuid") or id(o))
+            t, m, a = o.get("type"), o.get("message") or {}, o.get("attachment") or {}
+            if o.get("subtype") == "compact_boundary":
+                debut = True
+                n += 1
+                continue
+            d = dep if debut else cou
+            if t == "attachment":
+                if a.get("type") not in hors:
+                    d["note " + str(a.get("type"))] += len(json.dumps(a.get("content") or "" if a.get("type") == "hook_success" else a, ensure_ascii=False))
+            elif t in ("user", "assistant"):
+                debut = debut and t == "user"
+                c = m.get("content")
+                for b in [{"type": "text", "text": c}] if isinstance(c, str) else c or []:
+                    k = b.get("type")
+                    if k == "tool_use":
+                        noms[b.get("id")] = b.get("name", "?")
+                        d["ecrit : appel " + b.get("name", "?")[:28]] += len(json.dumps(b.get("input"), ensure_ascii=False))
+                    elif k == "tool_result":
+                        r = b.get("content")
+                        for x in r if isinstance(r, list) else [{"type": "text", "text": str(r)}]:
+                            cle = "image " if x.get("type") == "image" else "sortie "
+                            d[cle + noms.get(b.get("tool_use_id"), "?")[:28]] += 4500 if cle == "image " else len(str(x.get("text", "")))
+                    else:
+                        d["resume" if o.get("isCompactSummary") else ("recu " if t == "user" else "ecrit : ") + str(k)] += len(str(b.get("text") or b.get("thinking") or ""))
+    for titre, d in ((f"redemarrage, par resume ({n})", dep), ("en cours de route, par resume", cou)):
+        tot = sum(d.values()) or 1
+        print(f"\n{titre} : {tot/max(n,1)/1000:.0f}k caracteres")
+        for k, v in sorted(d.items(), key=lambda x: -x[1])[:16]:
+            print(f"  {100*v/tot:5.1f} %  {v/max(n,1)/1000:6.1f}k  {k}")
+
+
+def simuler():
+    """Rejoue la croissance reelle du contexte avec d'autres seuils. Unite : 1 token d'entree."""
+    # Ecriture 1 h = 2, lecture = 0,1, sortie = 5. Resume : ~6k ecrits. Prefixe systeme garde en cache : ~25k.
+    ids, longues, fichiers = set(), [], []
+    for f_, s in series.items():
+        s = [x for x in s if x[4] not in ids]      # une session reprise recopie ses anciens appels
+        ids.update(x[4] for x in s)
+        if any(x[3] for x in s):
+            longues.append(s)
+            fichiers.append(f_)
+    apres = [x[0] for s in longues for x in s if x[3]]
+    if not apres:
+        print("aucun résumé automatique sur la période")
+        return []
+    base = statistics.median(apres)
+    crois = [b[0] - a[0] for s in longues for a, b in zip(s, s[1:]) if not b[3] and b[0] > a[0]]
+    print(f"{len(longues)} longues conversations, {sum(map(len, longues))} appels, redemarrage median {base/1000:.0f}k,"
+          f" croissance moyenne {statistics.mean(crois)/1000:.1f}k par appel (mediane {statistics.median(crois)/1000:.1f}k)")
+    print("seuil   redemarrage   resumes   cout (M)   lecture  ecriture  sortie  resumes  pauses")
+    for f in (base, base - 10_000, base - 20_000):
+        for seuil in (90, 120, 148, 180, 220, 270, 350, 500, 800):
+            lec = ecr = sor = res = pau = n = 0
+            for s in longues:
+                c = min(s[0][0], seuil * 1000)
+                for a, b in zip(s, s[1:]):
+                    g = 0 if b[3] else max(0, b[0] - a[0])
+                    if c + g > seuil * 1000:
+                        n += 1
+                        res += c * .1 + 6000 * 5 + (f - 25_000) * 2
+                        c = f
+                    if b[2] > 3600:
+                        pau += c * 2
+                    else:
+                        lec += c * .1
+                    ecr += g * 2
+                    c += g
+                    sor += b[1] * 5
+            print(f"{seuil:4d}k  {f/1000:9.0f}k {n:9d} {(lec+ecr+sor+res+pau)/1e6:10.0f}  " + " ".join(f"{x/1e6:8.0f}" for x in (lec, ecr, sor, res, pau)))
+    return fichiers
+
+
+if FENETRE:
+    composer(simuler())
+    sys.exit()
 
 print(f"=== Ou part le budget, {JOURS} jours ===\n")
 print(f"{'projet':42s} {'appels':>7s} {'ctx moy':>9s} {'cr (M)':>9s} {'% budget':>9s}")

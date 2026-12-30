@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# edge-tts, memes arguments, mais qui tient aussi les vitesses au-dela de 2x.
+#
+# Le service plafonne a +100 % sans le dire (mesure du 2026-12-29 : +125 % rend
+# exactement la duree de +100 %). Le reste est donc rattrape par ffmpeg. Sans
+# entete Xing ni ID3 : tts-rapide.sh met les mp3 bout a bout.
+set -uo pipefail
+ARGS=("$@"); SUR=""; SORTIE=""
+for i in "${!ARGS[@]}"; do
+  case "${ARGS[$i]}" in
+    --rate=+*%)
+      n="${ARGS[$i]#--rate=+}"; n="${n%\%}"
+      if [ "$n" -gt 100 ]; then SUR="$n"; ARGS[i]="--rate=+100%"; fi ;;
+    --write-media) SORTIE="${ARGS[$((i+1))]}" ;;
+  esac
+done
+edge-tts "${ARGS[@]}" || exit
+[ -n "$SUR" ] && [ -n "$SORTIE" ] || exit 0
+FACTEUR="$(LC_NUMERIC=C awk -v n="$SUR" 'BEGIN{printf "%.4f", (100 + n) / 200}')"
+# Echec de ffmpeg : la voix a 2x reste, mieux qu'un silence.
+if ffmpeg -v error -y -i "$SORTIE" -af "atempo=$FACTEUR" -ar 24000 -b:a 48k \
+     -write_xing 0 -id3v2_version 0 -f mp3 "$SORTIE.vite" </dev/null; then
+  mv "$SORTIE.vite" "$SORTIE"
+else
+  rm -f "${SORTIE:?}.vite"
+fi

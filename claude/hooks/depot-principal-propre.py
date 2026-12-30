@@ -223,7 +223,10 @@ def verifier(chemin, e):
     d = os.path.dirname(chemin)
     while d != "/" and not os.path.isdir(d):
         d = os.path.dirname(d)
-    gd, cd = git(d, "rev-parse", "--absolute-git-dir", "--git-common-dir").split("\n")[:2]
+    rep = git(d, "rev-parse", "--absolute-git-dir", "--git-common-dir").split("\n")
+    if len(rep) < 2:  # dossier sans git : rien à protéger
+        return None
+    gd, cd = rep[:2]
     cd = os.path.realpath(os.path.join(d, cd))
     if os.path.realpath(gd) != cd:  # worktree secondaire
         return None
@@ -261,7 +264,7 @@ def chemins_bash(commande, cwd):
     # shortcut: parse précis des cas simples ; le reste passe par ECRITURE + depots_cibles.
     commande = re.sub(r"(?<![\s\d&>])(&?>>?)", r" \1", commande)  # redirection collée : x>f, x&>f
     commande = re.sub(r"(>>?)(?=[^\s>&])", r"\1 ", commande)
-    segments = []
+    segments, vars_ = [], {}
     for brut in decouper(commande):  # retour ligne compris (03/12 : `cd /tmp\\n...`)
         try:
             segments.append(shlex.split(brut))
@@ -285,7 +288,9 @@ def chemins_bash(commande, cwd):
                 args.append(seg[i])
             i += 1
         while args and re.match(r"^\w+=", args[0]):  # VAR=x commande
-            args.pop(0)
+            nom, val = args.pop(0).split("=", 1)
+            if not args:
+                vars_[nom] = _dev(val)
         if not args:
             continue
         cmd, reste = os.path.basename(args[0]), args[1:]
@@ -309,7 +314,16 @@ def chemins_bash(commande, cwd):
                     positionnels.append(a)
                 k += 1
             chemins += [os.path.join(cwd, _dev(a)) for a in (positionnels if script_donne else positionnels[1:])]
-    return chemins
+    # 28/12 : `S=/tmp/x; … > $S/f` réservait le dépôt courant et refusait les autres sessions.
+    # Variable posée dans la commande : résolue ; inconnue : on ne sait pas où, on ne réserve rien.
+    nets = []
+    for c in chemins:
+        while (m := re.search(r"\$(?:\{(\w+)\}|(\w+))", c)) and (m[1] or m[2]) in vars_ and "$" not in vars_[m[1] or m[2]]:
+            c = c[:m.start()] + vars_[m[1] or m[2]] + c[m.end():]
+            c = re.sub(r"^.*?/(?=/)", "", c)  # cwd + chemin absolu : le chemin absolu gagne
+        if not re.search(r"[$`]", c):
+            nets.append(c)
+    return nets
 
 
 ECRITURE = re.compile(r"""
@@ -323,9 +337,6 @@ ECRITURE = re.compile(r"""
   | \bpython\S*\s+-c\s*(?:"[^"]*|'[^']*)(?:open\([^)]*['"][wax+]|write_text|write_bytes|\.write\(|os\.(?:remove|unlink|rename)|shutil\.)
   # 03/12 : changer de branche (checkout -b, switch) déplace aussi la session voisine
   | \bgit\s+(?:-[Cc]\s+\S+\s+)*(?:checkout|switch|restore|reset\s+--hard|clean|merge|pull|rebase|cherry-pick|revert|am|apply|rm|mv|stash(?!\s+(?:list|show)))(?![\w-])
-  # texte envoyé à un shell ou un interpréteur (curl | bash, | env python3) : contenu inconnu, compté comme écriture
-  | (?:^|[|;&\n(])\s*\(?\s*(?:(?:sudo|env|nice|xargs|ssh\s+\S+)\s+(?:-\S+\s+)*)*(?:\S*/)?
-    (?:(?:ba|z|da|k)?sh|python[\d.]*|perl|ruby|node)(?:\s+-\w+)*\s*(?:-\s*)?\)?\s*(?=$|[;&|\n)]|<<<)
   | \beval\s+["']?[^"';&|]*(?:\$\(|`)
 """, re.X | re.S)
 
@@ -335,8 +346,26 @@ GIT_LARGE = re.compile(r"\bgit\s+(?:-[Cc]\s+\S+\s+)*(?:add\b[^;&|\n]*?\s(?:-\w*[
                        r"|commit\b[^;&|\n]*?\s(?:-\w*a\w*|--all)(?=\s|$))")
 
 
+# texte envoyé à un shell ou un interpréteur (curl | bash, | env python3) : contenu inconnu, compté comme écriture
+# 29/12 : un tiers des refus étaient faux : `PY=…/bin/python`, `grep -E 'js|sh|css'`, `python3 -V` n'écrivent rien.
+INTERPRETE = re.compile(r"""
+    (?:^|[|;&\n(])\s*\(?\s*(?:(?:sudo|env|nice|xargs|ssh\s+\S+)\s+(?:-\S+\s+)*)*(?:[^\s=]*/)?
+    (?:(?:ba|z|da|k)?sh|python[\d.]*|perl|ruby|node)(?:\s+-(?!V\b)\w+)*\s*(?:-\s*)?\)?\s*(?=$|[;&|\n)]|<<<)
+""", re.X)
+
+
+def interprete(texte):
+    """Envoi à un interpréteur, hors texte cité. Au moindre doute sur les guillemets, on regarde tout."""
+    if re.search(r"\$\(|`|<<", texte):  # du code peut vivre entre guillemets, ou une apostrophe dans un heredoc
+        return INTERPRETE.search(texte)
+    # lu ligne par ligne ET d'un bloc : une apostrophe de commentaire ne doit pas cacher la ligne suivante
+    return any(INTERPRETE.search(re.sub(m, "''", texte, flags=re.S)) for m in (
+        r"""\\.|'[^'\n]*'|"(?:[^"\\\n]|\\.)*\"""", r"""\\.|'[^']*'|"(?:[^"\\]|\\.)*\""""))
+
+
 def ecrit(texte):
-    return ECRITURE.search(texte) or GIT_LARGE.search(re.sub(r"'[^']*'|\"[^\"]*\"", "''", texte))
+    return (ECRITURE.search(texte) or interprete(texte)
+            or GIT_LARGE.search(re.sub(r"'[^']*'|\"[^\"]*\"", "''", texte)))
 
 
 def scripts_lances(commande, cwd):

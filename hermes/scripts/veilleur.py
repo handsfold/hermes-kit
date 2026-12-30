@@ -22,6 +22,8 @@ import time
 import urllib.parse
 import urllib.request
 
+from qg_coupures import lien_telegram
+
 DB = os.path.expanduser("~/.hermes/qg.db")
 STATE_DB = os.path.expanduser("~/.hermes/state.db")
 ERRLOG = os.path.expanduser("~/.hermes/logs/errors.log")
@@ -646,10 +648,13 @@ def points_d_etape(now, vivants, points, defaut):
         avant = points.get(cle)
         if avant and avant[1] == etat and now - avant[0] < POINT_ENSUITE:
             continue
-        _, nom = cible_de(sid, defaut)
+        conversation, nom = cible_de(sid, defaut)
         titre = f"*{_propre(nom, 40)}*" if nom else "*Un agent*"
         texte = (f"{titre} tourne depuis {duree(age)}, {g['outils']} outils lancés.\n\n"
                  f"{verdict}")
+        lien = lien_telegram(*conversation)
+        if lien:
+            texte += f"\n\nOuvrir : {lien}"
         if poster(qg, texte):
             points[cle] = [now, etat]
 

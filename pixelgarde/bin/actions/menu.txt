@@ -34,13 +34,13 @@
 # en tuiles en tete de carte par l'appli, ou qu'ils soient dans ce fichier.
 # Une ligne "-:-" coupe un groupe : l'appli y trace un trait fin. Les
 # accents sont permis : le garde les encode pour adb (pour_adb).
-# « missions » (2026-10-03) ouvre l'ecran Missions de l'appli, sans script :
-# le garde n'y met que le libelle vivant (« Missions · ProjetA tourne »).
+# « missions » ouvre le QG (depuis le 2026-12-28, avant : l'ecran Activite), sans script :
+# le garde n'y met que le libelle vivant (« QG · ProjetA tourne »).
 # retire le 2026-11-03 (la conversation directe remplace) - voix:Parler au QG
 ecrire:Conversation
 # retire le 2026-11-03 (la conversation directe remplace) - bilan:Où j'en suis
 # retire le 2026-11-03 (la conversation directe remplace) - conseil:Conseil
-missions:Activité
+missions:QG
 lirepresse:Lire le presse-papier
 voixmode:Rapports
 -:-

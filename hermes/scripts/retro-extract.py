@@ -7,6 +7,8 @@ Aucun LLM ici : uniquement du comptage deterministe et bon marche.
 import json, os, re, sys, argparse
 from datetime import datetime, timedelta, timezone
 from collections import Counter, defaultdict
+sys.path.insert(0, os.path.expanduser("~/.hermes/agent-hooks"))
+from sinfano import sessions_json  # noqa: E402  conversations Sinfano : jamais relues par un autre modele
 
 SESS = os.path.expanduser("~/.hermes/sessions")
 # Retro du 2026-09-28 : depuis le 14/09, Hermes n'ecrit plus de .jsonl, tout
@@ -71,7 +73,9 @@ def sessions_db(days):
         "SELECT m.session_id, m.role, m.content, m.tool_calls, m.tool_name, m.timestamp,"
         " COALESCE(s.source,''), COALESCE(s.title,''), COALESCE(s.thread_id,'')"
         " FROM messages m JOIN sessions s ON s.id = m.session_id"
-        " WHERE m.timestamp >= ? ORDER BY m.session_id, m.timestamp, m.id", (since,))
+        " WHERE m.timestamp >= ?"
+        " AND s.id NOT IN (SELECT value FROM json_each(?))"
+        " ORDER BY m.session_id, m.timestamp, m.id", (since, sessions_json()))
     par, meta = defaultdict(list), {}
     for sid, role, content, tcs, tname, ts, src, title, thread in rows:
         try:

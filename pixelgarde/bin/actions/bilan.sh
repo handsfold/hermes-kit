@@ -22,7 +22,7 @@ ENV="$HOME/.hermes/.env"
 CHAT="__QG_CHAT__"
 THREAD="2923"
 VOIX_TTS="$("$HOME/.hermes/scripts/qg-config.py" get voix)"
-DEBIT="+8%"
+DEBIT="$("$HOME/.hermes/scripts/qg-config.py" get debit)"   # le meme partout : QG > Configuration > Reglages
 LIMITE_TTS=1400
 
 export PATH="$HOME/.local/bin:/usr/local/bin:$PATH"

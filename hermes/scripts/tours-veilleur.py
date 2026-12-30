@@ -48,7 +48,7 @@ def poster(texte):
         print(f"pas de TELEGRAM_BOT_TOKEN, message non envoye :\n{texte}", file=sys.stderr)
         return
     data = urllib.parse.urlencode({"chat_id": CHAT, "message_thread_id": THREAD,
-                                   "text": texte}).encode()
+                                   "text": texte, "disable_web_page_preview": "true"}).encode()
     urllib.request.urlopen(f"https://api.telegram.org/bot{tok}/sendMessage",
                            data, timeout=20).read()
 
@@ -153,7 +153,8 @@ def main():
             etat[cle] = maintenant
             messages.append(f"Agent figé : {silence // 60} min sans un octet, "
                             f"lancé il y a {age // 60} min.\n"
-                            f"Demande : {qg_coupures.demande(t)}.")
+                            f"Demande : {qg_coupures.demande(t)}."
+                            + qg_coupures.ouvrir([t]))
 
     for m in messages:
         poster(m)

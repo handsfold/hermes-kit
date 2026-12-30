@@ -28,7 +28,7 @@ ADDR="${1:-$("$ADB" devices | awk '/device$/{print $1; exit}')}"
 ADDR="${ADDR:-${PIXEL_ADDR:-__PIXEL_IP__:5555}}"   # sans ADB : l'adresse fixe
 VOIX_TEL="/sdcard/Android/data/com.poste.pixelgarde/files/voix"
 PIXEL_TMP="${PIXEL_TMP:-/tmp}"
-MARQUEUR="$PIXEL_TMP/pixel-voix"
+MARQUEUR="${VOIX_MARQUEUR:-$PIXEL_TMP/pixel-voix}"   # prive pour une demande ecrite (ecrire.sh)
 QG_BIN="${QG_BIN:-$HOME/Bureau/Projets/contexte/bin/qg}"
 LECTURE="$(dirname "$0")/../qg-lecture"
 # L'id de la bulle de ce tour : le telephone le renvoie avec chaque bouton
@@ -45,7 +45,7 @@ ENV="$HOME/.hermes/.env"
 CHAT="__QG_CHAT__"
 THREAD="2923"
 VOIX_TTS="$("$HOME/.hermes/scripts/qg-config.py" get voix)"
-DEBIT="+8%"
+DEBIT="$("$HOME/.hermes/scripts/qg-config.py" get debit)"   # le meme partout : QG > Configuration > Reglages
 # Au-dela, la synthese dure plus longtemps que l'attention de qui ecoute. Le
 # texte complet part sur Telegram : la voix n'est pas la seule copie.
 LIMITE_TTS=1400
@@ -78,15 +78,16 @@ arrete && { journal "arret d'urgence, tour abandonne"; exit 0; }
 
 # Traitement en cours : la pastille passe sur ce sous-etat des ici, avant
 # meme le pull du WAV, pour que USER voie tout de suite que son tour est parti.
-echo "travaille" > "$PIXEL_TMP/pixel-voix-etat"
+echo "travaille" > "$MARQUEUR-etat"
 
 # Rend la parole a USER sans rien dire : le service reprend l'ecoute. Le
 # sous-etat repasse a "ecoute" ici, sur CHAQUE chemin d'echec : sans quoi la
 # pastille resterait bloquee sur "travaille" alors que le micro est deja
 # rouvert.
 rendre_micro() {
-  echo "ecoute" > "$PIXEL_TMP/pixel-voix-etat"
+  echo "ecoute" > "$MARQUEUR-etat"
   arrete && return 0
+  [ -n "${VOIX_MARQUEUR:-}" ] && return 0   # demande ecrite : aucun micro a rouvrir
   "$ADB" -s "$ADDR" shell am start-foreground-service \
     -n com.poste.pixelgarde/.Voix -a com.poste.pixel.VOIXREP >/dev/null 2>&1
 }
@@ -211,13 +212,13 @@ if [ -n "$P_AUTO" ] || [ -s "$TMP/auto.json" ]; then
   LIB_ML=""
   ID_ML="$(cut -f1 "$HOME/.hermes/qg-dernier-ecoute" 2>/dev/null || true)"
   [ -n "$ID_ML" ] && [ -s "$HOME/.hermes/qg-voix/$ID_ML.libelles" ] && LIB_ML="$HOME/.hermes/qg-voix/$ID_ML.libelles"
-  VERDICT="$(python3 "$(dirname "$0")/../voix-langue.py" "$DIT" "$TMP/auto.json" $LIB_ML 2>/dev/null || echo ok)"
+  VERDICT="$(python3 "$(dirname "$0")/../voix-langue.py" "$DIT" "$TMP/auto.json" ${LIB_ML:+"$LIB_ML"} 2>/dev/null || echo ok)"
   if [ "$VERDICT" != ok ]; then
     journal "ignore ($VERDICT) : $DIT"
     # Micro EN ATTENTE, pas rouvert : sous une radio qui ne s'arrete pas, le
     # rouvrir referait un tour rejete toutes les 10 s, sans fin. USER le rouvre
     # d'un appui (bulle, volant), comme apres « pause ».
-    echo "ecoute" > "$PIXEL_TMP/pixel-voix-etat"
+    echo "ecoute" > "$MARQUEUR-etat"
     arrete || "$ADB" -s "$ADDR" shell am start-foreground-service -n com.poste.pixelgarde/.Voix \
       -a com.poste.pixel.VOIXREP --ez attendre true >/dev/null 2>&1
     exit 0
@@ -237,7 +238,7 @@ if [ "$(jq -r '.mains_libres // false' "$HOME/.hermes/qg-config.json" 2>/dev/nul
         exit 0 ;;
       pause|attends|"attends un peu"|"mets en pause"|silence)
         journal "ordre vocal : pause, micro en attente"
-        echo "ecoute" > "$PIXEL_TMP/pixel-voix-etat"
+        echo "ecoute" > "$MARQUEUR-etat"
         "$ADB" -s "$ADDR" shell am start-foreground-service -n com.poste.pixelgarde/.Voix \
           -a com.poste.pixel.VOIXREP --ez attendre true >/dev/null 2>&1
         exit 0 ;;
@@ -273,14 +274,15 @@ fi
 accuser() {
   local phrase="Compris, je regarde."
   [ -e "$TMP/fini" ] && return 0
-  edge-tts --voice "$VOIX_TTS" --rate="$DEBIT" --text "$phrase" \
+  "$(dirname "$(readlink -f "$0")")/../edge-voix" --voice "$VOIX_TTS" --rate="$DEBIT" --text "$phrase" \
       --write-media "$TMP/acc.mp3" >/dev/null 2>&1 && [ -s "$TMP/acc.mp3" ] || return 0
   # Le standard repond en 4 s environ, et VOIXREP coupe net un accuse en cours
   # de lecture. L'accuse attend donc 4,5 s apres le debut du tour : il ne parle
   # que si la vraie reponse traine. Sinon il se tait, et USER n'entend qu'une voix.
   while [ $(( $(date +%s%3N) - T0 )) -lt 4500 ] && [ ! -e "$TMP/fini" ]; do sleep 0.1; done
   if [ -e "$TMP/fini" ] || [ ! -e "$MARQUEUR" ] || arrete; then return 0; fi
-  local nom="acc-$(date +%s%3N).mp3"
+  local nom
+  nom="acc-$(date +%s%3N).mp3"
   "$ADB" -s "$ADDR" push "$TMP/acc.mp3" "$VOIX_TEL/$nom" >/dev/null 2>&1 || return 0
   "$ADB" -s "$ADDR" shell am start-foreground-service \
     -n com.poste.pixelgarde/.Voix -a com.poste.pixel.VOIXATTENTE \
@@ -296,7 +298,7 @@ accuser() {
 # une seance ouverte sur hote-1 ne doit pas aspirer un tour de test.
 CONSEIL_MARQUE="${QG_CONSEIL_MARQUE:-/tmp/pixel-conseil}"
 CONSEIL=""
-if [ -e "$CONSEIL_MARQUE" ]; then
+if [ -z "${VOIX_MODE:-}" ] && [ -e "$CONSEIL_MARQUE" ]; then
   if [ $(( $(date +%s) - $(stat -c %Y "$CONSEIL_MARQUE") )) -lt 1800 ]; then
     CONSEIL=1
   else
@@ -353,7 +355,10 @@ if [ -n "${VOIX_ECRAN:-}" ]; then
   # recoit le texte.
   rm -f "${TMP:?}/personne-carte.json"
   if [ "${VOIX_MODE:-}" = repondre ]; then
-    printf '%s\n' "$REP" > "$TMP/brouillon.txt"
+    # Un échec ne doit pas devenir un brouillon.
+    if [ -s "${VOIX_PERSONNE_OUT:-}" ]; then
+      printf '%s\n' "$REP" > "$TMP/brouillon.txt"
+    fi
     PERSONNE_CARTE="$TMP/personne-carte.json" \
       python3 "$(dirname "$0")/../personnes.py" maj "$VOIX_ECRAN" "$TMP/brouillon.txt" \
       "${VOIX_PERSONNE_OUT:-/nonexistent}" "${VOIX_QUESTION:-}" >&2 2>>"$HOME/.hermes/logs/voixtour.log" || true
@@ -367,11 +372,12 @@ if [ -n "${VOIX_ECRAN:-}" ]; then
     "/sdcard/Android/data/com.poste.pixelgarde/files/ecrire-rep.txt" >/dev/null 2>&1
   # Memoire de CETTE conversation (2.48) : les tours precedents reviennent
   # dans la consigne du tour suivant.
-  if [ -n "${VOIX_CONV:-}" ]; then
+  if [ -n "${VOIX_CONV:-}" ] && { [ "${VOIX_MODE:-}" != repondre ] || [ -s "$TMP/brouillon.txt" ]; }; then
     mkdir -p "$HOME/.hermes/pixel-ecrire"
     Q_="${VOIX_QUESTION:-$DIT}" R_="$REP" python3 -c '
 import json, os
-print(json.dumps({"q": os.environ["Q_"], "r": os.environ["R_"], "m": os.environ.get("VOIX_MODE", "")}, ensure_ascii=False))
+print(json.dumps({"q": os.environ["Q_"], "r": os.environ["R_"], "m": os.environ.get("VOIX_MODE", ""),
+                  "contact": os.environ.get("VOIX_CONTACT", "")}, ensure_ascii=False))
 ' >> "$HOME/.hermes/pixel-ecrire/$VOIX_CONV.jsonl"
   fi
 fi
@@ -445,7 +451,7 @@ if { if [ -n "$SILENCE" ]; then
          journal "1re phrase poussee ($DEB)"
        fi
        wait "$PTTS" \
-         || edge-tts --voice "$VOIX_TTS" --rate="$DEBIT" \
+         || "$(dirname "$(readlink -f "$0")")/../edge-voix" --voice "$VOIX_TTS" --rate="$DEBIT" \
               --text "$A_DIRE" --write-media "$TMP/$NOM" >/dev/null 2>&1
      fi; } \
    && [ -s "$TMP/$NOM" ] && ! arrete \

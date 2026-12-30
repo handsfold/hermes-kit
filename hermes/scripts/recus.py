@@ -27,6 +27,7 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from veilleur import poster, _demarrage_gateway, a_repondu, session_activity  # noqa: E402
 from qg_adresse import adresse
+from qg_coupures import topic_de_session
 
 DB = os.path.expanduser("~/.hermes/qg.db")
 EXE = os.path.expanduser("~/.hermes/cron/executions.db")
@@ -125,6 +126,9 @@ def alerter(c):
             c.execute("UPDATE recus SET alerte = ? WHERE id = ?", (-time.time(), rid)); continue
         texte = ("*Action sans fin* · {}\nDebut {} · {}\nRecu {}".format(
             nom_topic(c, sid), hm(debut), detail or "cause inconnue", rid))
+        lien = topic_de_session(sid)[1]
+        if lien:
+            texte += "\nOuvrir : " + lien
         if poster(QG, texte):
             c.execute("UPDATE recus SET alerte = ? WHERE id = ?", (time.time(), rid))
 

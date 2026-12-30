@@ -545,6 +545,10 @@
   },
   "outputStyle": "default",
   "language": "French",
+  "skillListingBudgetFraction": 0.0001,
+  "skillListingMaxDescChars": 220,
+  "bashOutputMaxChars": 16000,
+  "enableArtifact": false,
   "effortLevel": "medium",
   "modelSettings": {
     "claude-opus-4-8": {

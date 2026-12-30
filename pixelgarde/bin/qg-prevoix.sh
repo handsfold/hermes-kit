@@ -65,7 +65,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 # 2 syntheses en parallele : le mp3 au debit du telephone, la bulle Telegram
 # par le script commun, au debit naturel.
-edge-tts --voice "$VOIX" --rate="$DEBIT" --text "$DIT" \
+"$(dirname "$(readlink -f "$0")")/edge-voix" --voice "$VOIX" --rate="$DEBIT" --text "$DIT" \
   --write-media "$TMP/r.mp3" >/dev/null 2>&1 &
 P1=$!
 printf '%s' "$DIT" | "$VOIX_TG" "$TMP/r.ogg" 2>/dev/null &

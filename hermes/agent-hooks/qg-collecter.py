@@ -11,6 +11,8 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+from sinfano import charge_sinfano
+
 def cible_du_cron(cible, origine, jobs=None):
     """La cible d'un rapport de tache planifiee, lue dans son job.
 
@@ -377,6 +379,9 @@ def evenement(p):
     # répétitions bit pour bit. Le gateway de production fournit turn_id.
     identite = [sid, turn_id] if turn_id else [sid, plat, dem, rep_full]
     eid = hashlib.sha256(json.dumps(identite).encode()).hexdigest()
+    # Sinfano : cette file est relue par des modeles ChatGPT ; on ferme le tour, sans garder un mot.
+    if charge_sinfano(p):
+        return dict(id=eid, sid=sid, plat=plat, dem="", rep="", muet=True, titre="", now=time.time(), sinfano=True)
     muet = est_muet(rep_full)
     return dict(id=eid, sid=sid, plat=plat, dem=dem, rep=rep_full[:RESUME],
                 muet=muet, titre=titre_de(rep_full) if not muet else "", now=time.time())
@@ -442,6 +447,11 @@ def appliquer(c, e, route):
     plat, chat, thread, key, _ = route
     with c:
         c.execute("BEGIN IMMEDIATE")
+        if e.get("sinfano"):
+            c.execute("UPDATE recus SET fin=?, statut='fin' WHERE session_id=? AND statut='debut' "
+                      "AND (debut IS NULL OR debut<=?)", (now, sid, now))
+            c.execute("DELETE FROM tours_actifs WHERE session_id=? AND debut<=?", (sid, now))
+            return None
         deja = c.execute("SELECT rapport FROM qg_collecte_evenements WHERE id=?", (e["id"],)).fetchone()
         if deja:
             return deja[0]

@@ -19,6 +19,8 @@ import re
 import sys
 import unicodedata
 from datetime import datetime, timedelta
+sys.path.insert(0, os.path.expanduser("~/.hermes/agent-hooks"))
+from sinfano import sessions_json  # noqa: E402  conversations Sinfano : jamais relues par un autre modele
 
 BASE = os.path.expanduser("~/.hermes/apprentissage")
 SESS = os.path.expanduser("~/.hermes/sessions")
@@ -139,8 +141,8 @@ def sessions_db(jours):
     con = sqlite3.connect("file:{}?mode=ro".format(DB), uri=True, timeout=5)
     rows = con.execute(
         "SELECT session_id, role, content, timestamp FROM messages"
-        " WHERE timestamp >= ? AND role IN ('user','assistant')"
-        " ORDER BY session_id, timestamp, id", (since,))
+        " WHERE timestamp >= ? AND role IN ('user','assistant') AND session_id NOT IN (SELECT value FROM json_each(?))"
+        " ORDER BY session_id, timestamp, id", (since, sessions_json()))
     par = {}
     for sid, role, content, ts in rows:
         par.setdefault(sid, []).append({

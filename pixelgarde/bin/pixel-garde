@@ -34,6 +34,9 @@ import sys
 import threading
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+import modeles_vj
+
 # Les fichiers d'etat vivent dans /tmp. PIXEL_TMP les deplace, pour les essais :
 # un banc de test ne doit jamais ecrire dans l'etat du garde en service.
 PIXEL_TMP = os.environ.get("PIXEL_TMP", "/tmp")
@@ -344,9 +347,10 @@ def rapports_en_attente():
 # presse-papier, tous sur la meme cle `debit`. Du plus lent au plus vif.
 # Chaque palier porte un nom, parce qu'un menu qui n'affiche que « +50 % » ne
 # dit rien tant qu'on ne l'a pas essaye. Les valeurs sont celles que edge-tts
-# attend derriere --rate. On reste entre -25 % et +100 % : en dessous la voix
-# traine, au dessus elle devient un grelot et on relit le rapport au lieu de
-# l'ecouter.
+# attend derriere --rate. En dessous de -25 % la voix traine ; au-dessus de
+# +300 % (4x) les navigateurs coupent le son. Les paliers au-dela de +125 % sont
+# une demande de USER (2026-12-29 : « pouvoir accelerer davantage »). edge-tts
+# plafonne a +100 %, edge-voix rattrape le reste.
 DEBITS = (
     ("-25%", "Lente"),
     ("+0%", "Posée"),
@@ -355,6 +359,11 @@ DEBITS = (
     ("+50%", "Rapide"),
     ("+75%", "Pressée"),
     ("+100%", "Maximale"),
+    ("+125%", "Éclair"),
+    ("+150%", "Fusée"),
+    ("+200%", "Triple"),
+    ("+250%", "Comète"),
+    ("+300%", "Quadruple"),
 )
 
 # La vue ouverte dans la pastille. Vide = le menu ordinaire. Dans /tmp et non
@@ -498,20 +507,23 @@ def basculer_bleu_auto(addr, on):
 # sur une proposition simple : tous entre 3,2 et 4 s, l'effort pese peu sur un
 # tour court. Il pese sur la finesse de la reformulation, d'ou le choix laisse
 # a USER. Le premier est le defaut.
-STANDARDS = (
-    ("claude-opus-5-6-low", "Opus 5.6 bas"),
-    ("claude-opus-5-6-medium", "Opus 5.6 moyen"),
-    ("claude-opus-5-6-high", "Opus 5.6 haut"),
-    ("claude-sonnet-5-6-low", "Sonnet 5.6 bas"),
-    ("claude-sonnet-5-6-medium", "Sonnet 5.6 moyen"),
-    ("claude-fable-5-2-medium", "Fable 5.2"),
-    ("claude-haiku-5-5-low", "Haiku 5.5"),
-)
+def standards():
+    niveaux = {"low": "bas", "medium": "moyen", "high": "haut"}
+    choix = []
+    for famille, efforts in (("opus", tuple(niveaux)), ("sonnet", ("low", "medium")),
+                             ("fable", ("medium",)), ("haiku", ("low",))):
+        m = modeles_vj.modele("dictee_" + famille)
+        nom = famille.capitalize() + " " + ".".join(m.split("-")[2:])
+        for effort in efforts:
+            choix.append((m + "-" + effort, nom + (" " + niveaux[effort] if len(efforts) > 1 else "")))
+    return choix
 
 
 def standard_courant():
-    m = str(_qg_reglage("standard", STANDARDS[0][0])).strip()
-    return m if m in [v for v, _ in STANDARDS] else STANDARDS[0][0]
+    choix = dict(standards())
+    premier = next(iter(choix))
+    m = modeles_vj.dictee(str(_qg_reglage("standard", premier)).strip())
+    return m if m in choix else premier
 
 
 def puce_standard_qg():
@@ -523,11 +535,11 @@ def menu_cerveau():
     """Les deux cerveaux cote a cote (USER, 2026-12-27 : une seule entree).
 
     En direct = la conversation en temps reel (relais 8726). Dictee = les
-    phrases dictees au QG et le panneau Ecrire (qg-standard.py).
+    phrases dictees au QG. Conversation suit toujours le profil SF.
     """
     # Direct en mode Sinfano : la dictee suit (bin/qg/sinfano.py).
     nom = ("Sinfano" if creeper_courant()[0] == "tiers"
-           else dict(STANDARDS).get(standard_courant(), "?"))
+           else dict(standards()).get(standard_courant(), "?"))
     # Sans l'effort : la ligne entiere ne tient pas dans la carte.
     return ["voixcreeper:En direct~" + nom_creeper(),
             "voixdictee:Dict\u00e9e~" + " ".join(nom.split()[:2]),
@@ -539,7 +551,7 @@ def menu_standard():
         return menu_creeper(sinfano_seul=True)   # un Claude choisi ici serait sans effet
     courant = standard_courant()
     puces = []
-    for i, (valeur, nom) in enumerate(STANDARDS):
+    for i, (valeur, nom) in enumerate(standards()):
         puces.append("std{}:{}".format(i, nom) + ("~en cours" if valeur == courant else ""))
     puces.append("stdfermer:Retour")
     return puces
@@ -574,7 +586,7 @@ def puce_debit_qg():
 
 
 def menu_vitesse():
-    """Les sept paliers a plat, celui qui tourne marque a droite.
+    """Les paliers a plat, celui qui tourne marque a droite.
 
     Marque en toutes lettres et non par un signe : le panneau tranche a 22
     caracteres, et une puce isolee en tete de ligne se confond avec l'icone.
@@ -588,6 +600,27 @@ def menu_vitesse():
     return puces
 
 
+def ecrire_debit(valeur):
+    """Ecrit le palier seul. Un vrai si c'est fait."""
+    chemin = os.path.expanduser("~/.hermes/qg-config.json")
+    try:
+        with open(chemin) as f:
+            conf = json.load(f)
+    except Exception:
+        conf = {}
+    conf["debit"] = valeur
+    # D'un bloc : le QG et le chat T3 relisent ce fichier a chaque lecture.
+    neuf = "{}.{}.neuf".format(chemin, os.getpid())
+    try:
+        with open(neuf, "w") as f:
+            json.dump(conf, f, ensure_ascii=False, indent=2, sort_keys=True)
+            f.write("\n")
+        os.replace(neuf, chemin)
+    except OSError:
+        return False
+    return True
+
+
 def choisir_debit(valeur):
     """Pose le palier et rend la voix a cette vitesse.
 
@@ -596,18 +629,7 @@ def choisir_debit(valeur):
     continuerait d'entendre l'ancien sur tous les rapports en file, ce qui
     ressemble a une panne.
     """
-    chemin = os.path.expanduser("~/.hermes/qg-config.json")
-    try:
-        with open(chemin) as f:
-            conf = json.load(f)
-    except Exception:
-        conf = {}
-    conf["debit"] = valeur
-    try:
-        with open(chemin, "w") as f:
-            json.dump(conf, f, ensure_ascii=False, indent=2, sort_keys=True)
-            f.write("\n")
-    except OSError:
+    if not ecrire_debit(valeur):
         return debit_courant()
     purger_voix()
     return valeur
@@ -963,9 +985,9 @@ def libelle_missions():
     try:
         r = subprocess.run([sys.executable, os.path.expanduser("~/.hermes/scripts/missions.py"),
                             "libelle"], capture_output=True, text=True, timeout=3)
-        return r.stdout.strip().replace("|", " ") or "Activité"
+        return r.stdout.strip().replace("|", " ").replace("Activité", "QG", 1) or "QG"
     except Exception:
-        return "Activité"
+        return "QG"
 
 
 def menu_bulle():
@@ -1009,7 +1031,7 @@ def menu_bulle():
                 if ligne.split(":", 1)[0] == "voixmode":
                     lignes.append(puce_mode_qg())
                     continue
-                # L'ecran Missions : le libelle dit d'un coup d'oeil qui
+                # Le bouton QG : le libelle dit d'un coup d'oeil qui
                 # travaille, ou le quota du jour (missions.py libelle).
                 if ligne.split(":", 1)[0] == "missions":
                     lignes.append("missions:" + libelle_missions())
@@ -1071,11 +1093,14 @@ def menu_bulle():
 
 # Seulement ce que USER peut utiliser : ni abonnement Gemini ni Grok (2026-12-27).
 # Sinfano revend l'API Tiers : meme modele, joint ici en direct.
-CREEPER_CHOIX = (
-    ("openai", "", "GPT Live"),
-    ("tiers", "deepseek-v4.1-flash-abliterated-fast", "Sinfano DeepSeek 4.1"),
-    ("tiers", "glm-5.3-flash-abliterated", "Sinfano GLM 5.3"),
-)
+def choix_creeper():
+    def choix_sf(role):
+        m = modeles_vj.modele(role)
+        nom = m.split("-abliterated")[0].split("-flash")[0].replace("deepseek-v", "DeepSeek ").replace("glm-", "GLM ")
+        return ("tiers", m, "Sinfano " + nom)
+    return (("openai", "", "GPT Live"), choix_sf("sf"), choix_sf("sf_alternatif"))
+
+
 CREEPER_REGLAGES = os.path.expanduser(
     "~/Bureau/Projets/business/sites/pixelgarde-bilingue/relais/reglages.json")
 
@@ -1088,31 +1113,34 @@ def creeper_courant():
     except (OSError, ValueError):
         return "", ""
     f = r.get("fournisseur", "")
-    return f, (r.get("modele") or CREEPER_CHOIX[1][1]) if f == "tiers" else ""
+    return f, modeles_vj.sf(r) if f == "tiers" else ""
 
 
 def nom_creeper():
     f, modele = creeper_courant()
-    return {(a, b): nom for a, b, nom in CREEPER_CHOIX}.get((f, modele), modele or f or "?")
+    return {(a, b): nom for a, b, nom in choix_creeper()}.get((f, modele), modele or f or "?")
 
 
 def menu_creeper(sinfano_seul=False):
     # Ids en « std » : l'appli leur donne la coche et le titre « Cerveau ».
     courant = creeper_courant()
     return ["stdlive{}:{}".format(i, nom) + ("~en cours" if (f, m) == courant else "")
-            for i, (f, m, nom) in enumerate(CREEPER_CHOIX)
+            for i, (f, m, nom) in enumerate(choix_creeper())
             if f == "tiers" or not sinfano_seul] + ["stdfermer:Retour"]
 
 
 def choisir_creeper(indice):
-    fournisseur, modele, nom = CREEPER_CHOIX[indice]
+    fournisseur, _, nom = choix_creeper()[indice]
     try:
         with open(CREEPER_REGLAGES, encoding="utf-8") as f:
             conf = json.load(f)
     except (OSError, ValueError):
         conf = {}
     conf["fournisseur"] = fournisseur
-    conf["modele"] = modele
+    conf["modele"] = ""
+    conf.pop("profil_sf", None)
+    if indice == 2:
+        conf["profil_sf"] = "sf_alternatif"
     chemin = CREEPER_REGLAGES + ".tmp"
     with open(chemin, "w", encoding="utf-8") as f:
         json.dump(conf, f, ensure_ascii=False, indent=2)
@@ -1400,7 +1428,7 @@ def executer(addr, ident, env_sup=None):
         peindre(addr, etat_courant())
     elif ident.startswith("stdlive") and ident[7:].isdigit():
         i = int(ident[7:])
-        if 0 <= i < len(CREEPER_CHOIX):
+        if 0 <= i < len(choix_creeper()):
             print("cerveau Creeper : " + choisir_creeper(i), flush=True)
         peindre(addr, etat_courant())
     elif ident == "stdfermer":
@@ -1409,8 +1437,8 @@ def executer(addr, ident, env_sup=None):
         peindre(addr, etat_courant())
     elif ident.startswith("std") and ident[3:].isdigit():
         i = int(ident[3:])
-        if 0 <= i < len(STANDARDS):
-            print("cerveau du standard : " + choisir_standard(STANDARDS[i][0]), flush=True)
+        if 0 <= i < len(standards()):
+            print("cerveau du standard : " + choisir_standard(standards()[i][0]), flush=True)
         # On reste dans la liste, comme pour Vitesse : le repere « en cours »
         # se deplace et dit que le choix a pris.
         peindre(addr, etat_courant())
@@ -2696,6 +2724,21 @@ def main():
                 pass
             os.remove(PID)
         print("garde arrete")
+        return
+    if "--purger-voix" in sys.argv:
+        purger_voix()
+        return
+    if "--vitesse" in sys.argv:
+        # Le reglage du QG (cockpit, api_cap.py) : lire, ou poser un palier.
+        voulu = sys.argv[sys.argv.index("--vitesse") + 1:]
+        if voulu:
+            if voulu[0] not in [v for v, _ in DEBITS] or not ecrire_debit(voulu[0]):
+                sys.exit(1)
+            # A part : chercher un telephone eteint peut prendre une minute.
+            subprocess.Popen([sys.executable, os.path.abspath(__file__), "--purger-voix"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        print(json.dumps({"valeur": debit_courant(), "choix": [v for v, _ in DEBITS]}))
         return
 
     with open(PID, "w") as f:

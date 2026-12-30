@@ -795,7 +795,7 @@
     "chemin": "~/.claude/skills/site-architecture/SKILL.md",
     "forcer": false,
     "motifs": [
-      "architecture|arborescence|maillage"
+      "architecture|maillage|\\barborescences?\\b(?:\\s+(?:(?:du|de (?:ce|mon|notre|leur|la|cette)|d['’]un|des)\\s+(?:sites?|pages?|menus?|blogs?)|web|seo|e-?commerce)\\b|[^.!?\\n]{0,45}\\b(?:urls?|sitemap|liens? internes?)\\b)|\\b(?:sites?|blogs?|urls?|sitemap|liens? internes?)\\b[^.!?\\n]{0,45}\\barborescences?\\b"
     ]
   },
   "competitors": {

@@ -23,7 +23,7 @@ class T(unittest.TestCase):
         g.lecture_auto("x"); self.assertEqual(appels, [])
 
     def test_menu_cerveau_dit_la_version(self):
-        for modele, nom in g.STANDARDS:
+        for modele, nom in g.standards():
             famille, maj, mineur = modele.split("-")[1:4]
             self.assertTrue(nom.lower().startswith("{} {}.{}".format(famille, maj, mineur)), nom)
             self.assertLessEqual(len(nom), 22)
@@ -37,17 +37,18 @@ class T(unittest.TestCase):
                                ("stdfermer", "cerveau"), ("voixdictee", "standard"), ("stdfermer", "cerveau"),
                                ("stdfermer", "reglages")):
                 EXECUTER("x", ident); self.assertEqual(g.vue_courante(), vue, ident)
-            self.assertEqual(json.load(open(g.CREEPER_REGLAGES)), {"fournisseur": "tiers", "voix": "eve", "modele": "deepseek-v4.1-flash-abliterated-fast"})
-            self.assertIn("stdlive1:Sinfano DeepSeek 4.1~en cours", g.menu_creeper())
-            self.assertEqual(g.menu_standard(), ["stdlive1:Sinfano DeepSeek 4.1~en cours", "stdlive2:Sinfano GLM 5.3", "stdfermer:Retour"])
+            self.assertEqual(json.load(open(g.CREEPER_REGLAGES)), {"fournisseur": "tiers", "voix": "eve", "modele": ""})
+            sf, autre = (x[2] for x in g.choix_creeper()[1:])
+            self.assertIn("stdlive1:" + sf + "~en cours", g.menu_creeper())
+            self.assertEqual(g.menu_standard(), ["stdlive1:" + sf + "~en cours", "stdlive2:" + autre, "stdfermer:Retour"])
             self.assertIn("voixdictee:Dictée~Sinfano", g.menu_cerveau())
             # La dictee (qg-standard, qg-conseil) suit le direct, et revient a Claude avec GPT.
             sys.path.insert(0, os.path.join(R, "../qg")); import sinfano
             sinfano.REGLAGES = g.CREEPER_REGLAGES
-            for i, attendu in ((1, "deepseek-v4.1-flash-abliterated-fast"), (2, "glm-5.3-flash-abliterated"), (0, "claude-x")):
+            for i, attendu in ((1, g.modeles_vj.modele("sf")), (2, g.modeles_vj.modele("sf_alternatif")), (0, "claude-x")):
                 g.choisir_creeper(i); self.assertEqual(sinfano.accorder("claude-x"), attendu)
             self.assertEqual(sinfano.accorder("tiers-glm"), "tiers-glm")  # GPT Live : la fiche du mode garde son modele
-            g.choisir_creeper(1); self.assertEqual(sinfano.accorder("tiers-glm"), "deepseek-v4.1-flash-abliterated-fast"); g.choisir_creeper(0)
-            self.assertIn("std0:Opus 5.6 bas", "|".join(g.menu_standard()))
+            g.choisir_creeper(1); self.assertEqual(sinfano.accorder("tiers-glm"), g.modeles_vj.modele("sf")); g.choisir_creeper(0)
+            self.assertIn("std0:" + g.standards()[0][1], "|".join(g.menu_standard()))
 
 if __name__ == "__main__": unittest.main()

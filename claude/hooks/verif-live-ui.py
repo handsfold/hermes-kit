@@ -26,11 +26,12 @@ _s.loader.exec_module(va)
 
 UI = re.compile(r"/(?:web|static|public|templates)/|\.(?:css|html)$")
 NAVIGATEUR = re.compile(r"verif-ui\.sh|opencli|playwright|screenshot|chromium|chrome.*--headless|portail", re.I)
+BROUILLON = re.compile(r"\bpas encore en ligne\b", re.I)  # brouillon montre a USER avant son ok
 LIVE = re.compile(r"https?://(?!(?:127\.0\.0\.1|localhost|0\.0\.0\.0)\b)[\w.-]+\.[a-z]{2,}", re.I)
 
 
 def decision(texte, outils):
-    if not texte or not va.ANNONCE.search(texte):
+    if not texte or BROUILLON.search(texte) or not va.ANNONCE.search(texte):
         return None
     idx, fichiers = va._modifs(outils)
     ui = [i for i, f in zip(idx, fichiers)

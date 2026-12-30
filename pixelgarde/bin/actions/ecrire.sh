@@ -19,7 +19,25 @@ MODE="${ECRIRE_MODE:-question}"
 case "$MODE" in question|repondre|ouverture|resumer|traduire|seduire) ;; *) MODE=question ;; esac
 CONV="${ECRIRE_CONV:-}"
 [ -n "$Q" ] || [ "$MODE" != question ] || exit 1
-TMP="$(mktemp -d)"; trap 'rm -rf "${TMP:?}"' EXIT
+TMP="$(mktemp -d)"; trap 'fermer_tour; rm -rf "${TMP:?}"' EXIT
+
+# La demande a son propre marqueur : elle ne touche jamais celui de la voix
+# (pixel-voix). Partage, il laissait la tete reflechir 10 min apres la reponse,
+# et le rendre coupait une conversation ouverte entre-temps (USER, 2026-12-28).
+export VOIX_MARQUEUR="$TMP/pixel-voix"
+ouvrir_tour() {
+  touch "$VOIX_MARQUEUR"
+  # Comme voixdebut.sh : un « oui » ecrit ne confirme pas une vieille proposition.
+  [ -e "$PIXEL_TMP/pixel-voix" ] \
+    || python3 "${QG_BIN:-$HOME/Bureau/Projets/contexte/bin/qg}/qg-standard.py" debut 2>/dev/null || true
+}
+fermer_tour() {   # rend la parole aux rapports, sauf si un tour vocal tourne
+  [ -e "$VOIX_MARQUEUR" ] || return 0
+  # Sans conversation ouverte, le telephone n'affiche pas de compte a rebours.
+  local sauf=""; [ -e "$PIXEL_TMP/pixel-voix" ] && sauf=compte
+  [ "$(cat "$PIXEL_TMP/pixel-voix-etat" 2>/dev/null)" = travaille ] \
+    || "$ICI/../qg-lecture" finir TOUR $sauf >/dev/null 2>&1 || true
+}
 
 rendre() {   # texte -> champ du telephone
   printf '%s\n' "$1" > "$TMP/rep.txt"
@@ -35,16 +53,14 @@ etape() {
 # Traduire (2.51) : le texte a traduire est dans Q, aucun besoin de lire l'ecran.
 if [ "$MODE" = traduire ]; then
   etape "Je traduis"
-  : > "$PIXEL_TMP/pixel-ecran-ctx.txt"
-  MODELE_FICHE=$(sed -n 's/^modele:[[:space:]]*//p' "$ICI/../../qg/modes/traduire.md" | head -1)
-  [ -n "$MODELE_FICHE" ] && export QG_STANDARD_MODELE="$MODELE_FICHE"
-  grep -v '^muet:' "$ICI/../../qg/modes/traduire.md" | grep -v '^modele:' \
-    > "$PIXEL_TMP/pixel-ecrire-consigne.txt"
-  [ -e "$PIXEL_TMP/pixel-voix" ] || bash "$ICI/voixdebut.sh"
-  VOIX_MODE=traduire VOIX_ECRAN="$PIXEL_TMP/pixel-ecran-ctx.txt" \
-    VOIX_CONSIGNE="$PIXEL_TMP/pixel-ecrire-consigne.txt" VOIX_MUET=1 VOIX_CONV="$CONV" \
+  : > "$TMP/ecran.cut"
+  grep -v '^muet:' "$ICI/../../qg/modes/traduire.md" > "$TMP/consigne.txt"
+  ouvrir_tour
+  VOIX_MODE=traduire VOIX_ECRAN="$TMP/ecran.cut" \
+    VOIX_CONSIGNE="$TMP/consigne.txt" VOIX_MUET=1 VOIX_CONV="$CONV" \
     VOIX_QUESTION="Traduire ce message" VOIX_TEXTE="Traduis ce texte : $Q" \
-    exec bash "$ICI/voixtour.sh" "$ADDR"
+    bash "$ICI/voixtour.sh" "$ADDR"
+  exit $?
 fi
 etape "Je lis ton écran"
 
@@ -58,6 +74,8 @@ lire_ecran() {
   rm -f "${TMP:?}/ui.xml"
   # Dump et lecture en un seul aller-retour ADB (2026-12-02 : le pull separe
   # coutait 70 a 100 ms de plus a chaque tour).
+  # La variable f est interprétée sur le téléphone.
+  # shellcheck disable=SC2016
   timeout 15 adb -s "$ADDR" exec-out 'f=/sdcard/ui-ecrire.xml; { uiautomator dump --windows $f || uiautomator dump $f; } >/dev/null 2>&1 && cat $f' \
     > "${TMP:?}/ui.xml" 2>/dev/null
   grep -q '<hierarchy' "${TMP:?}/ui.xml" 2>/dev/null || rm -f "${TMP:?}/ui.xml"
@@ -80,7 +98,7 @@ elif ! lire_ecran; then
   lire_ecran || : > "$TMP/ui.xml"
   echo "$(date '+%F %T') ecrire : liaison ADB rétablie avant relevé" >> "$HOME/.hermes/logs/voixtour.log"
 fi
-python3 - "$TMP/ui.xml" "$MODE" > "$TMP/ecran.txt" <<'PY'
+python3 - "$TMP/ui.xml" "$MODE" "$ICI/.." > "$TMP/ecran.txt" <<'PY'
 import re, sys, xml.etree.ElementTree as ET
 try:
     racine = ET.parse(sys.argv[1]).getroot()
@@ -103,6 +121,13 @@ for n in racine.iter("node"):
     b = bornes(n)
     if b and b[2] > larg and (n.get("package") or "") != "com.poste.pixelgarde":
         larg = b[2]
+if cote and len(sys.argv) > 3:
+    sys.path.insert(0, sys.argv[3])
+    from whatsapp import lire_vues
+    conversation = lire_vues(racine, bornes, larg)
+    if conversation:
+        print(conversation)
+        sys.exit(0)
 for n in racine.iter("node"):
     pk = n.get("package") or ""
     # Notre propre champ et le clavier ne sont pas l'ecran de USER.
@@ -188,44 +213,42 @@ if [ -n "${ECRIRE_QG:-}" ]; then
 fi
 
 # ------------------------------------------------------------- le standard
-cp "$TMP/ecran.cut" "$PIXEL_TMP/pixel-ecran-ctx.txt"
 
 # La consigne du mode (bin/qg/modes/<mode>.md) et les derniers tours de CETTE
 # conversation. La ligne « muet: oui » coupe la voix : un brouillon de reponse
 # ne se lit pas a haute voix.
 FICHE="$ICI/../../qg/modes/$MODE.md"
 [ -f "$FICHE" ] || FICHE="$ICI/../../qg/modes/question.md"
-# Modele du mode (ligne « modele: » du fichier, 2.62) : le panneau Ecrire n'a pas
-# a suivre le modele vocal standard. Un mode sans ligne garde le standard.
-MODELE_FICHE="$(sed -n 's/^modele:[[:space:]]*//p' "$FICHE" | head -1)"
-[ -n "$MODELE_FICHE" ] && export QG_STANDARD_MODELE="$MODELE_FICHE"
+# Android peut basculer vers le fil du contact pendant le traitement.
+CONV="${CIBLE:-$CONV}"
 HIST="$HOME/.hermes/pixel-ecrire/$CONV.jsonl"
-[ -n "$CIBLE" ] && [ -s "$HOME/.hermes/pixel-ecrire/$CIBLE.jsonl" ] && HIST="$HOME/.hermes/pixel-ecrire/$CIBLE.jsonl"
+VOIX_CONTACT="$(sed -n '2s/^Contact WhatsApp : //p' "$TMP/ecran.cut")"
+export VOIX_CONTACT
 {
-  grep -v -e '^muet:' -e '^modele:' "$FICHE"
-  printf '\nMoment present (heure de Thailande) : %s. Tiens-en compte : un « bonne soiree » a 1 h du matin sonne faux.\n' "$(TZ=Asia/Bangkok date '+%A %d/%m %H:%M')"
-  if [ "$MODE" = repondre ] || [ "$MODE" = seduire ]; then
-    # Memoire des personnes (2.49) : dossier de la personne, tous reseaux.
-    python3 "$ICI/../personnes.py" contexte "$TMP/ecran.cut" 2>/dev/null
-  elif [ "$MODE" = question ]; then
-    # Le dossier de cette personne seulement, sans la liste des autres.
+  grep -v '^muet:' "$FICHE"
+  printf '\nMoment present (Bangkok) : %s.\n' "$(TZ=Asia/Bangkok date '+%A %d/%m/%Y %H:%M')"
+  if [ "$MODE" = repondre ] || [ "$MODE" = seduire ] || [ "$MODE" = question ]; then
     python3 "$ICI/../personnes.py" contexte-court "$TMP/ecran.cut" 2>/dev/null
   fi
   if [ -n "$CONV" ] && [ -s "$HIST" ]; then
     printf '\nTours precedents de CETTE conversation (du plus ancien au plus recent) :\n'
-    tail -n 6 "$HIST" | python3 -c '
-import json, sys
+    tail -n 3 "$HIST" | python3 -c '
+import json, os, sys
+contact = os.environ.get("VOIX_CONTACT")
 for l in sys.stdin:
     try:
         d = json.loads(l)
     except ValueError:
         continue
+    if d.get("contact", "") != contact:
+        continue
     brouillon = d.get("m") in ("repondre", "seduire", "ouverture")
-    print("USER : " + d.get("q", "")[:400])
+    if d.get("q"):
+        print("USER : " + d["q"][:400])
     print(("Toi (brouillon propose, pas forcement envoye) : " if brouillon else "Toi : ") + d.get("r", "")[:1000])
 '
   fi
-} > "$PIXEL_TMP/pixel-ecrire-consigne.txt"
+} > "$TMP/consigne.txt"
 MUET=""
 grep -q '^muet: oui' "$FICHE" && MUET=1
 
@@ -237,9 +260,8 @@ case "$MODE" in
   *)        DIT="$Q" ;;
 esac
 etape "Je réfléchis"
-[ -e "$PIXEL_TMP/pixel-voix" ] || bash "$ICI/voixdebut.sh"
-rm -f "$PIXEL_TMP/pixel-ecrire-personne.json"
-VOIX_MODE="$MODE" VOIX_PERSONNE_OUT="$PIXEL_TMP/pixel-ecrire-personne.json" \
-  VOIX_ECRAN="$PIXEL_TMP/pixel-ecran-ctx.txt" VOIX_CONSIGNE="$PIXEL_TMP/pixel-ecrire-consigne.txt" \
+ouvrir_tour
+VOIX_MODE="$MODE" VOIX_PERSONNE_OUT="$TMP/personne.json" \
+  VOIX_ECRAN="$TMP/ecran.cut" VOIX_CONSIGNE="$TMP/consigne.txt" \
   VOIX_MUET="$MUET" VOIX_CONV="$CONV" VOIX_QUESTION="$Q" VOIX_TEXTE="$DIT" \
-  exec bash "$ICI/voixtour.sh" "$ADDR"
+  bash "$ICI/voixtour.sh" "$ADDR"

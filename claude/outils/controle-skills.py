@@ -9,7 +9,8 @@ Lance les outils deja ecrits et resume ce qui demande une action :
   5. issue-skills.py 7 : skills corrigees par USER dans plus de 25 % des sessions suivies
   6. charge du prompt Pi : nombre de skills visibles et jetons du bloc (seuil dur)
 
-Usage : controle-skills.py [--sec]   (--sec : affiche sans deposer au QG)
+Usage : controle-skills.py [--sec] [--cockpit]
+--sec affiche sans deposer ; --cockpit ne relit pas les transcripts de declenchement.
 Timer : controle-skills.timer (systemd utilisateur), lundi 8 h.
 Ne le 2026-10-06 (revue des skills, point 5).
 """
@@ -47,23 +48,24 @@ def main():
 
     casses = []
     for d in ("~/.claude/skills", "~/.hermes/skills", "~/.agents/skills"):
-        r = subprocess.run(["find", str(Path(d).expanduser()), "-maxdepth", "3", "-xtype", "l"],
+        r = subprocess.run(["find", str(Path(d).expanduser()), "-maxdepth", "3", "-xtype", "l",
+                            "-not", "-path", "*/.archive/*"],
                            capture_output=True, text=True)
         casses += r.stdout.split()
     if casses:
         ecarts.append(f"**Liens casses** : {len(casses)}\n" + "\n".join(f"- `{c}`" for c in casses[:10]))
 
-    _, sortie = lancer(OUTILS / "usage-skills.py", "30")
+    _, sortie = lancer(OUTILS / "usage-skills.py", "--doublons")
     m = re.search(r"(\d+) noms presents chez Claude ET Hermes : (.*)", sortie)
     restants = [n.strip() for n in m.group(2).split(",") if n.strip()] if m else []
     restants = [n for n in restants if n not in HOMONYMES_VOULUS]
     if restants:
         ecarts.append(f"**Doublons de nom** : {', '.join(restants)}")
 
-    code, sortie = lancer(OUTILS / "usage-skills.py", "7", "--rates")
-    if code == 0:
+    if "--cockpit" not in sys.argv:
+        code, sortie = lancer(OUTILS / "usage-skills.py", "7", "--rates")
         lignes = []
-        for l in sortie.splitlines():
+        for l in sortie.splitlines() if code == 0 else ():
             m = re.match(r"\s*(\d+) · (\d+) · (\d+) % · (\S+)$", l)
             if m and int(m.group(1)) >= 3 and int(m.group(3)) > 50:
                 lignes.append(f"- `{m.group(4)}` : {m.group(3)} % rate "

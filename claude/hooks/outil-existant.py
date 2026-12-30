@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Refuse une commande Bash quand un mecanisme moins cher fait deja le travail.
 
-Sur PreToolUse/Bash. Trois regles, dans cet ordre :
+Sur PreToolUse/Bash. Deux regles, dans cet ordre :
   1. OUTIL      : un script de ~/.claude/outils/ couvre deja l'analyse demandee ;
-  2. GROUPAGE   : la commande enchaine 2 lectures ou plus, supertool n'en fait qu'une ;
-  3. DELEGATION : la commande balaye tout le disque, un sous-agent Explore le fait
+  2. DELEGATION : la commande balaye tout le disque, un sous-agent Explore le fait
                   dans son propre contexte.
+Le groupage (« 2 lectures enchainees ») est retire le 2026-12-29 : `cat a; cat b` est deja UN
+appel ; le refus en ajoutait un (50 refus en 14 jours, 30 sessions).
 
 Le gain n'est jamais la compression du texte, c'est le nombre d'allers-retours :
 un tour de session principale relit environ 75k de contexte (mediane mesuree sur
@@ -40,54 +41,6 @@ EXEMPTIONS = ('.claude/hooks/', '.claude/outils/', 'supertool')
 
 # ---------------------------------------------------------------- regle 2
 SEPARATEURS = re.compile(r'&&|\|\||;|\|')
-# Un tube (a | b) est UNE lecture filtree, pas deux : regle 2 seulement
-# (2026-10-28, 19 faux refus sur `sed -n 1,200p f | tail`).
-CHAINES = re.compile(r'&&|\|\||;')
-
-def op_supertool(seg):
-    """Traduit un segment shell en operation supertool, ou None si ce n'est pas
-    une lecture simple. None fait taire le hook : mieux vaut laisser passer que
-    proposer une ligne fausse."""
-    seg = seg.strip()
-    if not seg or any(c in seg for c in '|><`$('):
-        return None
-    try:
-        mots = shlex.split(seg)
-    except ValueError:
-        return None
-    if not mots:
-        return None
-    verbe = os.path.basename(mots[0])
-    opts = [m for m in mots[1:] if m.startswith('-')]
-    args = [m for m in mots[1:] if not m.startswith('-')]
-    if verbe == 'cat' and len(args) == 1:
-        return 'read:%s' % args[0]
-    if verbe == 'sed' and '-n' in opts and len(args) == 2:
-        return 'read:%s' % args[1]          # sed -i ecrit : exclu par '-n' obligatoire
-    if verbe == 'ls':
-        return 'ls:%s' % (args[0] if args else '.')
-    if verbe == 'wc' and args:
-        return 'wc:%s' % args[0]
-    if verbe in ('stat', 'file') and args:
-        return 'stat:%s' % args[0]
-    if verbe in ('head', 'tail') and args:
-        return '%s:%s' % (verbe, args[0])
-    if verbe == 'tree':
-        return 'tree:%s' % (args[0] if args else '.')
-    if verbe == 'grep' and len(args) >= 2 and not any(o.startswith('-r') for o in opts):
-        return 'grep:%s:%s:3' % (args[0], args[1])
-    return None
-
-def lectures_enchainees(cmd):
-    """Liste des operations supertool si TOUS les segments sont des lectures
-    simples et qu'il y en a au moins 2. Sinon liste vide."""
-    if '<<' in cmd or '\n' in cmd.strip():
-        return []
-    segments = [s for s in CHAINES.split(cmd) if s.strip()]
-    if len(segments) < 2:
-        return []
-    ops = [op_supertool(s) for s in segments]
-    return ops if all(ops) else []
 
 # ---------------------------------------------------------------- regle 3
 # Racines larges seulement : '.' est souvent un petit projet, ou deleguer
@@ -187,7 +140,7 @@ def main():
         return
     # Un sous-agent repart d'un contexte neuf : lui demander de deleguer encore
     # n'economise rien et l'empeche de faire son travail d'exploration.
-    sous_agent = '/subagents/' in charge.get('transcript_path', '')
+    sous_agent = bool(charge.get('agent_id')) or '/subagents/' in charge.get('transcript_path', '')
 
     # Regle 1 : un outil existe deja.
     if len(cmd) >= SEUIL:
@@ -201,8 +154,6 @@ def main():
                         f"S'il ne repond pas exactement au besoin, modifie le fichier "
                         f"plutot que d'en ecrire un jetable.")
 
-    # Regle 3 avant la 2 : une exploration large se delegue entiere, la grouper
-    # en supertool la ramenerait quand meme dans le contexte principal.
     # 2026-10-28 : ne joue plus que si les DEUX recherches visent une racine
     # large. Sur une cible etroite, 223 refus sur 240 etaient faux.
     if not sous_agent and balayages_larges(cmd) and balayages_larges(
@@ -216,19 +167,12 @@ def main():
 
     if not sous_agent and balayages_larges(cmd) >= 1:
         refuser("Exploration large du disque depuis la session principale. "
+                "Fichier ou dossier cherche par son nom : `plocate <nom> | head` "
+                "repond aussitot (index du jour). Sinon : "
                 "Delegue-la : outil Agent, subagent_type 'Explore', en lui donnant "
                 "ce que tu cherches et le format de reponse attendu. Seul son "
                 "resultat revient ici, pas les fichiers parcourus. "
                 "Si la cible est un seul dossier de projet connu, nomme-le au lieu "
                 "de partir de la racine, et la commande passera.")
-
-    # Regle 2 : plusieurs lectures dans un seul aller-retour.
-    ops = lectures_enchainees(cmd)
-    if len(ops) >= 2:
-        ligne = ' '.join("'%s'" % o for o in ops)
-        refuser(f"{len(ops)} lectures enchainees = {len(ops)} fois le contexte relu. "
-                f"supertool les fait en un seul appel :\n  supertool {ligne}\n"
-                f"Verifie les chemins et lance cette ligne. Operations disponibles : "
-                f"read, grep, ls, stat, wc, head, tail, tree, glob, around, map.")
 
 main()

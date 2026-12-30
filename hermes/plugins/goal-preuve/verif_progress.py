@@ -36,7 +36,7 @@ Dossier: <chemin absolu du travail>
 TRIVIALES = re.compile(r"^\s*(true|:|exit\s+0|echo\b.*|printf\b.*|test\s+1\b.*|\[\s*1\s*\].*)\s*$")
 CASE_OUVERTE = re.compile(r"^\s*[-*]\s*\[ \]\s*(.*)$")
 TITRE = re.compile(r"^\s*#{1,6}\s+(.*)$")
-DOSSIER = re.compile(r"^\s*Dossier\s*:\s*(.+?)\s*$", re.I)
+DOSSIER = re.compile(r"^\s*Dossier\s*:\s*(.+?)\s*$", re.IGNORECASE)
 TIMEOUT_PREUVE = 180
 
 
@@ -65,12 +65,14 @@ def lire(texte: str) -> tuple[list[str], list[str], str | None]:
 
 def lancer(cmd: str, cwd: str) -> tuple[int, str]:
     try:
-        p = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=TIMEOUT_PREUVE)
+        # Une preuve est une commande shell locale, comme la gate native /goal.
+        p = subprocess.run(  # noqa: S602 -- PROGRESS.md contient des preuves shell explicites
+                           cmd, shell=True, cwd=cwd, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=TIMEOUT_PREUVE, check=False)
         return p.returncode, ((p.stdout or "") + (p.stderr or ""))[-1200:]
     except subprocess.TimeoutExpired:
         return -1, f"[delai de {TIMEOUT_PREUVE} s depasse]"
-    except Exception as exc:  # noqa: BLE001
+    except (OSError, subprocess.SubprocessError) as exc:
         return -1, f"[impossible de lancer : {exc}]"
 
 

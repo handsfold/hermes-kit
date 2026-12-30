@@ -171,3 +171,49 @@ def test_controle_visuel_fake_echo_is_not_proof():
 def test_controle_visuel_non_identique_text_is_not_proof():
     tools, res = _cv("controle-visuel comparer https://x.com --profil p", "d: ok\nnon identique")
     assert hook.decision(ANNONCE, tools, res)[-1] == "seul"
+
+
+def _retouche(fichiers=("/x/outils/cockpit-a/web/vues/carte.css",), sortie="activite        390     5 éléments · 2 écart(s) {}\n2 écart(s)", regarde=True, avant=None, image="activite-390.png"):
+    tools = [("Edit", {"file_path": f}) for f in fichiers]
+    if avant:
+        tools.insert(0, ("Bash", {"command": avant}))
+    n = len(tools)
+    tools.append(("Bash", {"command": "cd /x/outils/cockpit-a && ./apercu.py /tmp/apres --modifs --comparer /tmp/avant"}))
+    if regarde:
+        tools.append(("Read", {"file_path": "/tmp/apres/" + image}))
+    return hook.decision(ANNONCE, tools, {n: (False, sortie), n + 1: (False, "image")})
+
+
+def test_retouche_ecran_qg_comparee_et_regardee_suffit():
+    assert _retouche() is None
+
+
+def test_retouche_ecran_qg_incomplete_demande_un_second_agent():
+    web = "/x/outils/cockpit/web/vues/"
+    for cas in (dict(regarde=False),
+                dict(sortie="activite 390 · ERREUR ['x']\n2 écart(s)"),
+                dict(sortie="rien"),
+                dict(sortie="activite        390     5 éléments · 0 écart(s) {}\nIDENTIQUE"),
+                dict(image="logo.png"),
+                dict(avant="cp /tmp/s.py /x/outils/cockpit/serveur.py"),
+                dict(avant="git apply /tmp/p.diff"),
+                dict(fichiers=("/x/outils/cockpit/qg_central/noyau.py",)),
+                dict(fichiers=("/x/autre/web/a.css",)),
+                dict(fichiers=(web + "a.css", "/x/outils/cockpit/serveur.py")),
+                dict(fichiers=tuple(web + c + ".css" for c in "abcd"))):
+        assert _retouche(**cas)[-1] == "seul", cas
+
+
+def test_retouche_ecran_qg_modifiee_apres_la_comparaison_est_refusee():
+    tools = [("Edit", {"file_path": "/x/outils/cockpit/web/a.css"}), ("Bash", {"command": "./apercu.py /tmp/b --modifs --comparer /tmp/a"}),
+             ("Read", {"file_path": "/tmp/b/x.png"}), ("Edit", {"file_path": "/x/outils/cockpit/web/a.css"}), ("Bash", {"command": "./publier.sh x"})]
+    assert hook.decision(ANNONCE, tools, {1: (False, "1 écart(s)"), 2: (False, ""), 4: (False, "ok")})[-1] == "seul"
+
+
+def test_retouche_chemin_relatif_est_refusee():
+    # y compris quand le meme tour contient une vraie retouche du QG
+    for avant in ("cd /x/boutique && sed -i 's/a/b/' web/paiement.js",
+                  "cd /x/outils/cockpit-a; git status; cd /x/boutique; sed -i 's/a/b/' web/paiement.js"):
+        assert _retouche(avant=avant)[-1] == "seul", avant
+        assert _retouche(fichiers=(), avant=avant)[-1] == "seul", avant
+    assert _retouche(fichiers=(), avant="sed -i 's/a/b/' /x/outils/cockpit-a/web/a.css") is None

@@ -75,6 +75,17 @@ def est_autre_service(pid):
     return c.endswith(".service") and c != cgroup("self")
 
 
+def est_a_moi(pid, sid):
+    """Vrai si le processus porte l'identifiant de CETTE session : sans preuve, on ne ferme pas (28/12,
+    les navigateurs des autres sessions etaient fermes a chaque fin de tour)."""
+    try:
+        env = open(f"/proc/{pid}/environ", "rb").read().split(b"\0")
+    except OSError:
+        return False
+    return (f"CLAUDE_CODE_SESSION_ID={sid}".encode() in env
+            or f"HERMES_SESSION_ID={sid.removeprefix('hermes:')}".encode() in env)
+
+
 def ferme(e):
     sid = e.get("session_id", "")
     chemin = os.path.join(DOSSIER, sid + ".jsonl")
@@ -96,7 +107,7 @@ def ferme(e):
             continue
         nes = maintenant - age
         for n in notes:
-            if nes >= n["t"] - 1 and re.search(n["proc"], args):
+            if nes >= n["t"] - 1 and re.search(n["proc"], args) and est_a_moi(pid, sid):
                 try:
                     os.kill(pid, signal.SIGTERM)
                 except OSError:

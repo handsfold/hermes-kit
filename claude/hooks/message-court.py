@@ -73,9 +73,8 @@ def main():
         return 0
     sys.stderr.write(
         "Reponse trop longue pour USER. Reecris-la sans parler de sa longueur.\n"
-        "Garde la conclusion, ce qui aide a comprendre ou decider, les risques et le geste de USER "
-        "(ligne « Prochaine étape : »). Retire methode, etapes et repetitions : "
-        "USER ecrit « détails » s'il les veut. Au plus 1 ligne « Idée : ». "
+        "Garde la conclusion, sa raison, le risque qui peut lui couter cher et le geste de USER s'il y en a un. "
+        "Retire methode, etapes et repetitions : USER demandera la suite s'il la veut. "
         "Test « et alors ? » : garde une ligne seulement si USER agirait autrement sans elle.\n")
     return 2
 

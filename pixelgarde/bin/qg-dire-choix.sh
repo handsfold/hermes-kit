@@ -24,7 +24,7 @@ if [ ! -s "$CACHE/$ID.ml.mp3" ]; then
       | sed 's/[ ?.!]*$//' | paste -sd'|' | sed 's/|/, ou /g')"
   fi
   if [ -n "$LIBS" ]; then PHRASE="Tu peux dire : $LIBS."; else PHRASE="Je t'écoute."; fi
-  edge-tts --voice "$QGC_VOIX" --rate="$QGC_DEBIT" --text "$PHRASE" \
+  "$(dirname "$(readlink -f "$0")")/edge-voix" --voice "$QGC_VOIX" --rate="$QGC_DEBIT" --text "$PHRASE" \
     --write-media "${CACHE:?}/$ID.ml.mp3.part" >/dev/null 2>&1 \
     || { rm -f "${CACHE:?}/$ID.ml.mp3.part"; exit 0; }
   [ -s "$CACHE/$ID.ml.mp3.part" ] && mv "$CACHE/$ID.ml.mp3.part" "$CACHE/$ID.ml.mp3"

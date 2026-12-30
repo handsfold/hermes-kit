@@ -34,12 +34,17 @@ import logging
 import os
 import re
 import shutil
-import sqlite3
+import shlex
 import subprocess
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
+
+from hermes_constants import get_hermes_home
+from persistence.conversation.messages import TranscriptRead, TranscriptView
+from persistence.core.identity import SessionId
+from persistence_assembly import open_persistence_reader
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +66,7 @@ _kick_par_goal: dict[str, str] = {}
 
 
 def _home() -> Path:
-    return Path(os.environ.get("HERMES_HOME") or (Path.home() / ".hermes")).expanduser()
+    return get_hermes_home()
 
 
 def reglages() -> dict:
@@ -70,8 +75,8 @@ def reglages() -> dict:
         r.update(json.loads((_home() / "goal-preuve.json").read_text()))
     except FileNotFoundError:
         pass
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("goal-preuve: goal-preuve.json illisible (%s), valeurs par defaut", exc)
+    except (OSError, ValueError, TypeError):
+        logger.warning("goal-preuve: goal-preuve.json illisible, valeurs par defaut", exc_info=True)
     return r
 
 
@@ -79,8 +84,8 @@ def _journal(msg: str) -> None:
     try:
         with open(_home() / "goal-preuve.log", "a", encoding="utf-8") as f:
             f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {msg}\n")
-    except Exception:  # noqa: BLE001
-        pass
+    except OSError:
+        logger.debug("goal-preuve : fichier indisponible", exc_info=True)
 
 
 def dossier_goal(session_id: str) -> Path:
@@ -93,7 +98,7 @@ def chemin_progress(session_id: str) -> Path:
 
 
 def commande_gate(progress: Path) -> str:
-    return f"/usr/bin/python3 {SCRIPT} {progress}"
+    return shlex.join(["/usr/bin/python3", str(SCRIPT), str(progress)])
 
 
 def est_libre(goal: str) -> bool:
@@ -107,7 +112,7 @@ def a_notre_gate(state) -> bool:
 def _etat_plugin(session_id: str) -> dict:
     try:
         return json.loads((dossier_goal(session_id) / "etat.json").read_text())
-    except Exception:  # noqa: BLE001
+    except (OSError, ValueError):
         return {}
 
 
@@ -138,12 +143,12 @@ def note_depart(progress: Path) -> str:
 def _dossier_travail(progress: Path) -> Path | None:
     try:
         for ligne in progress.read_text(encoding="utf-8", errors="replace").splitlines():
-            m = re.match(r"^\s*Dossier\s*:\s*(.+?)\s*$", ligne, re.I)
+            m = re.match(r"^\s*Dossier\s*:\s*(.+?)\s*$", ligne, re.IGNORECASE)
             if m:
                 p = Path(m.group(1).strip().strip("`")).expanduser()
                 return p if p.is_dir() else None
-    except Exception:  # noqa: BLE001
-        pass
+    except OSError:
+        logger.debug("goal-preuve : dossier de travail indisponible", exc_info=True)
     return None
 
 
@@ -151,7 +156,7 @@ def _git(dossier: Path, *args: str) -> str:
     try:
         return subprocess.run(["git", "-C", str(dossier), *args], capture_output=True, text=True,
                               timeout=30, check=False).stdout
-    except Exception:  # noqa: BLE001
+    except (OSError, subprocess.SubprocessError):
         return ""
 
 
@@ -160,7 +165,7 @@ def empreinte(progress: Path) -> str:
     h = hashlib.sha256()
     try:
         h.update(progress.read_bytes())
-    except Exception:  # noqa: BLE001
+    except OSError:
         h.update(b"(absent)")
     dossier = _dossier_travail(progress)
     if dossier is not None:
@@ -192,13 +197,11 @@ def empreinte(progress: Path) -> str:
 
 def _topic_de_session(session_id: str) -> str | None:
     try:
-        con = sqlite3.connect(f"file:{_home() / 'state.db'}?mode=ro", uri=True, timeout=5)
-        try:
-            row = con.execute("select thread_id from sessions where id=?", (session_id,)).fetchone()
-        finally:
-            con.close()
-        return str(row[0]) if row and row[0] else None
-    except Exception:  # noqa: BLE001
+        with open_persistence_reader(_home(), patience_s=5, record_init_error=False) as store:
+            session = store.sessions.get(SessionId(session_id))
+            return str(session.thread_id) if session and session.thread_id else None
+    except Exception:
+        logger.debug("goal-preuve : topic de session indisponible", exc_info=True)
         return None
 
 
@@ -215,8 +218,8 @@ def depense_topic(topic: str, depuis: float, fichier: Path | None = None) -> flo
                     d = json.loads(ligne)
                     if str(d.get("topic")) != str(topic):
                         continue
-                    ts = datetime.fromisoformat(d["ts"].replace("Z", "+00:00")).timestamp()
-                except Exception:  # noqa: BLE001
+                    ts = datetime.fromisoformat(d["ts"]).timestamp()
+                except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
                     continue
                 if ts >= depuis:
                     total += float(d.get("cout_usd") or 0)
@@ -233,14 +236,14 @@ def depense_topic(topic: str, depuis: float, fichier: Path | None = None) -> flo
 
 OBSTACLES = {
     "captcha": re.compile(r"captcha|verify to continue|are you a robot|unusual traffic|"
-                          r"slide to verify|challenge-platform|滑块|验证码", re.I),
+                          r"slide to verify|challenge-platform|滑块|验证码", re.IGNORECASE),
     "acces refuse": re.compile(r"403 forbidden|\b429\b|too many requests|access denied|"
-                               r"rate.?limit(ed| exceeded)", re.I),
+                               r"rate.?limit(ed| exceeded)", re.IGNORECASE),
     "connexion coupee": re.compile(r"connection (refused|reset|timed out)|read timed out|econnreset|"
                                    r"network is unreachable|name or service not known|"
-                                   r"temporary failure in name resolution", re.I),
+                                   r"temporary failure in name resolution", re.IGNORECASE),
     "compte deconnecte": re.compile(r"login required|please (log|sign) in|session (has )?expired|"
-                                    r"401 unauthorized|not logged in", re.I),
+                                    r"401 unauthorized|not logged in", re.IGNORECASE),
 }
 MOTS_OBSTACLE = {"captcha": "un captcha", "acces refuse": "un acces refuse par le site",
                  "connexion coupee": "une connexion qui coupe", "compte deconnecte": "un compte deconnecte"}
@@ -252,16 +255,17 @@ def obstacles_du_tour(session_id: str, depuis: float) -> dict[str, int]:
     """Nombre de sorties d'outil du tour qui butent sur chaque obstacle."""
     compte: dict[str, int] = {}
     try:
-        con = sqlite3.connect(f"file:{_home() / 'state.db'}?mode=ro", uri=True, timeout=5)
-        try:
-            rows = con.execute("select content from messages where session_id=? and role='tool' "
-                               "and timestamp>=?", (session_id, depuis)).fetchall()
-        finally:
-            con.close()
-    except Exception:  # noqa: BLE001
+        lecture = TranscriptRead(view=TranscriptView.ALL, tool_preview_chars=20000)
+        with open_persistence_reader(_home(), patience_s=5, record_init_error=False) as store:
+            rows = store.messages.read_transcript(SessionId(session_id), lecture)
+    except Exception:
+        logger.debug("goal-preuve : historique du tour indisponible", exc_info=True)
         return compte
-    for (txt,) in rows:
-        txt = (txt or "")[:20000]
+    for row in rows:
+        if row.role != "tool" or row.timestamp < depuis:
+            continue
+        txt = row.content if isinstance(row.content, str) else json.dumps(row.content, ensure_ascii=False)
+        txt = txt[:20000]
         for nom, rx in OBSTACLES.items():
             if rx.search(txt):
                 compte[nom] = compte.get(nom, 0) + 1
@@ -271,7 +275,7 @@ def obstacles_du_tour(session_id: str, depuis: float) -> dict[str, int]:
 def obstacle_principal(compte: dict[str, int]) -> tuple[str, int]:
     if not compte:
         return "", 0
-    nom = max(compte, key=compte.get)
+    nom = max(compte, key=compte.__getitem__)
     return (nom, compte[nom]) if compte[nom] >= 2 else ("", 0)
 
 
@@ -280,9 +284,9 @@ def prevenir_vj(titre: str, texte: str) -> None:
     qg = shutil.which("qg-attente") or "/usr/local/bin/qg-attente"
     try:
         subprocess.run([qg, "add", titre, "--resume", texte, "--source", "goal-preuve"],
-                       timeout=20, capture_output=True, stdin=subprocess.DEVNULL)
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("goal-preuve: alerte QG impossible (%s)", exc)
+                       timeout=20, capture_output=True, stdin=subprocess.DEVNULL, check=False)
+    except (OSError, subprocess.SubprocessError):
+        logger.warning("goal-preuve: alerte QG impossible", exc_info=True)
 
 
 # ── Regle 3 : verificateur neuf ──────────────────────────────────────
@@ -324,13 +328,13 @@ def verifier(goal: str, progress: Path, r: dict) -> tuple[str, str]:
     try:
         preuves = subprocess.run(["/usr/bin/python3", str(SCRIPT), str(progress), "--rapport"],
                                  capture_output=True, text=True, timeout=600, check=False).stdout[-6000:]
-    except Exception as exc:  # noqa: BLE001
+    except (OSError, subprocess.SubprocessError) as exc:
         preuves = f"(preuves non relancees : {exc})"
     diff = (_git(dossier, "status", "--short") + "\n" + _git(dossier, "diff", "HEAD", "--stat"))[-4000:].strip() \
         or "(pas un depot git ou aucun changement suivi)"
     try:
         progress_txt = progress.read_text(encoding="utf-8", errors="replace")[-6000:]
-    except Exception:  # noqa: BLE001
+    except OSError:
         progress_txt = "(absent)"
     prompt = PROMPT_VERIF.format(goal=goal[:3000], progress=progress, progress_txt=progress_txt,
                                  preuves=preuves or "(aucune sortie)", dossier=dossier, diff=diff)
@@ -354,10 +358,10 @@ def verifier(goal: str, progress: Path, r: dict) -> tuple[str, str]:
         sortie = (p.stdout or "").strip()
     except subprocess.TimeoutExpired:
         return "indispo", f"verificateur trop long (> {r['delai_verificateur_s']} s)"
-    except Exception as exc:  # noqa: BLE001
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
         return "indispo", f"verificateur en erreur : {exc}"
     m = None
-    for m in re.finditer(r"VERDICT\s*:\s*(OK|KO)\b\s*[-:]*\s*(.*)", sortie, re.I | re.S):
+    for m in re.finditer(r"VERDICT\s*:\s*(OK|KO)\b\s*[-:]*\s*(.*)", sortie, re.IGNORECASE | re.DOTALL):
         pass
     if m is None:
         return "indispo", f"verificateur sans verdict : {sortie[-300:]}"
@@ -405,11 +409,11 @@ def _envelopper_set(goals_mod) -> None:
             _kick_par_goal[state.goal] = str(progress)
             _journal(f"{self.session_id} goal pose, gate {progress}")
             return self._state
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("goal-preuve: set non enveloppe (%s)", exc)
+        except Exception as exc:
+            logger.warning("goal-preuve: set non enveloppe (%s)", exc, exc_info=True)
             return state
 
-    set_avec_preuve._goal_preuve = True
+    set_avec_preuve._goal_preuve = True  # ty: ignore[missing-attribute]
     gm.set = set_avec_preuve
 
 
@@ -425,7 +429,7 @@ def _envelopper_kick(goals_mod) -> None:
         progress = _kick_par_goal.pop(goal, None)
         return texte + note_depart(Path(progress)) if progress else texte
 
-    kick._goal_preuve = True
+    kick._goal_preuve = True  # ty: ignore[missing-attribute]
     goals_mod.goal_kick_prompt = kick
 
 
@@ -434,20 +438,20 @@ def _envelopper_evaluate(goals_mod) -> None:
     origine = gm.evaluate_after_turn
     if getattr(origine, "_goal_preuve", False):
         return
-    _decision = goals_mod._decision
+    from hermes_cli.goals.manager import _decision
 
     @functools.wraps(origine)
     def evaluate(self, last_response, *a, **kw):
         decision = origine(self, last_response, *a, **kw)
         try:
             finale = _apres(self, decision)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("goal-preuve: controle apres tour en echec (%s), decision d'origine", exc)
+        except Exception as exc:
+            logger.warning("goal-preuve: controle apres tour en echec (%s), decision d'origine", exc, exc_info=True)
             finale = decision
         try:
             _noter_tour(self, finale)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("goal-preuve: historique du tour impossible (%s)", exc)
+        except Exception as exc:
+            logger.warning("goal-preuve: historique du tour impossible (%s)", exc, exc_info=True)
         return finale
 
     def _noter_tour(self, decision: dict) -> None:
@@ -572,24 +576,24 @@ def _envelopper_evaluate(goals_mod) -> None:
         _sauver_etat_plugin(sid, etat)
         return decision
 
-    evaluate._goal_preuve = True
+    evaluate._goal_preuve = True  # ty: ignore[missing-attribute]
     gm.evaluate_after_turn = evaluate
 
 
 def installer() -> bool:
     try:
         import hermes_cli.goals as goals_mod
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("goal-preuve: hermes_cli.goals introuvable (%s), plugin inactif", exc)
+    except Exception as exc:
+        logger.warning("goal-preuve: hermes_cli.goals introuvable (%s), plugin inactif", exc, exc_info=True)
         return False
     for f in (_envelopper_set, _envelopper_kick, _envelopper_evaluate):
         try:
             f(goals_mod)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("goal-preuve: %s non pose (%s)", f.__name__, exc)
+        except Exception as exc:
+            logger.warning("goal-preuve: %s non pose (%s)", f.__name__, exc, exc_info=True)
     return True
 
 
-def register(ctx) -> None:  # noqa: ARG001
+def register(ctx) -> None:
     if installer():
         logger.info("goal-preuve: 5 regles actives")

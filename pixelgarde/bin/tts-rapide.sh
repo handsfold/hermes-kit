@@ -26,7 +26,7 @@ for p in re.split(r"(?<=[.!?])\s+", sys.stdin.read().strip()):
 i=0
 P0=""
 for p in "${PHRASES[@]}"; do
-  edge-tts --voice "$VOIX" --rate="$DEBIT" --text "$p" \
+  "$(dirname "$(readlink -f "$0")")/edge-voix" --voice "$VOIX" --rate="$DEBIT" --text "$p" \
     --write-media "$D/$(printf '%03d' $i).mp3" >/dev/null 2>&1 &
   [ -n "$P0" ] || P0=$!
   i=$((i+1))

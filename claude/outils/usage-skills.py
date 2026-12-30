@@ -23,6 +23,8 @@ que les listes de skills du contexte rapportent encore (mesure du 2026-10-27,
 avant de les retirer). --voir=SKILL donne des exemples de messages.
 
 Option --tout : liste toutes les skills chargees (par defaut, les 40 premieres).
+Option --doublons : inventaire seul, sans lecture des sessions.
+Option --recent=J : avec --rates, ajoute les chiffres des J derniers jours.
 
 Usage : usage-skills.py [jours=30] [--dormantes] [--rates [--voir=SKILL]] [--hors-aiguilleur] [--tout]
 --voir=SKILL : avec --rates, jusqu'a 25 exemples de rates pour cette skill (repetable).
@@ -189,8 +191,7 @@ def exemple(texte, m):
     return " ".join(texte[a:b].split())[:60]
 
 
-def affiche_rates(declenchees, chargees, exemples):
-    print("Rates · sessions declenchees · chargees · rate % · skill")
+def affiche_rates(declenchees, chargees, exemples=None):
     lignes = []
     for n, ss in declenchees.items():
         ok = len(ss & chargees[n])
@@ -198,6 +199,8 @@ def affiche_rates(declenchees, chargees, exemples):
     lignes.sort(key=lambda t: (-t[0], -t[1], t[3]))
     for pct, nb, ok, n in lignes:
         print(f"  {nb} · {ok} · {pct} % · {n}")
+    if exemples is None:
+        return
     voir = [a.split("=", 1)[1] for a in sys.argv if a.startswith("--voir=")]
     choix = [l for l in lignes if l[3] in voir] if voir else lignes[:3]
     for pct, nb, ok, n in choix:
@@ -238,10 +241,15 @@ def skills_installees():
         if not racine.exists():
             continue
         for f in racine.rglob("SKILL.md"):
-            if origine == "hermes" and f.parent.name in off:
+            if "/.archive/" in str(f) or (origine == "hermes" and f.parent.name in off):
                 continue
             noms.setdefault(f.parent.name, set()).add(origine)
     return noms
+
+
+def affiche_doublons(installees):
+    doublons = sorted(n for n, origines in installees.items() if len(origines) > 1)
+    print(f"{len(doublons)} noms presents chez Claude ET Hermes : {', '.join(doublons[:15])}")
 
 
 def nom_depuis(bloc):
@@ -276,9 +284,16 @@ def blocs_outils(ligne):
 
 
 def main():
+    if "--doublons" in sys.argv:
+        affiche_doublons(skills_installees())
+        return
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     jours = int(args[0]) if args else 30
-    limite = time.time() - jours * 86400
+    maintenant = time.time()
+    limite = maintenant - jours * 86400
+    recent = next((int(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--recent=")), None)
+    limite_recente = maintenant - recent * 86400 if recent else None
+    declenchees_recentes, chargees_recentes = defaultdict(set), defaultdict(set)
     compte, sessions = Counter(), defaultdict(set)
     rates = "--rates" in sys.argv
     motifs, declenchees, chargees, exemples = {}, defaultdict(set), defaultdict(set), defaultdict(list)
@@ -299,18 +314,22 @@ def main():
             continue
         for f in racine.rglob("*.jsonl"):
             try:
-                if f.stat().st_mtime < limite:
+                modifie = f.stat().st_mtime
+                if modifie < limite:
                     continue
                 brut = f.read_bytes()
             except OSError:
                 continue
             fichiers += 1
             sess = session_de(f)
+            fichier_recent = limite_recente is not None and modifie >= limite_recente
             if rates:
                 # Un seul passage sur le fichier (avant : 3 recherches par skill, 277 s sur 30 j).
                 for n in skills_chargees(brut):
                     if n in motifs:
                         chargees[n].add(sess)
+                        if fichier_recent:
+                            chargees_recentes[n].add(sess)
                 for l in brut.splitlines():
                     if b'"user"' not in l:
                         continue
@@ -320,11 +339,11 @@ def main():
                         continue
                     if not isinstance(ligne, dict):
                         continue
-                    quand = date_ligne(ligne, f.stat().st_mtime)
+                    quand = date_ligne(ligne, modifie)
+                    if quand < max(AIGUILLEUR, limite):
+                        continue
                     for t in textes_humains(ligne):
                         t = BLOCS.sub("", t)
-                        if quand < AIGUILLEUR:
-                            continue  # avant l'aiguilleur, rien n'injectait la skill : pas un rate de declenchement
                         for n, ms in motifs.items():
                             if quand < nees[n]:
                                 continue  # message tape avant que la skill existe
@@ -332,6 +351,8 @@ def main():
                                 m = mo.search(t)
                                 if m:
                                     declenchees[n].add(sess)
+                                    if limite_recente is not None and quand >= limite_recente:
+                                        declenchees_recentes[n].add(sess)
                                     if len(exemples[n]) < 400:
                                         exemples[n].append((sess, exemple(t, m)))
                                     break
@@ -357,6 +378,8 @@ def main():
                         compte[n] += 1
                         sessions[n].add(f.stem)
                         chargees[n].add(sess)
+                        if fichier_recent:
+                            chargees_recentes[n].add(sess)
                         if hermes and n not in injectees:
                             h_auto.add(sess)
                             if sess not in h_ex[n]:
@@ -375,7 +398,11 @@ def main():
 
     if rates:
         print(f"{fichiers} sessions lues sur {jours} jours\n")
+        print("Rates · sessions declenchees · chargees · rate % · skill")
         affiche_rates(declenchees, chargees, exemples)
+        if recent:
+            print(f"\nRates sur {recent} jours")
+            affiche_rates(declenchees_recentes, chargees_recentes)
         return
 
     installees = skills_installees()
@@ -389,8 +416,7 @@ def main():
     if "--dormantes" in sys.argv:
         for n in dormantes:
             print(f"  {n} ({'+'.join(sorted(installees[n]))})")
-    doublons = sorted(n for n, o in installees.items() if len(o) > 1)
-    print(f"{len(doublons)} noms presents chez Claude ET Hermes : {', '.join(doublons[:15])}")
+    affiche_doublons(installees)
 
 
 if __name__ == "__main__":

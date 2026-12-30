@@ -127,10 +127,11 @@ def _telegram(brut):
     return [brut[photo], *brut[photo + 1:photo + 2]] + [(c, ACCUSE.sub("", t)) for c, t in brut[:saisie]]
 
 
-def lire_ecran(chemin_ecran):
+def lire_ecran(chemin_ecran, horaires=None):
     """(appli, en-tete, messages[(cote, texte)]) depuis le texte de ecrire.sh."""
     try:
-        lignes = open(chemin_ecran, encoding="utf-8", errors="replace").read().splitlines()
+        with open(chemin_ecran, encoding="utf-8", errors="replace") as fichier:
+            lignes = fichier.read().splitlines()
     except OSError:
         return "", "", []
     appli = ""
@@ -143,6 +144,16 @@ def lire_ecran(chemin_ecran):
         if not appli and pk:
             autres = [p for p in pk if "launcher" not in p and "systemui" not in p]
             appli = (autres or pk)[0].split(".")[-1].capitalize()
+    if appli in ("WhatsApp", "WhatsApp Business") and len(lignes) >= 2 and lignes[1].startswith("Contact WhatsApp : "):
+        from whatsapp import LIGNE as bulle
+        messages = []
+        for ligne in lignes[2:]:
+            m = bulle.match(ligne)
+            if m and m[1] in ("G", "D"):
+                messages.append((m[1], m[3]))
+                if horaires is not None:
+                    horaires.append(re.sub(r"^\S+ (?=\d{2}/\d{2}/\d{4})", "", m[2]))
+        return appli, lignes[1].split(" : ", 1)[1], messages
     brut = []
     for l in lignes[1:]:
         m = LIGNE.match(l)
@@ -210,7 +221,8 @@ def nom_contact(entete):
 def texte_ecran(chemin_ecran):
     """Tout le texte de l'ecran, normalise : sert a verifier un nom donne par le modele."""
     try:
-        lignes = open(chemin_ecran, encoding="utf-8", errors="replace").read().splitlines()
+        with open(chemin_ecran, encoding="utf-8", errors="replace") as fichier:
+            lignes = fichier.read().splitlines()
     except OSError:
         return ""
     out = []
@@ -415,7 +427,7 @@ def fiche_courte(p):
         p["id"], p.get("nom", "?"), apps or "?", (p.get("resume") or "pas de resume")[:140])
 
 
-def dossier(p, a_l_ecran=()):
+def dossier(p, a_l_ecran=(), court=False):
     L = ["DOSSIER de {} (id={}) :".format(p.get("nom", "?"), p["id"])]
     apps = ", ".join("{} ({})".format(c.get("appli", "?"), c.get("nom", "?")) for c in p.get("comptes", []))
     L.append("Reseaux ou ils se parlent : " + (apps or "?"))
@@ -427,12 +439,16 @@ def dossier(p, a_l_ecran=()):
         L.append("Fait connu : " + f)
     # Les messages deja a l'ecran partent dans le bloc <ecran> : pas deux fois.
     msgs = [m for m in p.get("messages", [])[-40:] if m["t"] not in a_l_ecran]
+    if court:
+        msgs = msgs[-8:]
     if msgs:
-        L.append("Echange complet depuis le debut (les plus anciens en haut ; USER = toi, Elle = l'autre) :")
+        L.append("Anciens messages, du plus ancien au plus récent :")
         for m in msgs:
-            L.append("  {} : {}".format("USER" if m["c"] == "D" else "Elle", m["t"][:240]))
+            auteur = "USER" if m["c"] == "D" else "Contact"
+            quand = " (" + m["quand"] + ")" if m.get("quand") else ""
+            L.append(f"  {auteur}{quand} : {m['t'][:240]}")
     br = [b for b in p.get("brouillons", []) if b.get("verdict")][-6:]
-    if br:
+    if br and not court:
         L.append("Ce qui est arrive a tes derniers brouillons (apprends-en) :")
         for b in br:
             L.append("  - propose : « {} » -> {}".format(b["texte"][:140], b["verdict"][:200]))
@@ -458,22 +474,22 @@ def contexte(chemin_ecran, court=False):
         sortie.append("Aucune personne connue pour l'instant : cette conversation sera la premiere.")
     if p:
         sortie.append("\nCette conversation correspond au dossier suivant. Reprends le fil, ne repars JAMAIS de zero :")
-        sortie.append(dossier(p, {t for _, t in msgs}))
+        sortie.append(dossier(p, {t for _, t in msgs}, court=court))
     else:
         cand = liens(perso, appli, tete, msgs)
         fortes = [c for c in cand if c[1] == "forte"]
         faibles = [c for c in cand if c[1] == "faible"]
         if fortes:
             x, _, raison = fortes[0]
-            sortie.append("\nCe contact est la MEME personne qu'un dossier d'un autre reseau (preuve : {}). Reprends son fil :\n{}".format(raison, dossier(x)))
-        elif faibles:
+            sortie.append("\nCe contact est la MEME personne qu'un dossier d'un autre reseau (preuve : {}). Reprends son fil :\n{}".format(raison, dossier(x, court=court)))
+        elif faibles and not court:
             sortie.append("\nPiste de lien entre reseaux, NON prouvee :")
             for x, _, raison in faibles[:2]:
                 sortie.append("  {} ({}). Mets son id dans personne.meme_que SEULEMENT si les derniers messages disent que c'est la meme personne ; sinon laisse vide.\n{}".format(
-                    x.get("nom"), raison, dossier(x)))
+                    x.get("nom"), raison, dossier(x, court=court)))
         else:
             sortie.append("\nPersonne nouvelle : aucun dossier ne la reconnait. Ne reprends aucun fait des autres dossiers.")
-    st = style_de_vj(perso)
+    st = "" if court else style_de_vj(perso)
     if st:
         sortie.append("\n" + st)
     return "\n".join(sortie)
@@ -537,13 +553,15 @@ def verdict_precedent(p, nouveaux_D, consigne):
 def maj(chemin_ecran, chemin_rep, chemin_pers, consigne=""):
     os.makedirs(DOSSIER, exist_ok=True)
     perso = toutes()
-    appli, entete, msgs = lire_ecran(chemin_ecran)
+    horaires = []
+    appli, entete, msgs = lire_ecran(chemin_ecran, horaires)
     info = lire_fichier(chemin_pers, {}) or {}
     if not isinstance(info, dict):
         info = {}
     brouillon = ""
     try:
-        brouillon = open(chemin_rep, encoding="utf-8").read().strip()
+        with open(chemin_rep, encoding="utf-8") as fichier:
+            brouillon = fichier.read().strip()
     except OSError:
         pass
     # 2.54 : l'identite vient de l'ECRAN, jamais du modele seul. Le modele
@@ -595,14 +613,26 @@ def maj(chemin_ecran, chemin_rep, chemin_pers, consigne=""):
         p["comptes"].append({"appli": appli, "nom": tete})
     # Messages : on ajoute ceux qu'on n'a pas encore, dans l'ordre de l'ecran.
     deja = p.setdefault("messages", [])
-    cles = {(m["c"], m["t"]) for m in deja[-80:]}
+    cles = {(m["c"], m["t"], m.get("quand", "")) for m in deja[-80:]}
     nouveaux_D = []
     # Le premier message deja connu aligne l'ecran sur l'historique.
-    for c, t in msgs:
-        if (c, t) in cles:
+    for index, (c, t) in enumerate(msgs):
+        quand = horaires[index] if horaires else ""
+        cle = (c, t[:400], quand)
+        if cle in cles:
             continue
-        deja.append({"c": c, "t": t[:400], "app": appli})
-        cles.add((c, t))
+        message = {"c": c, "t": t[:400], "app": appli}
+        if quand:
+            message["quand"] = quand
+            if (c, t[:400], "") in cles:
+                ancien = next((m for m in reversed(deja) if m["c"] == c and m["t"] == t[:400]
+                               and m.get("app") == appli and not m.get("quand")), None)
+                if ancien:
+                    ancien["quand"] = quand
+                    cles.add(cle)
+                    continue
+        deja.append(message)
+        cles.add(cle)
         if c == "D":
             nouveaux_D.append(t)
     p["messages"] = deja[-300:]

@@ -106,7 +106,7 @@ def remplir(jours):
 
 
 RELU = RACINE / "relu.jsonl"
-LLM_URL = "http://localhost:8000/anthropic/v1/messages"
+LLM_URL = "http://localhost:8010/v1/messages"  # routeur : « quotidien » = modèle général de models-central.json
 CONSIGNE = (
     "Tu juges si un message de USER (utilisateur) corrige une erreur imputable a une SKILL "
     "(un mode d'emploi charge par l'agent avant de travailler).\n"
@@ -168,7 +168,7 @@ def contexte(session, t, extrait):
 
 def appel(texte):
     import urllib.request
-    corps = json.dumps({"model": "claude-sonnet-5-5", "max_tokens": 200, "system": CONSIGNE,
+    corps = json.dumps({"model": "quotidien", "max_tokens": 200, "system": CONSIGNE,
                         "metadata": {"user_id": "systemd:issue-skills-relire"},
                         "messages": [{"role": "user", "content": texte}]}).encode()
     req = urllib.request.Request(LLM_URL, corps, {"content-type": "application/json", "x-api-key": "x",

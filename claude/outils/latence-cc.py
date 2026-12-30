@@ -15,6 +15,8 @@ Usage :
   python3 ~/.claude/outils/latence-cc.py                 # 7 derniers jours
   python3 ~/.claude/outils/latence-cc.py --jours 3 --top 15
   python3 ~/.claude/outils/latence-cc.py --json
+  python3 ~/.claude/outils/latence-cc.py --crochets      # cout des hooks par commande Bash
+  python3 ~/.claude/outils/latence-cc.py --controles     # cout et conclusion de chaque sous-agent (JSON)
 """
 import argparse
 import collections
@@ -330,13 +332,167 @@ def afficher(r):
         print(f"  {x['minutes']} min {'(fond) ' if x['fond'] else ''}{x['commande']}")
 
 
+ETAPES = (  # premier motif trouve gagne ; lu sur la commande Bash
+    ("mise en ligne", r"\blivrer\b(?! --help)|publier\.sh|deployer\.sh"),
+    ("navigateur, captures", r"playwright|recette_\w+\.py|apercu\.py|controle-visuel|\.cjs\b|screenshot|opencli"),
+    ("tests", r"pytest|unittest|check\.sh"),
+    ("attente", r"\bsleep\s+[1-9]\d|\b(?:until|while)\b[^\n]*\bdo\b"),
+)
+
+
+def etape(nom, inp):
+    if nom in ("Agent", "Task"):
+        return "agent de controle"
+    if nom.endswith("__delegate_task"):
+        return "agent de controle"
+    if nom == "Bash" or nom.endswith("__terminal"):  # terminal Hermes relaye par claude-proxy
+        return next((k for k, m in ETAPES if re.search(m, inp.get("command") or "")), "lecture, edition")
+    return "lecture, edition" if nom in ("Read", "Edit", "Write", "Grep", "Glob") else "autre outil"
+
+
+def etapes(motif, jours, top):
+    """Temps ecoule par etape et par demande, pour les sessions dont le dossier contient motif."""
+    lim = time.time() - jours * 86400
+    demandes, cmds, vus = [], [], {}  # vus : une session dupliquee (fork) recopie les evenements d'avant, comptes une fois
+    for f in sorted({os.path.realpath(x) for x in glob.glob(os.path.expanduser("~/.claude/projects/*/*.jsonl"))}):
+        if os.path.getmtime(f) < lim or not re.search(motif, os.path.dirname(f)):
+            continue
+        cur = prev = None; pend = {}
+        for e in lignes(f):
+            t = ts(e)
+            if not t or t < lim or e.get("type") not in ("user", "assistant") or e.get("isSidechain"):
+                continue
+            cle = (e["timestamp"], e["type"])
+            if vus.get(cle, f) != f:
+                cur, prev = next((x for x in reversed(demandes) if x["f"] == os.path.basename(vus[cle])[:8] and x["t"] <= t), None), t
+                continue
+            vus[cle] = f
+            c = (e.get("message") or {}).get("content")
+            blocs = [b for b in c if isinstance(b, dict)] if isinstance(c, list) else [{"type": "text", "text": c or ""}]
+            res = [pend.pop(b["tool_use_id"]) for b in blocs if b.get("type") == "tool_result" and b.get("tool_use_id") in pend]
+            d = max(0, t - prev) if prev else 0
+            if e["type"] == "assistant":
+                if cur:
+                    cur["e"]["modele"] += d
+                for b in blocs:
+                    if b.get("type") == "tool_use":
+                        pend[b["id"]] = (t, b["name"], b.get("input") or {})
+            elif res:
+                for t0, n, inp in res:
+                    if cur:
+                        cur["e"][etape(n, inp)] += d / len(res)
+                        cur["n"][etape(n, inp)] += 1
+                    cmds.append((t - t0, etape(n, inp), os.path.basename(f)[:8], str(inp.get("command") or inp.get("description") or n)))
+            elif not any(b.get("type") == "tool_result" for b in blocs):
+                txt = " ".join(b.get("text") or "" for b in blocs)
+                if "<task-notification>" in txt:
+                    if cur:
+                        cur["e"]["attente du fond"] += d
+                elif not e.get("isMeta") and not e.get("isCompactSummary") and not txt.startswith(("This session is being", "<local-command", "<command-name")):
+                    q = re.sub(r"<system-reminder>.*?</system-reminder>|\s+", " ", txt, flags=re.S).strip()
+                    cur = dict(f=os.path.basename(f)[:8], t=t, q=q, e=collections.Counter(), n=collections.Counter())
+                    demandes.append(cur)
+            prev = t
+    tot, nb = collections.Counter(), collections.Counter()
+    for x in demandes:
+        tot += x["e"]; nb += x["n"]
+    s = sum(tot.values()) or 1
+    print(f"{len(demandes)} demandes, {s / 3600:.1f} h de travail cumule (sessions paralleles additionnees)")
+    for k, v in tot.most_common():
+        print(f"  {k:22} {v / 60:6.0f} min  {100 * v / s:3.0f} %  n={nb[k]}")
+    print("Demandes les plus longues :")
+    for x in sorted(demandes, key=lambda x: -sum(x["e"].values()))[:top]:
+        parts = ", ".join(f"{k} {v / 60:.0f}" for k, v in x["e"].most_common(5))
+        print(f"  {time.strftime('%H:%M', time.localtime(x['t']))} {x['f']} {sum(x['e'].values()) / 60:5.0f} min | {parts} | {x['q'][:110]}")
+    outils = collections.defaultdict(list)
+    for d, _, _, c in cmds:
+        for n in set(re.findall(r"[\w-]+\.(?:py|sh|cjs|mjs)\b|\blivrer\b|\bplaywright\b", c)):
+            outils[n].append(d)
+    print("Scripts cites dans les commandes (une commande peut en citer plusieurs) :")
+    for n, l in sorted(outils.items(), key=lambda x: -sum(x[1]))[:15]:
+        print(f"  {n:28} {sum(l) / 60:5.0f} min  n={len(l)}  mediane {med(l)} s")
+    for k in sorted({c[1] for c in cmds}):
+        l = sorted((c for c in cmds if c[1] == k), key=lambda c: -c[0])
+        print(f"{k} : n={len(l)} mediane {med([c[0] for c in l])} s, p90 {p90([c[0] for c in l])} s")
+        for c in l[:4]:
+            print(f"    {c[0]:5.0f} s {c[2]} {' '.join(c[3].split())[:170]}")
+
+
+def controles(jours):
+    """Agents de controle : cout de chacun et conclusion rendue, pour juger s'ils trouvent de vrais defauts."""
+    lim, tout = time.time() - jours * 86400, []
+    motif = re.compile(r"v[ée]rif|contr[ôo]l|relec|revue|essai|test|audit|juge|preuve", re.I)
+    for meta in {os.path.realpath(x) for x in glob.glob(os.path.expanduser("~/.claude/projects/*/*/subagents/*.meta.json"))}:
+        f = meta[:-len(".meta.json")] + ".jsonl"
+        if not os.path.exists(f) or os.path.getmtime(f) < lim:
+            continue
+        with open(meta) as h:
+            m = json.load(h)
+        usage, texte, modele, temps = {}, "", "?", []
+        for e in lignes(f):
+            t = ts(e)
+            if t:
+                temps.append(t)
+            msg = e.get("message") or {}
+            if e.get("type") == "assistant":
+                modele = msg.get("model") or modele
+                usage[msg.get("id")] = msg.get("usage") or {}  # un meme message est ecrit sur plusieurs lignes
+                texte = "".join(b.get("text", "") for b in msg.get("content") or [] if isinstance(b, dict)) or texte
+        u = collections.Counter()
+        for x in usage.values():
+            u.update({k: v for k, v in x.items() if isinstance(v, int)})
+        if temps:
+            tout.append({"desc": m.get("description", ""), "controle": bool(motif.search(m.get("description", ""))), "modele": modele,
+                         "min": round((temps[-1] - temps[0]) / 60, 1), "appels": len(usage), "neuf": u["input_tokens"] + u["cache_creation_input_tokens"],
+                         "relu": u["cache_read_input_tokens"], "ecrit": u["output_tokens"], "session": f.split("/")[-3][:8], "fin": temps[-1], "texte": texte})
+    print(json.dumps(sorted(tout, key=lambda x: x["fin"]), ensure_ascii=False))
+
+
+def crochets(top):
+    """Cout des hooks d'une commande Bash : seuls, puis tous ensemble comme les lance Claude Code."""
+    from concurrent.futures import ThreadPoolExecutor
+    with open(os.path.expanduser("~/.claude/settings.json")) as f:
+        conf = json.load(f)["hooks"]
+    # Stop, Notification... sont laisses de cote : les lancer enverrait de vrais messages.
+    for ev in ("PreToolUse", "PostToolUse"):
+        cmds = [h["command"] for g in conf.get(ev, []) if re.fullmatch(g.get("matcher") or ".*", "Bash")
+                for h in g["hooks"] if h.get("command")]
+        entree = json.dumps({"session_id": "mesure-hooks", "transcript_path": "/dev/null", "cwd": "/tmp",
+                             "hook_event_name": ev, "tool_name": "Bash", "tool_input": {"command": "ls /tmp"},
+                             "tool_response": {"stdout": "x", "stderr": ""}})
+
+        def duree(c):
+            t = time.time()
+            subprocess.run(c, shell=True, input=entree, text=True, capture_output=True, timeout=30)
+            return 1000 * (time.time() - t)
+        seuls = sorted(((med([duree(c) for _ in range(3)]), c) for c in cmds), reverse=True)
+        ensemble = []
+        for _ in range(3):
+            t = time.time()
+            with ThreadPoolExecutor(len(cmds) or 1) as ex:
+                list(ex.map(duree, cmds))
+            ensemble.append(1000 * (time.time() - t))
+        print(f"{ev} Bash : {len(cmds)} hooks, {med(ensemble)} ms ensemble")
+        for d, c in seuls[:top]:
+            print(f"  {d:6.0f} ms  {c[-90:]}")
+
+
 def main():
     _auto_test()
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--jours", type=float, default=7)
     p.add_argument("--json", action="store_true")
     p.add_argument("--top", type=int, default=10)
+    p.add_argument("--etapes", metavar="MOTIF", help="temps par etape et par demande, sessions dont le dossier contient MOTIF")
+    p.add_argument("--crochets", action="store_true", help="cout des hooks lances a chaque commande Bash")
+    p.add_argument("--controles", action="store_true", help="JSON : cout et conclusion de chaque sous-agent")
     a = p.parse_args()
+    if a.controles:
+        return controles(a.jours)
+    if a.crochets:
+        return crochets(a.top)
+    if a.etapes:
+        return etapes(a.etapes, a.jours, a.top)
     r = mesurer(a.jours, a.top)
     if a.json:
         print(json.dumps(r, ensure_ascii=False, indent=1))

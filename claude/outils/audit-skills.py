@@ -134,8 +134,10 @@ def auditer(f):
         rel = r.relative_to(d)
         if nr > SEUIL_SOMMAIRE and not a_sommaire(t):
             ecarts.append(f"{rel} {nr} lignes sans sommaire")
+        # Un fichier que SKILL.md cite lui-meme reste a un niveau, meme si une autre reference le cite aussi.
         imbriques = [m for m in set(REF_MD.findall(t))
-                     if (r.parent / m).exists() and (r.parent / m) != r]
+                     if (cible := (r.parent / m).resolve()).exists() and cible not in (r.resolve(), f.resolve())
+                     and not (cible.is_relative_to(d.resolve()) and str(cible.relative_to(d.resolve())) in texte)]
         if imbriques:
             ecarts.append(f"{rel} renvoie a {', '.join(sorted(imbriques)[:3])} (2e niveau)")
     return n, ecarts, est_de_vj(f.parent.name) and not any(

@@ -64,6 +64,10 @@ if [ -e /tmp/pixel-voix ]; then
   [ $(( $(date +%s) - DERNIER )) -ge 900 ] || bloque "conversation vocale recente"
 fi
 
+# Une demande ecrite (panneau Conversation) n'a pas de marqueur vocal : elle
+# tient la parole (TOUR). L'installer maintenant couperait sa reponse.
+[ "$("$RACINE/bin/pixel/qg-lecture" etat 2>/dev/null)" != TOUR ] || bloque "demande en cours"
+
 lire_version() {
   adb -s "$ADDR" shell dumpsys package "$APPLI" 2>/dev/null \
     | grep -m1 versionCode | sed 's/.*versionCode=\([0-9]*\).*/\1/'

@@ -239,6 +239,43 @@ def controle_visuel_identique(outils, debut, resultats):
     return ok
 
 
+# Petite retouche d'ecran du QG (accord de USER, 28/12) : la comparaison avant/apres de ses pages, regardee
+# en capture, tient lieu de 2e agent. Au-dela de 3 fichiers, ou hors de web/ : 2e agent comme partout.
+APERCU = re.compile(r"^\s*(?:\S*python\S*\s+)?(?:\S*/)?apercu\.py\s+(?=[^|;&<>`]*--comparer\s)(?=[^|;&<>`]*--modifs\b)")
+APERCU_OK = re.compile(r"^\d+ écart\(s\)$", re.M)  # « IDENTIQUE » : la retouche ne se voit pas, ou la reference est trop tardive
+APERCU_KO = re.compile(r"· ERREUR|ÉCHEC|REFUSÉ|lectures sans donnée")
+APERCU_PAGE = re.compile(r"^([\w-]+) +(\d+) .*· [1-9]\d* écart\(s\)", re.M)
+ECRAN_QG = re.compile(r"/outils/cockpit[\w-]*/web/[\w./-]+\.(?:css|js)$")
+# (chemin complet exige : un web/x.css relatif ne dit pas de quel projet il vient)
+# ecritures dont la cible ne se lit pas dans la commande
+ECRIT_CACHE = re.compile(r"^\s*(?:sudo\s+)?(?:cp|mv|ln|rsync|install|patch|tar|unzip|dd|git\s+(?:-C\s+\S+\s+)?(?:apply|am|checkout|restore|stash|reset|cherry-pick|revert))\b")
+
+
+def retouche_ecran_qg(outils, idx, resultats):
+    noms = set()
+    for i in idx:
+        nom, e = outils[i]
+        cmd = str(e.get("command", ""))
+        noms |= set(NOM_CODE.findall(cmd) + CHEMIN_CODE.findall(cmd)) if nom == "Bash" else set()
+        noms |= set(_modifs([outils[i]])[1])
+    noms = {n for n in noms if not any(j in n for j in JETABLE)}
+    if not noms or len({os.path.basename(n) for n in noms}) > 3 or not all(ECRAN_QG.search(n) for n in noms):
+        return False
+    cmds = [str(e.get("command", "")) for n, e in outils if n == "Bash"]
+    if any(ECRIT_CACHE.search(s) for c in cmds for s in segments(c)):
+        return False
+    captures = set()
+    for i in range(idx[-1] + 1, len(outils)):
+        nom, e = outils[i]
+        err, sortie = (resultats or {}).get(i, (True, ""))
+        if nom == "Bash" and any(APERCU.search(s) for s in segments(str(e.get("command", "")))):
+            bon = not err and APERCU_OK.search(sortie) and not APERCU_KO.search(sortie)
+            captures = {f"{p}-{w}.png" for p, w in APERCU_PAGE.findall(sortie)} if bon else set()
+        elif nom == "Read" and not err and os.path.basename(str(e.get("file_path", ""))) in captures:
+            return True
+    return False
+
+
 REPARE = re.compile(r"\b(corrig[ée]e?s?|r[ée]gl[ée]e?s?|r[ée]solue?s?|r[ée]par[ée]e?s?)\b", re.I)
 
 
@@ -298,7 +335,7 @@ def decision(texte, outils, resultats=None, demande="", agents=None):
     # Les tests de l'auteur partagent ses angles morts : vert ici, panne en prod
     # (USER, 03/12). Une annonce exige un 2e agent qui essaie la vraie cible.
     # Un 2e agent qui relit seulement le code ne prouve rien : il doit avoir lance une commande.
-    if not controle_visuel_identique(outils, idx[-1], resultats) and not any(
+    if not controle_visuel_identique(outils, idx[-1], resultats) and not retouche_ecran_qg(outils, idx, resultats) and not any(
             outils[i][0] in ("Agent", "Task") and verifications((agents or {}).get(i, []), -1) for i in verifs):
         return m.group(0), fichier, "seul"
     voulus = lieux(demande)
@@ -354,7 +391,10 @@ def main():
         "seul": "seuls tes propres tests l'ont verifie, et ils partagent tes angles morts. "
                 "Lance un 2e agent (outil Agent, model sonnet) qui essaie la vraie cible "
                 "(service, URL, Telegram) sans lire ton test, puis cite son resultat. "
-                "Un 2e agent qui relit seulement le code ne compte pas : il doit lancer une commande.",
+                "Un 2e agent qui relit seulement le code ne compte pas : il doit lancer une commande. "
+                "Econome : lance-le une seule fois, en dernier, tous scripts d'essai deja ecrits ; s'il est deja passe, "
+                "ne lui donne que ce qui a change depuis, avec le risque precis a essayer. "
+                "Pour un rendu, `controle-visuel comparer` identique suffit, sans agent.",
         "muet": "ta reponse ne dit pas comment ni ou tu l'as verifie. "
                 "Regle apprise : dis ou tu as verifie (commande, resultat, endroit).",
     }.get(motif) or (

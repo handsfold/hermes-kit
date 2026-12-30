@@ -11,3 +11,4 @@ presentation-styling
 vibe-to-agentic-framework
 agent-browser            # paquet vercel-labs, corps non retouche
 agent-reach              # paquet Panniantong/Agent-Reach (description adaptee par USER, corps tiers)
+design-taste-frontend    # paquet tasteskill 2.5.1, qui interdit de modifier ses fichiers
