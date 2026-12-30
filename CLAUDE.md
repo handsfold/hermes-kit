@@ -5,7 +5,7 @@
 > reprend que ce qui est propre à hermes-kit. Cible : 200 lignes maximum,
 > le reste part en `.claude/rules/` avec un frontmatter `paths:`.
 
-## Avant toute livraison
+## Avant une livraison critique (paiement, connexion, données de clients, suppression)
 
 ```bash
 scripts/check.sh            # LE filet, à lancer à la main
