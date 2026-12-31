@@ -47,7 +47,7 @@ DEFAUT = {"actif": True, "timeout": 15, "min_mots": 3,
           # -notools: the proxy runs claude -p without tools, CLAUDE.md nor hooks.
           # Bench of 20 calls (2026-10-25): same choices, cache written 540
           # tokens instead of 24 900, 0.003 $ instead of 0.065 $, 3.9 s instead of 5.1 s.
-          "modele": "claude-sonnet-5-5-notools",
+          "modele": "claude-sonnet-5-6-notools",
           # Via le routeur 8010 (USER, 27/11) : ses redirections changent le fournisseur a chaud.
           "url": "http://localhost:8010/anthropic/v1/messages"}
 
