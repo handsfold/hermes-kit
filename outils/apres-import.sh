@@ -66,6 +66,10 @@ if [ -d "$APP/src/com" ]; then
     rmdir "$(dirname "$d")"
   done
 fi
+# Les chemins des classes generees suivent le package Java, pas le dossier exporte.
+if [ -f "$APP/construire.sh" ]; then
+  sed -i -E 's|src/com/[^/]+/pixelgarde/|src/com/hermeskit/pixelgarde/|g' "$APP/construire.sh"
+fi
 for f in "$APP"/skin-*.png; do
   [ -f "$f" ] && mv -f "$f" "$APP/skin.png"
 done

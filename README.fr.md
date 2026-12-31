@@ -2,11 +2,11 @@
   <img src="docs/handsfold-avatar.png" width="96" alt="HandsFold">
 </p>
 
-<h1 align="center">hermes-kit</h1>
+<h1 align="center">Hermes Kit - Un QG pour Hermes Agent</h1>
 
 <p align="center">
   <b>Ton propre agent IA sur Telegram, installé en une commande.</b><br>
-  Hermes Agent + Claude Code, réglés et branchés ensemble. Rien à configurer à la main.
+  Inspiré de T3 Code, conçu pour Hermes Agent.
 </p>
 
 <p align="center">
@@ -16,6 +16,7 @@
 </p>
 
 <p align="center">
+  <a href="#en-images">En images</a> ·
   <a href="#démarrage-rapide">Démarrage</a> ·
   <a href="#ce-que-tu-obtiens">Ce que tu obtiens</a> ·
   <a href="#comment-ça-marche">Fonctionnement</a> ·
@@ -26,14 +27,26 @@
 
 ---
 
-Tu parles à ton agent dans Telegram. Il répond, travaille sur ta machine et range
-ses tâches par sujets. Derrière tournent [Hermes Agent](https://github.com/NousResearch/hermes-agent)
-et ton propre abonnement [Claude Code](https://claude.com/claude-code), avec des
-skills, des hooks et des garde-fous testés chaque jour.
+Hermes Kit reprend l'idée de [T3 Code](https://t3.codes/). L'agent tourne sur ta
+machine et utilise ton abonnement. Le kit applique ce principe à Hermes Agent avec
+Claude Code, un QG Telegram organisé par sujets, des tâches planifiées et un essai
+automatique des nouvelles versions d'Hermes.
 
 **Aucune clé d'API à acheter.** Le kit utilise l'abonnement Claude Code que tu paies déjà.
 
+## En images
+
+**Menu de commandes Telegram.** Retrouve les commandes par catégorie et règle l'effort de réflexion par sujet. L'aperçu reprend les boutons générés par le plugin `/menu` du kit.
+
+![Catégories de commandes Telegram et réglage du niveau de réflexion](docs/screenshots/telegram-menu-fr.png)
+
+**Creeper sur Android.** Ouvre la bulle par-dessus une autre appli ou lance la lecture d'un rapport depuis une notification. Ces captures viennent d'un projet fictif sur un émulateur Android.
+
+<img src="docs/screenshots/creeper-menu.png" alt="Menu flottant de Creeper sur Android" width="275"> <img src="docs/screenshots/creeper-report.png" alt="Notification Creeper avec un bouton pour lire le rapport" width="430">
+
 ## Démarrage rapide
+
+L'installateur configure Hermes Agent, l'intégration Claude Code et le QG Telegram ensemble. Prévois de te connecter à Claude Code et de créer ton bot Telegram.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/handsfold/hermes-kit/master/install/install.sh | bash
@@ -53,6 +66,7 @@ Relancer la commande est sans risque : chaque étape déjà faite est sautée.
 ## Ce que tu obtiens
 
 - **Un QG privé dans Telegram.** 3 sujets (QG, Coach, Idées), créés par Hermes lui-même. Ni groupe, ni réglage à la main.
+- **Creeper pour Android (facultatif).** Le code de la bulle flottante est fourni. [Voir les prérequis](install/README.md#creeper-optional).
 - **Le Hermes officiel**, épinglé au tag testé `v2026.9.14`. Son code n'est pas modifié.
 - **Un proxy local** qui fait tourner Hermes sur ton abonnement Claude Code ([claude-proxy](https://github.com/Topxl/claude-proxy)).
 - **28 skills** prêtes, et un **aiguilleur** qui choisit la bonne avant que le modèle lise ton message.
@@ -142,6 +156,8 @@ Détail pas à pas : [`install/README.md`](install/README.md).
 | `docs/` | Guides, par exemple [mettre Hermes à jour sans risque](docs/mise-a-jour-hermes.md) |
 
 ## FAQ
+
+**J'utilise déjà Hermes. Comment ajouter cette interface ?** L'installateur crée le QG Telegram et sauvegarde ta configuration avant d'écrire les réglages du kit. L'APK de Creeper se compile à part.
 
 **Est-ce que ça modifie Hermes ?** Non. Hermes s'installe depuis son tag officiel. La série de patchs existe, mais seulement avec `HK_PATCHES=1`.
 

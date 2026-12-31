@@ -110,9 +110,10 @@ cas $V REFUS "{\"nom\":\"verification lancee en arriere-plan (nohup), non lue\",
 cas $V PASSE "{\"nom\":\"script de test ecrit dans /tmp, code livre non touche\",\"texte\":\"C'est en ligne.\",\"outils\":[[\"Bash\",{\"command\":\"cat > /tmp/cap.mjs <<EOF\\nx\\nEOF\\nnode /tmp/cap.mjs\"}]]}"
 cas $V REFUS "{\"nom\":\"texte d'un heredoc vers un .md n'est pas une verification\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"cat >> notes.md <<'E'\\nmake deploy\\nlancer le test\\nE\"}]]}"
 
-# porte du 2e agent (03/12)
-cas $V REFUS "{\"nom\":\"pytest de l'auteur seul\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"pytest -q\"},\"3 passed\"]]}"
-cas $V REFUS "{\"nom\":\"2e agent qui relit seulement\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"pytest -q\"}],[\"Agent\",{\"prompt\":\"relis\",\"essai\":[[\"Read\",{\"file_path\":\"app.py\"}],[\"Bash\",{\"command\":\"cat app.py\"}]]}]]}"
+# porte du 2e agent (03/12), reservee au critique depuis le 31/12
+cas $V PASSE "{\"nom\":\"changement courant : un essai de l'auteur suffit (USER, 31/12)\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"pytest -q\"},\"3 passed\"]]}"
+cas $V REFUS "{\"nom\":\"pytest de l'auteur seul sur du critique\",\"texte\":\"$OK\",\"outils\":[[\"Edit\",{\"file_path\":\"/srv/projet/auth.py\",\"old_string\":\"a\",\"new_string\":\"b\"}],[\"Bash\",{\"command\":\"pytest -q\"},\"3 passed\"]]}"
+cas $V REFUS "{\"nom\":\"2e agent qui relit seulement\",\"texte\":\"$OK\",\"outils\":[[\"Edit\",{\"file_path\":\"/srv/projet/auth.py\",\"old_string\":\"a\",\"new_string\":\"b\"}],[\"Bash\",{\"command\":\"pytest -q\"}],[\"Agent\",{\"prompt\":\"relis\",\"essai\":[[\"Read\",{\"file_path\":\"app.py\"}],[\"Bash\",{\"command\":\"cat app.py\"}]]}]]}"
 cas $V PASSE "{\"nom\":\"pytest puis 2e agent qui lance la cible\",\"texte\":\"$OK\",\"outils\":[$EDIT,[\"Bash\",{\"command\":\"pytest -q\"}],$CONTRE]}"
 J=$(mktemp -d)/cache/scratch; mkdir -p "$J"
 printf "open('/srv/app.py','w').write('x')\n" > "$J/patch.py"

@@ -30,9 +30,10 @@ refusee si :
      « dis ou tu as verifie »).
   8. la reponse annonce « regle » ET avoue « pas encore verifie » : USER lit la
      tete (cas du [SILENT] du 13/10, 19:07).
-  9. aucun 2e agent (Agent/Task) n'a verifie apres la modification : les tests
-     de l'auteur partagent ses angles morts, verts ici et en panne en prod
-     (USER, 03/12 ; EvilGenie arXiv 2511.21654, arXiv 2610.14629).
+  9. changement CRITIQUE seulement (paiement, connexion, donnees de clients,
+     suppression ; USER, 31/12) : aucun 2e agent (Agent/Task) n'a verifie apres la
+     modification. Changement courant : l'essai de l'auteur suffit.
+     Registre : contexte/methodes/registre-controles.md.
 Echappatoire : dire que ce n'est pas verifie SANS annoncer de reussite
 (« correctif pose, non verifie »), ou VERIF_ANNONCE_OFF=1. Un seul refus par tour
 (stop_hook_active), fail-open sur toute erreur. Journal : ~/.claude/hooks/refus.log
@@ -239,39 +240,30 @@ def controle_visuel_identique(outils, debut, resultats):
     return ok
 
 
-# Petite retouche d'ecran du QG (accord de USER, 28/12) : la comparaison avant/apres de ses pages, regardee
-# en capture, tient lieu de 2e agent. Au-dela de 3 fichiers, ou hors de web/ : 2e agent comme partout.
-APERCU = re.compile(r"^\s*(?:\S*python\S*\s+)?(?:\S*/)?apercu\.py\s+(?=[^|;&<>`]*--comparer\s)(?=[^|;&<>`]*--modifs\b)")
-APERCU_OK = re.compile(r"^\d+ écart\(s\)$", re.M)  # « IDENTIQUE » : la retouche ne se voit pas, ou la reference est trop tardive
-APERCU_KO = re.compile(r"· ERREUR|ÉCHEC|REFUSÉ|lectures sans donnée")
-APERCU_PAGE = re.compile(r"^([\w-]+) +(\d+) .*· [1-9]\d* écart\(s\)", re.M)
-ECRAN_QG = re.compile(r"/outils/cockpit[\w-]*/web/[\w./-]+\.(?:css|js)$")
-# (chemin complet exige : un web/x.css relatif ne dit pas de quel projet il vient)
-# ecritures dont la cible ne se lit pas dans la commande
-ECRIT_CACHE = re.compile(r"^\s*(?:sudo\s+)?(?:cp|mv|ln|rsync|install|patch|tar|unzip|dd|git\s+(?:-C\s+\S+\s+)?(?:apply|am|checkout|restore|stash|reset|cherry-pick|revert))\b")
+# Seuls ces changements exigent un 2e agent (USER, 31/12). Nom du fichier modifie, ou contenu ecrit.
+CRITIQUE_NOM = re.compile(
+    r"paiement|payment|stripe|checkout|billing|factur|abonnement|subscription|(?<![a-z])auth(?![a-z])"
+    r"|(?:use|require)auth|auth(?:middleware|provider|guard)|oauth|authentifi|authenticat|connexion|login"
+    r"|password|mot[-_]de[-_]passe|customers|(?<![a-z])clients(?![a-z])", re.I)
+CRITIQUE_CONTENU = re.compile(
+    r"\bDELETE\s+FROM\b|\bDROP\s+(?:TABLE|DATABASE)\b|\bTRUNCATE\s+TABLE\b|\bshutil\.rmtree\(|\brm\s+-\w*r\w*\s"
+    r"|\bset_cookie\(|\b(?:verify|check)_(?:token|password)\b|\bstripe\.\w", re.I)
 
 
-def retouche_ecran_qg(outils, idx, resultats):
-    noms = set()
+def critique(outils, idx):
     for i in idx:
         nom, e = outils[i]
         cmd = str(e.get("command", ""))
-        noms |= set(NOM_CODE.findall(cmd) + CHEMIN_CODE.findall(cmd)) if nom == "Bash" else set()
-        noms |= set(_modifs([outils[i]])[1])
-    noms = {n for n in noms if not any(j in n for j in JETABLE)}
-    if not noms or len({os.path.basename(n) for n in noms}) > 3 or not all(ECRAN_QG.search(n) for n in noms):
-        return False
-    cmds = [str(e.get("command", "")) for n, e in outils if n == "Bash"]
-    if any(ECRIT_CACHE.search(s) for c in cmds for s in segments(c)):
-        return False
-    captures = set()
-    for i in range(idx[-1] + 1, len(outils)):
-        nom, e = outils[i]
-        err, sortie = (resultats or {}).get(i, (True, ""))
-        if nom == "Bash" and any(APERCU.search(s) for s in segments(str(e.get("command", "")))):
-            bon = not err and APERCU_OK.search(sortie) and not APERCU_KO.search(sortie)
-            captures = {f"{p}-{w}.png" for p, w in APERCU_PAGE.findall(sortie)} if bon else set()
-        elif nom == "Read" and not err and os.path.basename(str(e.get("file_path", ""))) in captures:
+        noms = set(_modifs([outils[i]])[1])
+        if nom == "Bash":
+            noms |= set(NOM_CODE.findall(cmd) + CHEMIN_CODE.findall(cmd))
+        # deux derniers segments : un dossier « clients/ » compte, pas la racine du projet
+        if any(CRITIQUE_NOM.search("/".join(n.split("/")[-2:])) for n in noms if not any(j in n for j in JETABLE)):
+            return True
+        blocs = [e] + [x for x in e.get("edits") or [] if isinstance(x, dict)]
+        ecrit = "\n".join(str(b.get(c, "")) for b in blocs for c in ("old_string", "new_string", "content"))
+        # en Bash, seul le texte des heredocs est du code ecrit : un « rm -rf » de menage n'en est pas
+        if CRITIQUE_CONTENU.search(ecrit) or any(CRITIQUE_CONTENU.search(h.group(0)) for h in HEREDOC.finditer(cmd)):
             return True
     return False
 
@@ -332,10 +324,10 @@ def decision(texte, outils, resultats=None, demande="", agents=None):
             r"<title>[^<]*(?:connexion|login|sign in)[^<]*</title>|(?:connexion|login|sign in)\s+(?:required|page)",
             sortie or "", re.I):
         return m.group(0), fichier, "preuve_insuffisante"
-    # Les tests de l'auteur partagent ses angles morts : vert ici, panne en prod
-    # (USER, 03/12). Une annonce exige un 2e agent qui essaie la vraie cible.
+    # Changement critique : les tests de l'auteur partagent ses angles morts, il faut
+    # un 2e agent qui essaie la vraie cible. Ailleurs, un essai suffit (USER, 31/12).
     # Un 2e agent qui relit seulement le code ne prouve rien : il doit avoir lance une commande.
-    if not controle_visuel_identique(outils, idx[-1], resultats) and not retouche_ecran_qg(outils, idx, resultats) and not any(
+    if critique(outils, idx) and not controle_visuel_identique(outils, idx[-1], resultats) and not any(
             outils[i][0] in ("Agent", "Task") and verifications((agents or {}).get(i, []), -1) for i in verifs):
         return m.group(0), fichier, "seul"
     voulus = lieux(demande)
@@ -388,7 +380,8 @@ def main():
         "contradiction": "tu ecris aussi que ce n'est pas verifie. USER lit la premiere phrase : "
                          "ne dis pas « regle » avant la preuve. Ecris « correctif pose, pas encore "
                          "verifie : <ce qui manque> », ou verifie d'abord.",
-        "seul": "seuls tes propres tests l'ont verifie, et ils partagent tes angles morts. "
+        "seul": "changement critique (paiement, connexion, donnees de clients ou suppression) : "
+                "seuls tes propres tests l'ont verifie, et ils partagent tes angles morts. "
                 "Lance un 2e agent (outil Agent, model sonnet) qui essaie la vraie cible "
                 "(service, URL, Telegram) sans lire ton test, puis cite son resultat. "
                 "Un 2e agent qui relit seulement le code ne compte pas : il doit lancer une commande. "

@@ -8,8 +8,7 @@ agent.restart_drain_timeout: 20
 agent.gateway_notify_interval: 300
 agent.gateway_timeout: 1800
 compression:
-  cold_after_seconds: 3600
-  cold_threshold: 0.125
+  abort_on_summary_failure: true
   context_timeout_seconds: 420
   context_total_ceiling_seconds: 1800
   enabled: true

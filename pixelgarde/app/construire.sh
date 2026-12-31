@@ -23,7 +23,7 @@ mkdir -p "$T/gen"
 # avis.xml), le code doit nommer ses ressources. Sans R.java il faudrait passer
 # par getIdentifier, qui echoue en silence a l'execution au lieu d'echouer ici.
 javac -nowarn -source 8 -target 8 -bootclasspath "$AJ" -cp "$AJ" \
-    -d "$T/classes" src/com/poste/pixelgarde/*.java "$T"/gen/com/poste/pixelgarde/R.java
+    -d "$T/classes" src/com/hermeskit/pixelgarde/*.java "$T"/gen/com/poste/pixelgarde/R.java
 "$BT/d8" --lib "$AJ" --min-api 26 --output "$T" "$T"/classes/com/poste/pixelgarde/*.class
 cp "$T/base.apk" "$T/unsigned.apk"
 (cd "$T" && zip -q -j unsigned.apk classes.dex)

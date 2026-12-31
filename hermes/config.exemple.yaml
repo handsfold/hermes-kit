@@ -352,11 +352,10 @@ tool_budget:
     web_extract: 16000
     kanban_show: 20000
 compression:
+  abort_on_summary_failure: true
   idle_compact_after_seconds: 3600
   proactive_prune_tokens: 60000
   proactive_prune_min_reclaim_tokens: 20000
-  cold_after_seconds: 3600
-  cold_threshold: 0.125
   context_timeout_seconds: 420
   context_total_ceiling_seconds: 1800
   enabled: true
