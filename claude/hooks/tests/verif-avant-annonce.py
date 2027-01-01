@@ -34,13 +34,13 @@ ESSAI = [("Bash", {"command": "curl -s http://127.0.0.1:8080/etat"})]
 
 def test_second_agent_that_only_reads_is_refused():
     # Limite du 03/12 : un 2e agent qui relit le code sans rien lancer ne prouve rien.
-    tools = [("Edit", {"file_path": "app.py"}), ("Bash", {"command": "pytest -q"}), CONTRE]
+    tools = [("Edit", {"file_path": "auth.py"}), ("Bash", {"command": "pytest -q"}), CONTRE]
     lecture = {2: [("Bash", {"command": "cat app.py"}), ("Read", {"file_path": "app.py"})]}
     assert hook.decision(ANNONCE, tools, {1: (False, "1 passed"), 2: (False, "ok")}, agents=lecture)[-1] == "seul"
 
 
 def test_second_agent_without_transcript_is_refused():
-    tools = [("Edit", {"file_path": "app.py"}), ("Bash", {"command": "pytest -q"}), CONTRE]
+    tools = [("Edit", {"file_path": "auth.py"}), ("Bash", {"command": "pytest -q"}), CONTRE]
     assert hook.decision(ANNONCE, tools, {1: (False, "1 passed"), 2: (False, "ok")}, agents={})[-1] == "seul"
 
 
@@ -81,7 +81,7 @@ def test_scratch_probe_that_only_reads_is_ignored(tmp_path):
 
 def test_own_pytest_alone_is_refused():
     # Le test de l'auteur partage ses angles morts (USER, 03/12) : il faut un 2e agent.
-    tools = [("Edit", {"file_path": "app.py"}), ("Bash", {"command": "pytest -q"})]
+    tools = [("Edit", {"file_path": "auth.py"}), ("Bash", {"command": "pytest -q"})]
     assert hook.decision(ANNONCE, tools, {1: (False, "1 passed")})[-1] == "seul"
 
 
@@ -107,6 +107,8 @@ def test_main_returns_expected_codes_with_mocked_transcript_and_journal():
         ([('Edit', {'file_path': 'app.py'}), ('Bash', {'command': 'curl https://exemple.tld'})],
          {1: (False, 'HTTP 200 <title>Connexion</title>')}, 2),
         ([('Edit', {'file_path': 'app.py'}), ('Bash', {'command': 'pytest -q'})],
+         {1: (False, '1 passed')}, 0),
+        ([('Edit', {'file_path': 'auth.py'}), ('Bash', {'command': 'pytest -q'})],
          {1: (False, '1 passed')}, 2),
         ([('Edit', {'file_path': 'app.py'}), ('Bash', {'command': 'pytest -q'}), CONTRE],
          {1: (False, '1 passed'), 2: (False, 'ok sur la cible')}, 0),
@@ -134,8 +136,12 @@ def io_string_input():
     return StringIO(json.dumps({'last_assistant_message': ANNONCE, 'transcript_path': 'mock'}))
 
 
-def _cv(cmd, sortie, err=False):
-    return [("Edit", {"file_path": "app.css"}), ("Bash", {"command": cmd})], {1: (err, sortie)}
+def _cv(cmd, sortie, err=False, fichier="app.css"):
+    return [("Edit", {"file_path": fichier}), ("Bash", {"command": cmd})], {1: (err, sortie)}
+
+
+def _cv_critique(cmd, sortie):
+    return _cv(cmd, sortie, fichier="checkout.css")
 
 
 def test_controle_visuel_identique_replaces_second_agent():
@@ -149,71 +155,37 @@ def test_controle_visuel_ecart_is_refused():
 
 
 def test_controle_visuel_recaptured_reference_is_not_proof():
-    tools, res = _cv("controle-visuel comparer https://x.com --profil p", "sortie: /tmp/cv  identique")
+    tools, res = _cv_critique("controle-visuel comparer https://x.com --profil p", "sortie: /tmp/cv  identique")
     tools.insert(1, ("Bash", {"command": "controle-visuel capturer https://x.com --profil p"}))
     res = {2: res[1]}
     assert hook.decision(ANNONCE, tools, res)[-1] == "seul"
 
 
-if __name__ == '__main__':
-    tests = [(name, test) for name, test in list(globals().items()) if name.startswith('test_')]
-    for name, test in tests:
-        test()
-        print('PASS', name)
-    print('TOTAL', len(tests))
-
-
 def test_controle_visuel_fake_echo_is_not_proof():
-    tools, res = _cv('echo "controle-visuel comparer x"; echo "sortie: /t  identique"', "sortie: /t  identique")
+    tools, res = _cv_critique('echo "controle-visuel comparer x"; echo "sortie: /t  identique"', "sortie: /t  identique")
     assert hook.decision(ANNONCE, tools, res)[-1] in ("rien", "seul")
 
 
 def test_controle_visuel_non_identique_text_is_not_proof():
-    tools, res = _cv("controle-visuel comparer https://x.com --profil p", "d: ok\nnon identique")
+    tools, res = _cv_critique("controle-visuel comparer https://x.com --profil p", "d: ok\nnon identique")
     assert hook.decision(ANNONCE, tools, res)[-1] == "seul"
 
 
-def _retouche(fichiers=("/x/outils/cockpit-a/web/vues/carte.css",), sortie="activite        390     5 éléments · 2 écart(s) {}\n2 écart(s)", regarde=True, avant=None, image="activite-390.png"):
-    tools = [("Edit", {"file_path": f}) for f in fichiers]
-    if avant:
-        tools.insert(0, ("Bash", {"command": avant}))
-    n = len(tools)
-    tools.append(("Bash", {"command": "cd /x/outils/cockpit-a && ./apercu.py /tmp/apres --modifs --comparer /tmp/avant"}))
-    if regarde:
-        tools.append(("Read", {"file_path": "/tmp/apres/" + image}))
-    return hook.decision(ANNONCE, tools, {n: (False, sortie), n + 1: (False, "image")})
+def _seul(outil, entree):
+    r = hook.decision(ANNONCE, [(outil, entree), ("Bash", {"command": "pytest -q"})], {1: (False, "1 passed")})
+    return bool(r) and r[-1] == "seul"
 
 
-def test_retouche_ecran_qg_comparee_et_regardee_suffit():
-    assert _retouche() is None
+def test_changement_courant_passe_apres_un_seul_essai():
+    # USER, 31/12 : ni second agent ni relecture hors du critique.
+    for f in ("app.py", "/x/outils/cockpit/web/vues/chat.css", "auteur.py", "author.js", "client.py", "session.py", "/x/author/page.tsx"):
+        assert not _seul("Edit", {"file_path": f, "old_string": "a", "new_string": "b"}), f
+    assert not _seul("Bash", {"command": "sed -i 's/a/b/' /srv/app.py && rm -r build"})
 
 
-def test_retouche_ecran_qg_incomplete_demande_un_second_agent():
-    web = "/x/outils/cockpit/web/vues/"
-    for cas in (dict(regarde=False),
-                dict(sortie="activite 390 · ERREUR ['x']\n2 écart(s)"),
-                dict(sortie="rien"),
-                dict(sortie="activite        390     5 éléments · 0 écart(s) {}\nIDENTIQUE"),
-                dict(image="logo.png"),
-                dict(avant="cp /tmp/s.py /x/outils/cockpit/serveur.py"),
-                dict(avant="git apply /tmp/p.diff"),
-                dict(fichiers=("/x/outils/cockpit/qg_central/noyau.py",)),
-                dict(fichiers=("/x/autre/web/a.css",)),
-                dict(fichiers=(web + "a.css", "/x/outils/cockpit/serveur.py")),
-                dict(fichiers=tuple(web + c + ".css" for c in "abcd"))):
-        assert _retouche(**cas)[-1] == "seul", cas
-
-
-def test_retouche_ecran_qg_modifiee_apres_la_comparaison_est_refusee():
-    tools = [("Edit", {"file_path": "/x/outils/cockpit/web/a.css"}), ("Bash", {"command": "./apercu.py /tmp/b --modifs --comparer /tmp/a"}),
-             ("Read", {"file_path": "/tmp/b/x.png"}), ("Edit", {"file_path": "/x/outils/cockpit/web/a.css"}), ("Bash", {"command": "./publier.sh x"})]
-    assert hook.decision(ANNONCE, tools, {1: (False, "1 écart(s)"), 2: (False, ""), 4: (False, "ok")})[-1] == "seul"
-
-
-def test_retouche_chemin_relatif_est_refusee():
-    # y compris quand le meme tour contient une vraie retouche du QG
-    for avant in ("cd /x/boutique && sed -i 's/a/b/' web/paiement.js",
-                  "cd /x/outils/cockpit-a; git status; cd /x/boutique; sed -i 's/a/b/' web/paiement.js"):
-        assert _retouche(avant=avant)[-1] == "seul", avant
-        assert _retouche(fichiers=(), avant=avant)[-1] == "seul", avant
-    assert _retouche(fichiers=(), avant="sed -i 's/a/b/' /x/outils/cockpit-a/web/a.css") is None
+def test_changement_critique_exige_un_second_agent():
+    for f in ("paiement.js", "/x/api/checkout/route.ts", "auth.py", "useAuth.ts", "login.tsx", "/x/clients/liste.py", "oauth.py"):
+        assert _seul("Edit", {"file_path": f, "old_string": "a", "new_string": "b"}), f
+    assert _seul("Edit", {"file_path": "app.py", "old_string": "a", "new_string": "x\nDELETE FROM commandes"})
+    assert _seul("MultiEdit", {"file_path": "app.py", "edits": [{"old_string": "a", "new_string": "shutil.rmtree(d)"}]})
+    assert _seul("Bash", {"command": "sed -i 's/a/b/' /srv/web/paiement.js"})

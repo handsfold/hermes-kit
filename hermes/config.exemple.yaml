@@ -110,6 +110,7 @@ agent:
     auto: high
     gpt-6-luna: low
     claude-sonnet-5-5: low
+    claude-sonnet-5-6: low
   restart_after_turn_timeout: 20
   restart_drain_timeout: 20
   service_tier: ''
@@ -352,11 +353,10 @@ tool_budget:
     web_extract: 16000
     kanban_show: 20000
 compression:
+  abort_on_summary_failure: true
   idle_compact_after_seconds: 3600
   proactive_prune_tokens: 60000
   proactive_prune_min_reclaim_tokens: 20000
-  cold_after_seconds: 3600
-  cold_threshold: 0.125
   context_timeout_seconds: 420
   context_total_ceiling_seconds: 1800
   enabled: true
@@ -1230,7 +1230,7 @@ providers:
     discover_models: false
     extra_headers:
       X-Groupe: claude
-    model: claude-sonnet-5-5
+    model: claude-sonnet-5-6
     models:
       claude-fable-5-1:
         context_length: 200000
@@ -1242,9 +1242,13 @@ providers:
         context_length: 200000
       claude-opus-5:
         context_length: 250000
+      claude-opus-5-6:
+        context_length: 250000
       claude-opus-5-5:
         context_length: 250000
       claude-sonnet-4-5:
+        context_length: 200000
+      claude-sonnet-5-6:
         context_length: 200000
       claude-sonnet-5-5:
         context_length: 200000
@@ -1278,11 +1282,15 @@ providers:
         context_length: 1048576
       claude-opus-5:
         context_length: 1048576
+      claude-opus-5-6:
+        context_length: 1048576
       claude-opus-5-5:
         context_length: 1048576
       claude-sonnet-4-6:
         context_length: 1048576
       claude-sonnet-5:
+        context_length: 1048576
+      claude-sonnet-5-6:
         context_length: 1048576
       claude-sonnet-5-5:
         context_length: 1048576

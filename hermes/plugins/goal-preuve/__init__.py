@@ -9,7 +9,7 @@ manque, on journalise et on laisse le comportement d'origine).
    ``verif_progress.py <PROGRESS.md>`` ; le prompt de depart explique le format.
 2. PROGRESS.md : la gate echoue tant qu'une case ``- [ ]`` reste ouverte,
    qu'il n'y a pas de preuve, ou qu'une preuve echoue.
-3. Verificateur neuf : quand le juge dit « done », un ``claude -p`` sans
+3. Verificateur neuf, critique seulement (USER, 31/12) : quand le juge dit « done », un ``claude -p`` sans
    historique, en lecture seule, relit le travail et rend VERDICT OK ou KO.
    KO = le goal repart avec ses raisons comme consigne.
 4. Juge : celui du moteur, sur le modele du topic (``auxiliary.goal_judge`` en
@@ -105,6 +105,20 @@ def est_libre(goal: str) -> bool:
     return LIBRE in (goal or "").lower()
 
 
+# USER, 31/12 : second agent reserve au critique ; ailleurs les preuves par commande suffisent.
+CRITIQUE = re.compile(
+    r"paiement|paye[rz]|factur|abonnement|stripe|checkout|connexion|authentif|oauth|login|mot de passe"
+    r"|donn[ée]es? (?:de |des )?(?:clients?|utilisateurs?)|supprim|suppression|effacer|migration", re.I)
+
+
+def est_critique(goal: str, progress: Path) -> bool:
+    try:
+        suivi = progress.read_text(encoding="utf-8")
+    except OSError:
+        suivi = ""
+    return bool(CRITIQUE.search(f"{goal}\n{suivi}"))
+
+
 def a_notre_gate(state) -> bool:
     return any(MARQUEUR in (getattr(g, "command", "") or "") for g in (getattr(state, "gates", None) or []))
 
@@ -131,7 +145,7 @@ NOTE_DEPART = """
    # Objectif / ## Reste (une case `- [ ]` par tache concrete) / ## Preuve (lignes `$ commande` qui echouent si ce n'est pas fait) / `Dossier: <chemin absolu du travail>`.
    Chaque case est UNE phrase simple en francais, 15 mots au plus, sans jargon ni chemin de fichier : USER les lit sur son telephone pour juger si l'etape sert. Mets-les dans l'ordre ou tu les fais, toutes, des le depart.
 2. Coche `[x]` seulement ce qui est vraiment fait. Une etape ajoutee en route s'ajoute comme case. Le goal ne peut pas finir tant qu'une case est ouverte ou qu'une preuve echoue.
-3. A la fin, un verificateur neuf relit le travail : pas de fonction vide, de test saute ni de resultat invente."""
+3. Un seul essai reel de ce qui a change suffit ; un verificateur neuf ne relit que le critique (paiement, connexion, donnees de clients, suppression). Pas de fonction vide, de test saute ni de resultat invente."""
 
 
 def note_depart(progress: Path) -> str:
@@ -495,7 +509,7 @@ def _envelopper_evaluate(goals_mod) -> None:
 
         # Regle 3 : le juge dit done -> verificateur neuf.
         if decision.get("verdict") == "done":
-            if not r["verificateur"]:
+            if not r["verificateur"] or not est_critique(state.goal, progress):
                 return decision
             v, raison = verifier(state.goal, progress, r)
             _journal(f"{sid} verificateur : {v} {raison[:200]!r}")

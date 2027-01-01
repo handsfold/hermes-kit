@@ -187,6 +187,14 @@ else
   fi
 fi
 
+# --- 3 bis. Fonctions du coeur remplacees par les plugins ---------------------
+if COMPAT=$("$HOME_H/scripts/plugins-compat.py" 2>/dev/null); then
+  ok "$(tail -1 <<<"$COMPAT" | sed 's/^OK *//')"
+else
+  ko "plugins incompatibles avec le coeur en service"
+  while read -r l; do note "$l"; done < <(grep '^KO' <<<"$COMPAT")
+fi
+
 # --- 4. Commandes Telegram (getMyCommands, lecture seule) --------------------
 # Le jeton passe par stdin de curl : il n'apparait ni dans les arguments ni a l'ecran.
 JETON=$(grep -m1 '^TELEGRAM_BOT_TOKEN=' "$HOME_H/.env" 2>/dev/null | cut -d= -f2- | tr -d "'\"")

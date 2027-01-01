@@ -2,6 +2,7 @@
 """Taille et repetition des commandes Bash ecrites par l'agent.
 
   mes-commandes.py [nb_sessions]   (defaut : 25)
+  mes-commandes.py nb_sessions --motif REGEX...   combien de commandes, et 6 exemples par motif
 """
 import json, glob, os, sys, collections
 
@@ -24,6 +25,15 @@ for f in fs:
                 cmds.append(b.get('input', {}).get('command', ''))
 if not cmds:
     sys.exit('aucune commande trouvee')
+if '--motif' in sys.argv:
+    import re
+    print(f"{len(cmds)} commandes, {len(fs)} sessions")
+    for m in sys.argv[sys.argv.index('--motif') + 1:]:
+        vus = [t for t in (re.search(m, c) for c in cmds) if t]
+        print(f"{len(vus):6d}  {m}")
+        for t, n in collections.Counter(v.group(0)[:110] for v in vus).most_common(6):
+            print(f"        {n}x {t!r}")
+    sys.exit()
 tot = sum(map(len, cmds))
 gros = [c for c in cmds if len(c) > 1200]
 here = [c for c in cmds if '<<' in c]
